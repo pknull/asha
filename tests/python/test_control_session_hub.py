@@ -552,6 +552,311 @@ class SessionHubTests(unittest.TestCase):
         self.assertIn('make clean', shown['reason'])
         self.assertEqual(shown['next_step'], 'Answer in terminal (attach)')
 
+    def _stop_message(self, sid, message):
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            return self.hub.observe('turn-stopped', said=message)['last_said']['text']
+
+    def test_last_said_password_label_before_tail_is_redacted(self):
+        for password in ('orchidCopperNine', '"orchidCopperNine blueHiddenValue"'):
+            with self.subTest(password=password):
+                ending = password + ' '
+                ending += ('ending ' * 40)[:240 - len(ending)]
+                self.assertEqual(len(ending), 240)
+                message = 'beginning ' * 65 + 'password: ' + ending
+                stored = self._stop_message(self.launch()['session_id'], message)
+                self.assertNotIn('orchidCopperNine', stored)
+                self.assertNotIn('blueHiddenValue', stored)
+
+    def test_last_said_token_prefix_before_tail_leaves_no_fragment(self):
+        token = 'ghp_' + 'Ab3dE5gH7jK9mN2pQ4sT6vW8yZ0cF1iL3oR5'
+        self.assertEqual(len(token), 40)
+        # The review boundary, plus a cut at the wider piece boundary that
+        # becomes visible when redaction shortens the rest of that piece.
+        endings = (token + ' ' + 'ending ' * 29, token + ' password: ' + 'Q' * 393)
+        self.assertEqual([len(ending) for ending in endings], [244, 444])
+        for ending in endings:
+            with self.subTest(boundary=len(ending)):
+                sid = self.launch()['session_id']
+                with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+                    last_said = self.hub.observe('turn-stopped', said='beginning ' * 65 + ending)['last_said']
+                if len(ending) == 444:
+                    # The password redaction consumes a private marker, so
+                    # the whole source must now be dropped.
+                    self.assertIsNone(last_said)
+                    stored = ''
+                else:
+                    self.assertIsNotNone(last_said)
+                    stored = last_said['text']
+                for i in range(len(token) - 7):
+                    self.assertNotIn(token[i:i + 8], stored)
+
+    def test_last_said_unbroken_tail_token_is_dropped(self):
+        stored = self._stop_message(self.launch()['session_id'], 'beginning ' * 65 + 'Z' * 900)
+        self.assertNotIn('Z', stored)
+        self.assertTrue(stored.endswith('[long-token-omitted]'))
+
+    def test_last_said_assignment_labels_have_redaction_context(self):
+        for label in ('api_key = ', 'Authorization: Bearer '):
+            with self.subTest(label=label):
+                secret = 'S' * 80 + 'cobaltValue'
+                ending = secret + ' ' + 'ending ' * 29 + 'z' * 5
+                self.assertLess(len(ending) - 240, 200)
+                self.assertGreater(len(ending), 240)
+                stored = self._stop_message(self.launch()['session_id'], 'beginning ' * 65 + label + ending)
+                self.assertNotIn('cobaltValue', stored)
+                self.assertNotIn('SSSSSSSS', stored)
+
+    def test_last_said_keeps_only_whole_words(self):
+        message = ' '.join(f'word{i:04d}' for i in range(260))
+        stored = self._stop_message(self.launch()['session_id'], message)
+        original = set(message.split())
+        self.assertIn('[...]', stored)
+        for token in stored.split():
+            if token not in {'[...]', '[REDACTED]'}:
+                self.assertIn(token, original)
+
+    def test_last_said_bounds_input_before_redaction(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)), \
+                mock.patch('recovery_state._redact', side_effect=lambda value: value) as redact:
+            self.hub.observe('turn-stopped', said='a-' * 2500 + ' ' + 'b-' * 2500)
+        self.assertEqual([call.args[0] for call in redact.call_args_list], ['\ue000' + 'a-' * 32 + ' \ue000' + 'b-' * 32])
+
+    def test_last_said_timestamp_uses_hub_clock(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)), \
+                mock.patch('lib.control.session_hub.time.time', return_value=1700000000.25):
+            for stamp in (9e11, None):
+                with self.subTest(emitted_at=stamp):
+                    result = self.hub.observe('turn-stopped', said='Completed the scan.', emitted_at=stamp)
+                    self.assertEqual(result['last_said']['at'], 1700000000.25)
+                    self.assertIsInstance(result['last_said']['at'], float)
+
+    def test_last_said_cli_stdin_is_flagged_stop_only(self):
+        from lib.control import hub_cli
+        fake = mock.Mock()
+        fake.observe.return_value = {'observation': 'applied'}
+        fake.stop_decision.return_value = None
+        with mock.patch.object(hub_cli, 'Hub', return_value=fake), contextlib.redirect_stdout(io.StringIO()):
+            for event in ('turn-stopped', 'tool-completed', 'session-start', 'session-ended'):
+                for flag in (None, '', '1'):
+                    with self.subTest(event=event, flag=flag):
+                        env = dict(self.env)
+                        if flag is not None:
+                            env['ASHA_HOOK_SAID_STDIN'] = flag
+                        stdin = mock.Mock()
+                        stdin.buffer.read.side_effect = ([b'Whole reply', b''] if flag == '1' and event == 'turn-stopped'
+                                                        else AssertionError('unflagged stdin read'))
+                        with mock.patch.object(hub_cli.sys, 'stdin', stdin):
+                            self.assertEqual(hub_cli.dispatch(['event', '--event', event], env=env), 0)
+                        self.assertEqual(fake.observe.call_args.kwargs['said'],
+                                         'Whole reply' if flag == '1' and event == 'turn-stopped' else None)
+
+    def test_last_said_cli_stdin_byte_bound_and_replacement_decode(self):
+        from lib.control import hub_cli
+        fake = mock.Mock()
+        fake.observe.return_value = {'observation': 'applied'}
+        fake.stop_decision.return_value = None
+        stream = io.BytesIO(b'\xff' + b'a' * 300000)
+        with mock.patch.object(hub_cli, 'Hub', return_value=fake), \
+                mock.patch.object(hub_cli.sys, 'stdin', mock.Mock(buffer=stream)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(hub_cli.dispatch(['event', '--event', 'turn-stopped'],
+                                             env=dict(self.env, ASHA_HOOK_SAID_STDIN='1')), 0)
+        self.assertEqual(stream.tell(), 262144)
+        self.assertEqual(fake.observe.call_args.kwargs['said'], '\ufffd' + 'a' * 262143)
+
+    def test_last_said_reaches_show_list_and_event_cli(self):
+        from lib.control import hub_cli
+        sid = self.launch()['session_id']
+        stamp = time.time() - 1
+        now = time.time()
+        said = 'Done. Which chapter next?'
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)), \
+                mock.patch('lib.control.session_hub.time.time', return_value=now):
+            applied = self.hub.observe('turn-stopped', said=said, emitted_at=stamp)
+        expected = dict(text=said, at=now)
+        self.assertEqual(applied['last_said'], expected)
+        self.assertEqual(self.hub.show(sid)['last_said'], expected)
+        self.assertEqual(self.hub.list()['rows'][0]['last_said'], expected)
+        with mock.patch.object(hub_cli, 'Hub', return_value=self.hub), \
+                mock.patch.object(hub_cli, 'terminal_inventory', return_value=(self.tmux, [])), \
+                mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            for argv in (['show', sid, '--json'], ['list', '--json']):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(hub_cli.dispatch(argv, env=self.env), 0)
+                result = json.loads(out.getvalue())
+                self.assertEqual((result['rows'][0] if argv[0] == 'list' else result)['last_said'], expected)
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(hub_cli.sys, 'stdin', mock.Mock(buffer=io.BytesIO(b'-x'))):
+                self.assertEqual(hub_cli.dispatch(['event', '--event', 'turn-stopped'],
+                                                 env=dict(self.env, ASHA_HOOK_SAID_STDIN='1')), 0)
+            self.assertEqual(self.hub.get(sid)['last_said']['text'], '-x')
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                hub_cli.dispatch(['report', '--state', 'finished', '--said=No'], env=self.env)
+            self.assertEqual(raised.exception.code, 2)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                hub_cli.dispatch(['event', '--event', 'turn-stopped', '--said=No'], env=self.env)
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_last_said_is_bounded_redacted_and_one_line(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            for said, expected in [('x' * 5000, '[long-token-omitted]'),
+                                   ('api_key=abc123', 'api_key=[REDACTED]'),
+                                   (' \x00Done.\nNext\tstep\rnow\x7f ', 'Done. Next step now '),
+                                   ('x' * 590 + ' api_key=' + 'a' * 500, '[long-token-omitted] [long-token-omitted]')]:
+                with self.subTest(said=said[:40]):
+                    self.hub.observe('turn-stopped', said=said)
+                    self.assertEqual(self.hub.get(sid)['last_said']['text'], expected)
+
+    def test_last_said_unusable_values_do_not_cost_the_observation(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            for said in (123, '', '   ', None, [], {}, '\x00\x7f'):
+                with self.subTest(said=said):
+                    self.hub._update(sid, last_said=dict(text='Old turn', at=1))
+                    applied = self.hub.observe('turn-stopped', said=said)
+                    self.assertEqual(applied['observation'], 'applied')
+                    self.assertEqual(self.hub.show(sid)['activity'], 'idle')
+                    self.assertIsNone(self.hub.get(sid)['last_said'])
+
+    def test_last_said_other_events_leave_the_previous_turn_unchanged(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            expected = self.hub.observe('turn-stopped', said='Previous turn')['last_said']
+            for event in ('tool-completed', 'prompt-submitted', 'tool-started', 'permission-requested',
+                          'session-start', 'session-ended'):
+                with self.subTest(event=event):
+                    self.hub.observe(event, said='Not a Stop')
+                    self.assertEqual(self.hub.get(sid)['last_said'], expected)
+
+    def test_last_said_stop_without_excerpt_clears_previous_turn(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            self.hub.observe('turn-stopped', said='Previous turn')
+            self.hub.observe('turn-stopped')
+        self.assertIsNone(self.hub.get(sid)['last_said'])
+
+    def test_last_said_and_reports_keep_separate_axes(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            before = self.hub.observe(None, state='finished', body='Scanner fixed')
+            applied = self.hub.observe('turn-stopped', said='Which chapter next?')
+            self.assertEqual(applied['report'], before['report'])
+            self.assertEqual(applied['result'], before['result'])
+            self.assertIsNone(applied['asks'])
+            self.assertEqual(applied['reason'], 'turn-stopped')
+            self.assertNotIn('Which chapter next?', self.hub.show(sid).get('question') or '')
+            reported = self.hub.observe(None, state='finished', body='Scanner verified')
+            self.assertEqual(reported['last_said'], applied['last_said'])
+
+    def test_last_said_stale_or_foreign_stop_stores_nothing(self):
+        sid = self.launch()['session_id']
+        stamp = time.time()
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            self.hub.observe('prompt-submitted', native_id='own-thread', emitted_at=stamp)
+            for previous in (None, dict(text='Previous turn', at=stamp - 10)):
+                with self.subTest(previous=previous):
+                    self.hub._update(sid, last_said=previous)
+                    applied = self.hub.observe('turn-stopped', said='Stale turn', emitted_at=stamp - 3)
+                    self.assertEqual(applied['observation'], 'ignored')
+                    self.assertEqual(self.hub.get(sid)['last_said'], previous)
+                    with self.assertRaisesRegex(StoreError, 'another native conversation'):
+                        self.hub.observe('turn-stopped', native_id='foreign-thread', said='Foreign turn')
+                    self.assertEqual(self.hub.get(sid)['last_said'], previous)
+
+    def test_last_said_is_refused_on_worker_reports(self):
+        for pieces in ({'said': 'Native words'}, {'said': ''}):
+            with self.subTest(pieces=pieces), self.assertRaisesRegex(StoreError, 'hook evidence'):
+                self.hub.observe(None, state='finished', body='Reported result', **pieces)
+
+    def test_last_said_resume_clears_the_previous_generation(self):
+        from lib.control.session_store import SessionStore
+        for path in ('terminal', 'structured-missing', 'structured-retained'):
+            with self.subTest(path=path), mock.patch.object(self.hub, '_wake_structured'):
+                sid = self.launch(transport='structured' if path == 'structured-retained' else 'terminal')['session_id']
+                with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+                    self.hub.observe('turn-stopped', said='Previous generation')
+                self.assertIsNotNone(self.hub.get(sid)['last_said'])
+                self.hub.stop(sid)
+                digest = None
+                if path == 'structured-missing':
+                    self.hub._update(sid, transport='structured')
+                    self.assertFalse(self.hub._has_structured_record(sid))
+                elif path == 'structured-retained':
+                    self.assertTrue(self.hub._has_structured_record(sid))
+                    with SessionStore(self.config) as sessions:
+                        digest = sessions.recovery_digest(sessions.get(sid))
+                resumed = self.hub.resume(sid, prompt='Continue', expected_digest=digest)
+                self.assertEqual(resumed['generation'], 2)
+                self.assertIsNone(resumed.get('last_said'))
+                self.assertIsNone(self.hub.get(sid).get('last_said'))
+
+    def test_last_said_whole_message_and_size(self):
+        from lib.control.session_hub import _said_text
+        message = 'First words ' + 'middle words ' * 300 + 'Last words'
+        with mock.patch('recovery_state._redact', side_effect=str) as redact:
+            result = _said_text(message)
+        self.assertEqual([call.args[0] for call in redact.call_args_list], [message])
+        self.assertLessEqual(len(result), 407)
+        self.assertTrue(result.startswith('First words'))
+        self.assertTrue(result.endswith('Last words'))
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            row = self.hub.observe('turn-stopped', said=message)
+        self.assertEqual(row['last_said']['text'], result)
+
+    def test_last_said_whole_message_leaks(self):
+        from lib.control.session_hub import _said_text
+        from tests.python.test_control_text_excerpt import leak_cases
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            for message, secret in leak_cases():
+                result = _said_text(message)
+                row = self.hub.observe('turn-stopped', said=message)
+                self.assertEqual((row['last_said'] or {}).get('text'), result)
+                for offset in range(len(secret) - 7):
+                    self.assertNotIn(secret[offset:offset + 8], result or '')
+
+    def test_last_said_non_latin_and_pathological_bound(self):
+        from lib.control.session_hub import _said_text
+        self.assertTrue(_said_text('日本語' * 200))
+        import signal
+        def expired(*_):
+            raise TimeoutError('redaction exceeded one second')
+        previous = signal.signal(signal.SIGALRM, expired)
+        started = time.monotonic()
+        signal.setitimer(signal.ITIMER_REAL, 1)
+        try:
+            result = _said_text('a-' * 150000)
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertIsNone(result)  # Both shortened sources are too close to raw cuts.
+
+    def test_last_said_rebinding_clears_previous_conversation(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            self.hub.observe('session-start', native_id='old-thread')
+            self.hub.observe('turn-stopped', said='Old conversation')
+            row = self.hub.observe('session-start', native_id='new-thread', source='clear', cwd=str(self.project))
+        self.assertIsNone(row['last_said'])
+
+    def test_last_said_redactor_failure_drops_excerpt_and_applies_stop(self):
+        sid = self.launch()['session_id']
+        with mock.patch.object(self.hub, 'actor', side_effect=lambda: self.hub.get(sid)):
+            for unavailable in (mock.patch.dict(sys.modules, recovery_state=None),
+                                mock.patch('recovery_state._redact', side_effect=ValueError('unavailable'))):
+                with unavailable:
+                    self.hub._update(sid, last_said=dict(text='Old turn', at=1))
+                    applied = self.hub.observe('turn-stopped', said='api_key=abc123')
+                    self.assertEqual(applied['observation'], 'applied')
+                    self.assertIsNone(applied['last_said'])
+                    self.assertEqual(applied['native_activity'], 'idle')
+
     def test_a_launched_session_reads_starting_then_shows_how_long_it_has_been_silent(self):
         # `launched` holds until the first native event (subtraction B2). It
         # reads Starting, not "Inspect session", and after 90 s a hook harness

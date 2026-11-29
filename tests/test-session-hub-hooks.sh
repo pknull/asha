@@ -157,10 +157,15 @@ cat > "$FAKE_ROOT/bin/asha" <<'STUB'
 # A bridge-timeout loss record runs detached after the hook returned; keep it
 # out of the per-call capture so it can never overwrite a later assertion.
 if [[ "$1 $2 $3" == "control session event-lost" ]]; then
+  printf '%s:%s' "${ASHA_HOOK_SAID_STDIN+set}" "${ASHA_HOOK_SAID_STDIN-}" > "$CONTROL_CAPTURE.lost.flag"
+  cat > "$CONTROL_CAPTURE.lost.stdin"
   printf '%s\n' "$*" >> "$CONTROL_CAPTURE.lost"
   exit 0
 fi
 printf '%s\n' "$*" > "$CONTROL_CAPTURE"
+printf '%s\0' "$@" > "$CONTROL_CAPTURE.argv"
+printf '%s:%s' "${ASHA_HOOK_SAID_STDIN+set}" "${ASHA_HOOK_SAID_STDIN-}" > "$CONTROL_CAPTURE.flag"
+if [[ -z "${CONTROL_STUB_NO_READ:-}" ]]; then cat > "$CONTROL_CAPTURE.stdin"; fi
 [[ -z "${CONTROL_STUB_SLEEP:-}" ]] || sleep "$CONTROL_STUB_SLEEP"
 [[ -z "${CONTROL_STUB_OUTPUT:-}" ]] || printf '%s\n' "$CONTROL_STUB_OUTPUT"
 printf '%s\n' "$*" >> "$CONTROL_CAPTURE.answered"  # reached only by a call that answered (#135)
@@ -173,14 +178,30 @@ HUB_ID="9d0a8b7c-6e5f-4a3b-8c2d-1e0f9a8b7c6d"
 run_control() {
   local event="$1" payload="$2"
   shift 2
-  rm -f "$CAPTURE"
+  rm -f "$CAPTURE" "$CAPTURE.argv" "$CAPTURE.flag" "$CAPTURE.stdin"
   printf '%s' "$payload" | env -u CLAUDE_CODE_SESSION_ID -u ASHA_SESSION_ID \
     -u TMUX_PANE ASHA_ROOT="$FAKE_ROOT" CONTROL_CAPTURE="$CAPTURE" \
-    ASHA_HARNESS=claude "$@" "$CONTROL_HANDLER" "$event" 2>/dev/null
+    ASHA_HARNESS=claude ASHA_HOOK_SAID_STDIN=1 "$@" "$CONTROL_HANDLER" "$event" 2>/dev/null
 }
 raw_captured() { cat "$CAPTURE" 2>/dev/null || true; }
 # The hook's start time (best-effort close D2) varies per run; checked on its own below.
 captured() { raw_captured | sed -E 's/ --emitted-at [0-9]+\.[0-9]+//'; }
+
+said_empty() { [[ "$(cat "$CAPTURE.flag")" == 'set:' && -f "$CAPTURE.stdin" && ! -s "$CAPTURE.stdin" ]]; }
+# Literal expected arguments work in an exported tree and after publication.
+assert_frozen_argv() {
+  if [[ "$(captured)" == "$1" ]] && python3 - "$CAPTURE.argv" "$1" <<'CHECK'
+from pathlib import Path
+import re, shlex, sys
+args = Path(sys.argv[1]).read_bytes().split(b'\0')[:-1]
+if b'--emitted-at' in args:
+    index = args.index(b'--emitted-at')
+    assert re.fullmatch(rb'[0-9]+\.[0-9]+', args[index + 1])
+    del args[index:index + 2]
+assert args == [arg.encode() for arg in shlex.split(sys.argv[2])], args
+CHECK
+  then ok 'FX3 argv equals the frozen literal'; else fail 'FX3 argv equals the frozen literal'; fi
+}
 
 OUT="$(run_control SessionStart '{"session_id":"native-abc"}' \
   ASHA_HUB_SESSION_ID="$HUB_ID" ASHA_HUB_GENERATION=2)"
@@ -427,6 +448,157 @@ else
   fail "a whole, parsed Stop payload with the guard off is forwarded without the flag ($(captured))"
 fi
 
+# FX3: the whole Stop string travels raw on stdin, never in argv.
+for SAID_MESSAGE in 'The scanner test passes now.' '--json keep this literal' '-x' '"quotes" \slashes\ $(touch NEVER_RUN) 😀' $'One\nTwo\tThree\rFour\177Six\n\n'; do
+  SAID_PAYLOAD="$(printf '%s' "$SAID_MESSAGE" | python3 -c 'import json,sys; print(json.dumps(dict(session_id="native-said", last_assistant_message=sys.stdin.read())))')"
+  run_control Stop "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  printf '%s' "$SAID_MESSAGE" > "$WORK/expected-stdin"
+  if cmp -s "$CAPTURE.stdin" "$WORK/expected-stdin" && [[ "$(cat "$CAPTURE.flag")" == 'set:1' ]]; then
+    ok 'FX3 exact raw Stop bytes and flag'
+  else fail 'FX3 exact raw Stop bytes and flag'; fi
+  assert_frozen_argv 'control session event --event turn-stopped --native-id native-said'
+done
+SAID_PAYLOAD='{"session_id":"native-said","stop_hook_active":false,"background_tasks":[{"type":"shell"}],"last_assistant_message":"Whole message"}'
+run_control Stop "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+assert_frozen_argv 'control session event --event turn-stopped --native-id native-said --background-tasks 1'
+for SAID_VALUE in null 123 '[]' '""' '"   "' '"\n\t "'; do
+  run_control Stop "{\"session_id\":\"native-said\",\"last_assistant_message\":$SAID_VALUE}" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  said_empty && ok "FX3 unusable message has empty stdin and flag ($SAID_VALUE)" || fail "FX3 unusable message ($SAID_VALUE)"
+  assert_frozen_argv 'control session event --event turn-stopped --native-id native-said'
+done
+for SAID_SUFFIX in ' trailing garbage' ' {}'; do
+  SAID_PAYLOAD='{"session_id":"native-said","cwd":"/invented","last_assistant_message":"Not one valid object"}'"$SAID_SUFFIX"
+  run_control Stop "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  said_empty && ok 'FX3 invalid whole payload forwards no message' || fail 'FX3 invalid whole payload forwards no message'
+  if [[ "$SAID_SUFFIX" == ' {}' ]]; then
+    assert_frozen_argv 'control session event --event turn-stopped --native-id native-said --cwd /invented'
+  else
+  assert_frozen_argv 'control session event --event turn-stopped --native-id native-said --cwd /invented --stop-hook-active'
+  fi
+done
+for NATIVE_NAME in SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure PermissionRequest SessionEnd; do
+  run_control "$NATIVE_NAME" '{"session_id":"native-said","source":"clear","cwd":"/invented","last_assistant_message":"Not a Stop"}' ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  said_empty && ok "FX3 $NATIVE_NAME clears inherited stdin flag" || fail "FX3 $NATIVE_NAME clears inherited stdin flag"
+  case "$NATIVE_NAME" in
+    SessionStart) assert_frozen_argv 'control session event --event session-start --native-id native-said --cwd /invented --source clear' ;;
+    UserPromptSubmit) assert_frozen_argv 'control session event --event prompt-submitted --native-id native-said --cwd /invented' ;;
+    PreToolUse) assert_frozen_argv 'control session event --event tool-started --native-id native-said --cwd /invented' ;;
+    PostToolUse|PostToolUseFailure) assert_frozen_argv 'control session event --event tool-completed --native-id native-said --cwd /invented' ;;
+    PermissionRequest) assert_frozen_argv 'control session event --event permission-requested --native-id native-said --cwd /invented' ;;
+    SessionEnd) assert_frozen_argv 'control session event --event session-ended --native-id native-said --cwd /invented' ;;
+  esac
+done
+# Extra bytes beyond the read cap must not become a controller's stdin.
+printf -v EXTRA_INPUT '%300000s' ''
+run_control SessionStart '{"session_id":"native-extra"}'"$EXTRA_INPUT" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+said_empty && ok 'FX3 unread bridge stdin is not inherited' || fail 'FX3 unread bridge stdin is not inherited'
+assert_frozen_argv 'control session event --event session-start --native-id native-extra'
+run_control Stop '{"last_assistant_message":"Reply without identity"}' ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+[[ "$(cat "$CAPTURE.stdin")" == 'Reply without identity' && "$(cat "$CAPTURE.flag")" == 'set:1' ]] \
+  && ok 'FX3 Stop without identity keeps message' || fail 'FX3 Stop without identity keeps message'
+assert_frozen_argv 'control session event --event turn-stopped'
+# Large messages also work with an older controller that never reads stdin.
+LARGE_RAW="$(head -c 200000 /dev/zero | tr '\0' 'q')"
+printf '%s' "$LARGE_RAW" > "$WORK/expected-stdin"
+for NO_READ in '' 1; do
+  START_NS=$(date +%s%N)
+  OUT="$(run_control Stop '{"session_id":"native-raw","last_assistant_message":"'"$LARGE_RAW"'"}' \
+    ASHA_HUB_SESSION_ID="$HUB_ID" CONTROL_STUB_NO_READ="$NO_READ" CONTROL_STUB_OUTPUT="$CLOSE_DECISION")"
+  BRIDGE_RC=$?
+  ELAPSED_MS=$(( ($(date +%s%N) - START_NS) / 1000000 ))
+  if [[ $BRIDGE_RC -eq 0 && "$OUT" == "$CLOSE_DECISION" && $ELAPSED_MS -lt 2000 && "$(cat "$CAPTURE.flag")" == 'set:1' ]] \
+      && { [[ -n "$NO_READ" ]] || cmp -s "$CAPTURE.stdin" "$WORK/expected-stdin"; }; then
+    ok "FX3 200000-byte Stop with no-read=$NO_READ (${ELAPSED_MS}ms)"
+  else fail "FX3 200000-byte Stop with no-read=$NO_READ (${ELAPSED_MS}ms, rc=$BRIDGE_RC)"; fi
+  assert_frozen_argv 'control session event --event turn-stopped --native-id native-raw'
+done
+# Stop is 200 KB after escaping; the 200 KB command is 240 KB after escaping.
+# Both must parse whole to exercise the regex inside the 256 KiB read bound.
+for NATIVE_NAME in Stop PermissionRequest; do
+  SAID_PAYLOAD="$(python3 - "$NATIVE_NAME" <<'PAYLOAD'
+import json, sys
+payload = dict(session_id='native-speed')
+if sys.argv[1] == 'Stop':
+    payload['last_assistant_message'] = '\n' * 100000
+else:
+    payload.update(tool_name='Bash', tool_input=dict(command='line\n' * 40000))
+print(json.dumps(payload))
+PAYLOAD
+)"
+  START_NS=$(date +%s%N)
+  run_control "$NATIVE_NAME" "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  ELAPSED_MS=$(( ($(date +%s%N) - START_NS) / 1000000 ))
+  SPEED_CAPTURE="$(captured)"
+  if [[ "$NATIVE_NAME" == Stop ]]; then
+    SPEED_VALID=""; [[ "$SPEED_CAPTURE" == 'control session event --event turn-stopped --native-id native-speed' ]] && SPEED_VALID=1
+  else
+    PERM_TEXT="${SPEED_CAPTURE#*--text }"
+    SPEED_VALID=""; [[ "$SPEED_CAPTURE" == *'--native-id native-speed --text Permission requested: Bash: line '* \
+      && ${#PERM_TEXT} -le 300 ]] && SPEED_VALID=1
+  fi
+  if [[ -n "$SPEED_VALID" && $ELAPSED_MS -lt 2000 ]]; then
+    ok "F2.8 $NATIVE_NAME handles newline-heavy text within two seconds (${ELAPSED_MS}ms)"
+  else
+    fail "F2.8 $NATIVE_NAME handles newline-heavy text within two seconds (${ELAPSED_MS}ms)"
+  fi
+done
+
+# The exact limit counts characters, including four-byte Unicode characters.
+for SAID_LENGTH in 400 401; do
+  SAID_PAYLOAD="$(python3 - "$SAID_LENGTH" <<'PAYLOAD'
+import json, sys
+print(json.dumps(dict(session_id='native-unicode', last_assistant_message='😀' * int(sys.argv[1]))))
+PAYLOAD
+)"
+  run_control Stop "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  if python3 - "$CAPTURE" "$SAID_LENGTH" <<'CHECK'
+from pathlib import Path
+import sys
+message = '😀' * int(sys.argv[2])
+assert Path(sys.argv[1] + '.stdin').read_bytes() == message.encode()
+assert Path(sys.argv[1] + '.flag').read_text() == 'set:1'
+CHECK
+  then
+    ok "F2.2 Unicode raw transport at $SAID_LENGTH characters"
+  else
+    fail "F2.2 Unicode raw transport at $SAID_LENGTH characters"
+  fi
+done
+SAID_PAYLOAD="$(python3 - <<'PAYLOAD'
+import json
+print(json.dumps(dict(session_id='native-speed', last_assistant_message='Head' + '\n' * 100000 + 'Tail')))
+PAYLOAD
+)"
+START_NS=$(date +%s%N)
+run_control Stop "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+ELAPSED_MS=$(( ($(date +%s%N) - START_NS) / 1000000 ))
+if [[ $ELAPSED_MS -lt 2000 && "$(captured)" == *'--native-id native-speed' && "$(cat "$CAPTURE.flag")" == set:1 && "$(cat "$CAPTURE.stdin")" == Head*Tail ]]; then
+  ok "F2.8 nonblank Stop with 200 KB of escaped newlines stays bounded (${ELAPSED_MS}ms)"
+else
+  fail "F2.8 nonblank Stop with 200 KB of escaped newlines stays bounded (${ELAPSED_MS}ms)"
+fi
+
+SAID_PAYLOAD="$(python3 - <<'PAYLOAD'
+import json
+print(json.dumps(dict(session_id='native-nul', last_assistant_message='ab\0' * 30000)))
+PAYLOAD
+)"
+START_NS=$(date +%s%N)
+run_control Stop "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+BRIDGE_RC=$?
+ELAPSED_MS=$(( ($(date +%s%N) - START_NS) / 1000000 ))
+if [[ $BRIDGE_RC -eq 0 && $ELAPSED_MS -lt 2000 && "$(captured)" == *'--native-id native-nul' \
+      && "$(cat "$CAPTURE.flag")" == set:1 ]] && python3 - "$CAPTURE.stdin" <<'CHECK'
+from pathlib import Path
+import sys
+assert Path(sys.argv[1]).read_bytes() == b'ab' * 30000
+CHECK
+then
+  ok "FX4 T6 Stop removes 30000 NULs and delivers exact text under 2 seconds (${ELAPSED_MS}ms)"
+else
+  fail "FX4 T6 Stop removes 30000 NULs and delivers exact text under 2 seconds (${ELAPSED_MS}ms, rc=$BRIDGE_RC)"
+fi
+
 # Verifier defect 2: a Stop payload carries the last assistant message and can
 # exceed the old 4 KiB read. Truncation must never drop the guard, and an
 # absent, malformed or truncated payload is never authority for another block.
@@ -438,6 +610,16 @@ if [[ "$(captured)" == *"--stop-hook-active" && "$OUT" == '{}' ]]; then
 else
   fail "an oversized Stop payload keeps the recursion guard and emits no block ($(captured) -> $OUT)"
 fi
+[[ "$(captured)" == *--stop-hook-active && "$(raw_captured)" != *--said* ]] && said_empty \
+  && ok "F2.6 truncated Stop keeps its guard and forwards no excerpt" \
+  || fail "F2.6 truncated Stop keeps its guard and forwards no excerpt ($(captured))"
+# Truncation can leave valid JSON when only trailing whitespace was cut off.
+PADDED_STOP='{"session_id":"native-padded","stop_hook_active":false,"last_assistant_message":"Must be dropped"}'
+printf -v STOP_PADDING '%300000s' ''
+run_control Stop "$PADDED_STOP$STOP_PADDING" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+[[ "$(captured)" == 'control session event --event turn-stopped --native-id native-padded --stop-hook-active' ]] && said_empty \
+  && ok "F2.6 parseable but truncated Stop still forwards no excerpt" \
+  || fail "F2.6 parseable but truncated Stop still forwards no excerpt ($(captured))"
 # The bound is enforced by size, not by the read's time budget: a 200 KiB
 # payload with the guard off still delivers.
 LARGE_MESSAGE="$(head -c 200000 /dev/zero | tr '\0' 'z')"
@@ -491,6 +673,11 @@ ELAPSED_MS=$(( ($(date +%s%N) - START_NS) / 1000000 ))
 # Records from earlier timed-out tests may still be landing: match by native id.
 for _ in $(seq 1 40); do grep -q -- '--native-id slow-tool$' "$LOST_CAPTURE" && break; sleep 0.1; done
 LOST="$(grep -- '--native-id slow-tool$' "$LOST_CAPTURE" | sed -E 's/ --emitted-at [0-9]+\.[0-9]+//')"
+if [[ "$(cat "$CAPTURE.lost.flag")" == 'set:' && -f "$CAPTURE.lost.stdin" && ! -s "$CAPTURE.lost.stdin" ]]; then
+  ok "FX1 loss controller call explicitly clears stdin and flag"
+else
+  fail "FX1 loss controller call explicitly clears stdin and flag"
+fi
 if [[ "$OUT" == '{}' && $ELAPSED_MS -le 1500 \
    && "$LOST" == "control session event-lost --event tool-completed --reason bridge-timeout --budget 0.6 --native-id slow-tool" ]] \
    && grep -Eq -- '--emitted-at [0-9]+\.[0-9]+ --native-id slow-tool$' "$LOST_CAPTURE"; then

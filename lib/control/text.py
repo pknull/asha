@@ -3,12 +3,95 @@
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
 from typing import Any
 
 
 ZWJ = "\u200d"
 KEYCAP = "\u20e3"
+
+
+_LONG_RUN = re.compile(r'[\x21-\x7e]{129,}')
+_SHORTENED_RUN = re.compile(
+    r'''\ue000\S*[ \t]*[:=][ \t]*("[^"\n]*"|'[^'\n]*'|\S+)|\ue000\S*'''
+)
+
+
+def _cut_tail(value):
+    boundary = next((i for i in range(len(value) - 1, -1, -1)
+                     if value[i].isspace() or ord(value[i]) > 127), -1)
+    return value[:boundary + 1].rstrip()
+
+
+def _cut_head(value):
+    boundary = next((i for i, char in enumerate(value)
+                     if char.isspace() or ord(char) > 127), len(value))
+    return value[boundary:].lstrip()
+
+
+def redacted_excerpt(value, redact, *, head, tail, keep_newlines=False, deadline=None):
+    """Return (text, truncated) or (None, False). Redact first, excerpt second."""
+    if not isinstance(value, str):
+        return None, False
+    value = value.replace('\x00', '').replace('\ue000', '').strip()
+    controls = r'[\x01-\x08\x0b-\x1f\x7f-\x9f]' if keep_newlines else r'[\x01-\x1f\x7f-\x9f]'
+    sources = [value[:8000], value[-64000:]] if len(value) > 72000 else [value]
+    clean = []
+    for source in sources:
+        lost_quote = False
+
+        def shorten_token(match):
+            nonlocal lost_quote
+            token = match[0]
+            if not _LONG_RUN.search(token):
+                return token
+            # A discarded quote could hide a value boundary beyond the token.
+            lost_quote |= '"' in token[:-64] or "'" in token[:-64]
+            return '\ue000' + token[-64:]
+
+        # Match the redactor's token boundaries, then check the ASCII stretch.
+        # Separate linear scans avoid backtracking over long non-ASCII prose.
+        source = re.sub(r'\S+', shorten_token, source)
+        if deadline is not None and time.monotonic() >= deadline:
+            return None, False
+        markers = source.count('\ue000')
+        source = redact(source)
+        # Check before disposing of the private marker: even a glued PEM
+        # fragment must poison its source if the redactor left it behind.
+        if (lost_quote or source.count('\ue000') != markers or
+                any(marker in source.upper() for marker in ('-----BEGIN', '-----END', 'PRIVATE KEY-----'))):
+            clean.append(None)
+            continue
+        # Keep the marker until stable so a shortened value that becomes the
+        # next assignment's label cannot leave that assignment's value behind.
+        # Retain that value's suffix too: it may end in a glued '=' or ':'.
+        for _ in range(8):
+            replaced = _SHORTENED_RUN.sub(
+                lambda match: match[1] if match.lastindex and match[1].startswith('\ue000') else '\ue000',
+                source,
+            )
+            if replaced == source:
+                break
+            source = replaced
+        else:
+            clean.append(None)
+            continue
+        source = source.replace('\ue000', '[long-token-omitted]')
+        clean.append(re.sub(controls, ' ', source))
+    if len(clean) == 1:
+        source = clean[0]
+        if source is None or not source.strip():
+            return None, False
+        if len(source) <= head + tail + 7:
+            return source, False
+        first, last = _cut_tail(source[:head]), _cut_head(source[-tail:] if tail else '')
+    else:
+        first, last = clean
+        first = _cut_tail(first[:head]) if first is not None and len(first) >= head + 256 else ''
+        last = _cut_head(last[-tail:] if tail else '') if last is not None and len(last) >= tail + 256 else ''
+    return ((first + ' [...] ' + last).strip() if first or last else None), True
+
 
 # ESC-introduced sequences: CSI, OSC (BEL or ST terminated, or cut off), the
 # DCS/SOS/PM/APC string family, tmux's ESC k title, and two-byte escapes; then

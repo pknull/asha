@@ -289,8 +289,8 @@ def dispatch(argv, *, env):
                 return c.execute('SELECT 1 FROM managed_sessions WHERE session_id=?', (sid,)).fetchone() is not None
         except SessionsUninitialized:
             return False
-    always = {'launch', 'attach', 'close', 'report', 'event', 'event-lost', 'messages', 'ack-message', 'list',
-              'handoff'}
+    always = {'launch', 'attach', 'close', 'report', 'event', 'event-lost', 'messages', 'ack-message', 'list', 'read',
+              'handoff', 'wait'}
     def is_legacy_room(sid):
         """A Room `list --all` shows that neither the hub nor the managed store owns."""
         try:
@@ -317,6 +317,13 @@ def dispatch(argv, *, env):
         parser.add_argument('--transport', default='terminal', choices=['terminal', 'structured'])
         parser.add_argument('--model', help='native model for this session; omitted means the harness default')
         parser.add_argument('--effort', help='native reasoning effort; omitted means the harness default')
+    elif verb == 'wait':
+        parser.add_argument('session_ids', nargs='+', help='one to 32 session IDs, or unique prefixes')
+        parser.add_argument('--until', default='needs-input,finished,failed,ended')
+        parser.add_argument('--timeout', type=int, default=600, metavar='SECONDS')
+    elif verb == 'read':
+        parser.add_argument('session_id', nargs='?', help='a session ID, or a unique prefix; omitted reads this session')
+        parser.add_argument('--turns', type=int, default=3)
     elif verb in SESSION_ID_VERBS:
         parser.add_argument('session_id', help='a session ID, or a unique prefix of one as `list` shows it')
         if verb == 'attach':
@@ -402,6 +409,53 @@ def dispatch(argv, *, env):
             result = hub.launch(**{k: v for k, v in vars(args).items() if k != 'json'})
         elif verb == 'list':
             result = overview(config, env=env, include_closed=args.all)
+        elif verb == 'wait':
+            from .session_wait import STATES, wait
+            if len(args.session_ids) > 32:
+                raise StoreError('wait requires one to 32 session IDs')
+            until = {state.strip() for state in args.until.split(',')}
+            if until - set(STATES):
+                raise StoreError('unknown wait state: ' + ', '.join(sorted(until - set(STATES))) +
+                                 '; valid states: ' + ', '.join(STATES))
+            if not 1 <= args.timeout <= 43200:
+                raise StoreError('timeout must be between 1 and 43200 seconds')
+            ids = list(dict.fromkeys(resolve_session(config, hub, selector) for selector in args.session_ids))
+            for sid in ids:
+                if not hub.owns(sid):
+                    raise StoreError(f'session {sid!r} is not owned by the hub')
+            result = wait(config, env, ids, until=until, timeout=args.timeout)
+            print(json.dumps(result, ensure_ascii=True, indent=None if args.json else 2))
+            return {'matched': 0, 'timeout': 3, 'unreachable': 4}[result['outcome']]
+        elif verb == 'read':
+            from . import session_transcript
+            if not 1 <= args.turns <= 20:
+                raise StoreError('turns must be between 1 and 20')
+            if args.session_id:
+                from .sessions import refuse_managed_operator
+                refuse_managed_operator(config, env)
+                sid = resolve_session(config, hub, args.session_id)
+                if not hub.owns(sid):
+                    raise StoreError('session read is available only for hub project sessions')
+            else:
+                if not env.get('ASHA_HUB_SESSION_ID'):
+                    raise StoreError('session read needs a SESSION_ID, or must run inside a Control session to read its own record')
+                sid = hub.bound_actor()['session_id']
+            row = hub.get(sid)
+            native_ids = row.get('native_ids') or ([row['native_id']] if row.get('native_id') else [])
+            if row.get('transport') == 'structured' and not native_ids:
+                from .session_store import SessionStore, SessionsUninitialized
+                try:
+                    with SessionStore(config) as sessions:
+                        state = sessions.get(sid)
+                        native_ids = [state['native_id']] if state.get('native_id') else []
+                except SessionsUninitialized:
+                    pass
+                except StoreError as exc:
+                    if str(exc) != 'managed session not found':
+                        raise
+            result = session_transcript.read(row['harness'], list(reversed(native_ids)), env=env, turns=args.turns)
+            result.update({key: row[key] for key in ('session_id', 'project_name', 'name', 'profile', 'last_said')
+                           if key in row})
         elif verb == 'show':
             if hub.owns(args.session_id):
                 result = hub.show(args.session_id, refresh_usage=True)
@@ -462,9 +516,19 @@ def dispatch(argv, *, env):
             if verb == 'report':
                 result = hub.report(state=args.state, body=args.text, native_id=args.native_id)
             else:
+                said = None
+                if args.event == 'turn-stopped' and env.get('ASHA_HOOK_SAID_STDIN') == '1':
+                    chunks, remaining = [], 262144
+                    while remaining:
+                        chunk = sys.stdin.buffer.read(remaining)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        remaining -= len(chunk)
+                    said = b''.join(chunks).decode('utf-8', errors='replace')
                 result = hub.observe(args.event, body=args.text, native_id=args.native_id, cwd=args.cwd,
                                      background_tasks=args.background_tasks, emitted_at=args.emitted_at,
-                                     source=args.source)
+                                     source=args.source, said=said)
                 if result.get('observation') == 'ignored':
                     from .session_hub import record_loss
                     record_loss(config, env, event=args.event, reason='stale-skip', native_id=args.native_id,

@@ -4,8 +4,10 @@
 # One consumer: a hub session (ASHA_HUB_SESSION_ID) -> `asha control session
 # event`. Session identity and generation are inherited environment. Event name, the hook's start time,
 # optional native session ID and the native cwd are forwarded, plus a clipped
-# one-line request summary on PermissionRequest and the payload source on
-# SessionStart; no other body is retained. The
+# one-line request summary on PermissionRequest, the whole last assistant
+# message on Stop and the payload source on SessionStart. Stop text travels on
+# standard input; the hub redacts before taking an excerpt.
+# No prompt, tool input or tool output is retained beyond the permission summary. The
 # bridge is bounded (under a second on keystroke-facing events, a few seconds
 # at the session-start, Stop and session-end lifecycle boundaries), and the
 # answer is a harmless empty object — with one named exception. On Stop only, a pending graceful close request is
@@ -66,8 +68,9 @@ case "$CONTROL_EVENT" in
   session-start|turn-stopped|session-ended) HUB_CONTROLLER_SECONDS="$HUB_LIFECYCLE_SECONDS" ;;
 esac
 
-# Never retain or forward payload bodies. A truncated or malformed object
-# simply yields no optional session/exit facts and the controller remains open.
+# Forward only the clipped permission summary and the whole Stop message,
+# never prompt text, tool input or tool output beyond that summary. Identity
+# parsing remains best-effort; optional Stop text requires a whole valid object.
 # Stop and tool results carry potentially large text. Read a bounded 256 KiB
 # for those events so ordinary output does not hide boundary identity. Oversized
 # or failed callbacks remain unverified until a new turn after observed idle.
@@ -98,6 +101,8 @@ INPUT_TRUNCATED=""
 SESSION_ID=""
 HOOK_CWD=""
 HOOK_SOURCE=""
+HOOK_SAID=""
+HOOK_SAID_STDIN=""
 STOP_HOOK_ACTIVE=""
 if command -v jq >/dev/null 2>&1 && [[ -n "$INPUT" ]]; then
   # One jq, three lines: the native session ID, the native thread's own cwd
@@ -115,6 +120,16 @@ if command -v jq >/dev/null 2>&1 && [[ -n "$INPUT" ]]; then
   # hub session to its new conversation, a nested `claude -p` ("startup") may not (F6).
   [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "session-start" && "$HOOK_SOURCE" =~ ^[a-z]{1,16}$ ]] || HOOK_SOURCE=""
 fi
+# Stop alone supplies display text from exactly one whole JSON object. A NUL
+# delimiter preserves trailing newlines without adding any bytes to the message.
+# Bash cannot hold NULs; removing them agrees with the shared redaction rule.
+if [[ "$CONTROL_EVENT" == "turn-stopped" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
+    && command -v jq >/dev/null 2>&1; then
+  IFS= read -r -d '' HOOK_SAID < <(printf '%s' "$INPUT" | jq -j -s '
+    select(length == 1) | .[0] | select(type == "object")
+    | .last_assistant_message | select(type == "string") | select(test("\\S"))
+    | (split("\u0000") | join("")), "\u0000"' 2>/dev/null || true) && HOOK_SAID_STDIN=1
+fi
 # A PermissionRequest names what it asks for; Control shows that summary as the
 # session's question (answering stays in the terminal: #100 scope, #101). One
 # line, control characters blanked, clipped to 300 characters. Only a payload
@@ -129,7 +144,7 @@ if [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "permission-requested" && -z "$IN
             ": " + ((.tool_input.command // .tool_input.file_path // .tool_input.url
                      // .tool_input.description // .tool_input) | if type == "string" then . else tojson end)
           else "" end))
-    | gsub("[\u0000-\u001f\u007f]"; " ") | .[0:300]' 2>/dev/null || true)"
+    | .[0:300] | gsub("[\u0000-\u001f\u007f]"; " ")' 2>/dev/null || true)"
 fi
 # The harness's own guard against chained Stop blocks. Only a payload that was
 # read whole and parsed as an object can prove the guard is off; an absent,
@@ -192,10 +207,17 @@ if [[ -n "$HUB_SESSION" ]]; then
     [[ -z "$STOP_HOOK_ACTIVE" ]] || HUB_ARGS+=(--stop-hook-active)
     [[ -z "$BACKGROUND_TASKS" ]] || HUB_ARGS+=(--background-tasks "$BACKGROUND_TASKS")
     HUB_RC=0
-    HUB_RESPONSE="$(
-      timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
-        "$ASHA_CMD" "${HUB_ARGS[@]}" 2>/dev/null
-    )" || HUB_RC=$?
+    if [[ "$HOOK_SAID_STDIN" == 1 ]]; then
+      HUB_RESPONSE="$(
+        ASHA_HOOK_SAID_STDIN=1 timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
+          "$ASHA_CMD" "${HUB_ARGS[@]}" < <(printf '%s' "$HOOK_SAID") 2>/dev/null
+      )" || HUB_RC=$?
+    else
+      HUB_RESPONSE="$(
+        ASHA_HOOK_SAID_STDIN="" timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
+          "$ASHA_CMD" "${HUB_ARGS[@]}" </dev/null 2>/dev/null
+      )" || HUB_RC=$?
+    fi
     # A timed-out call is a lost report (cheap loss metric, beside the
     # rejection log). It is recorded by a separate, bounded call that is
     # fully detached, so the hook still returns within its own budget, and its
@@ -208,7 +230,7 @@ if [[ -n "$HUB_SESSION" ]]; then
       [[ -z "$SESSION_ID" ]] || LOST_ARGS+=(--native-id "$SESSION_ID")
       DETACH=()
       ! command -v setsid >/dev/null 2>&1 || DETACH=(setsid)
-      ( "${DETACH[@]}" timeout --signal=TERM --kill-after=0.5 20 "$ASHA_CMD" "${LOST_ARGS[@]}" \
+      ( ASHA_HOOK_SAID_STDIN="" "${DETACH[@]}" timeout --signal=TERM --kill-after=0.5 20 "$ASHA_CMD" "${LOST_ARGS[@]}" \
           </dev/null >/dev/null 2>&1 & )
     fi
   fi

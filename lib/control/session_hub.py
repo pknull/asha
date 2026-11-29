@@ -83,6 +83,17 @@ LOSS_LOG_NAME = 'hub-lost-events.jsonl'
 LOSS_REASONS = frozenset({'stale-skip', 'bridge-timeout'})
 
 
+def _said_text(value):
+    try:
+        from recovery_state import _redact
+        from .text import redacted_excerpt
+        text, _ = redacted_excerpt(value, _redact, head=160, tail=240)
+        return text or None
+    except Exception:
+        # Optional display text cannot cost an observation or bypass redaction.
+        return None
+
+
 def report_of(row):
     """The report axis: None, or ``{state, text, at}`` with state needs-input or finished.
 
@@ -1166,7 +1177,7 @@ class Hub:
             if not self._has_structured_record(sid):
                 row = self._update(sid, lifecycle='starting', generation=row['generation'] + 1,
                                    learning_ids=learning_ids, closure=None,
-                                   report=None, prompt_since_report=False,
+                                   report=None, prompt_since_report=False, last_said=None,
                                    closure_history=row.get('closure_history', []) +
                                    ([row['closure']] if row.get('closure') else []))
                 return self._start(row, row['prompt'] + '\nContinuation:\n' + prompt)
@@ -1180,7 +1191,7 @@ class Hub:
             def retained(c, message):
                 current = json.loads(c.execute('SELECT payload FROM hub_sessions WHERE session_id=?', (sid,)).fetchone()[0])
                 current.update(generation=next_row['generation'], lifecycle='open', closure=None,
-                               current_assignment=prompt, report=None, prompt_since_report=False,
+                               current_assignment=prompt, report=None, prompt_since_report=False, last_said=None,
                                closure_history=current.get('closure_history', []) + ([current['closure']] if current.get('closure') else []))
                 self._save(c, current)
                 guidance.carry_queued_in(c, current, row['generation'])
@@ -1207,7 +1218,7 @@ class Hub:
                            closure=None, closure_history=row.get('closure_history', []) + ([row['closure']] if row.get('closure') else []),
                            generation=row['generation'] + 1, learning_ids=learning_ids,
                            report=None, prompt_since_report=False, asks=None, waiting_since=None,
-                           native_activity='unknown', native_observed_at=None, native_emitted_at=None, background_tasks=None,
+                           native_activity='unknown', native_observed_at=None, native_emitted_at=None, background_tasks=None, last_said=None,
                            reason='Resuming native conversation' if row['native_id'] else 'Starting with explicit continuation context; native resume ID unavailable')
         return self._start(row, text(prompt, 'continuation'))
 
@@ -1322,11 +1333,13 @@ class Hub:
         return row
 
     def observe(self, event, *, native_id=None, state=None, body=None, cwd=None, background_tasks=None,
-                emitted_at=None, source=None):
+                emitted_at=None, source=None, said=None):
         """A native hook event (the observed axis), or with no event a worker report (the report axis)."""
         if not event:
             if emitted_at is not None:
                 raise StoreError('emitted-at is hook evidence; worker reports do not carry it')
+            if said is not None:
+                raise StoreError('said is hook evidence; worker reports do not carry it')
             if cwd is not None or background_tasks is not None or source is not None:
                 raise StoreError('cwd, background tasks and source are hook evidence; worker reports do not carry them')
             return self._report(self.bound_actor(), state, body, native_id=native_id)
@@ -1336,7 +1349,7 @@ class Hub:
             if row['generation'] != actor['generation'] or row['lifecycle'] not in ACTIVE_LIFECYCLES:
                 raise StoreError('stale or inactive session reporter')
             return self._observe(row, event, native_id=native_id, body=body, cwd=cwd,
-                                 background_tasks=background_tasks, emitted_at=emitted_at, source=source)
+                                 background_tasks=background_tasks, emitted_at=emitted_at, source=source, said=said)
 
     @staticmethod
     def _skipped(row, emitted_at):
@@ -1350,7 +1363,7 @@ class Hub:
         return emitted_at is not None and stored is not None and 0 < stored - emitted_at <= STALE_REPORT_SECONDS
 
     def _observe(self, row, event, *, native_id, body=None, cwd=None, background_tasks=None, emitted_at=None,
-                 source=None):
+                 source=None, said=None):
         """Apply one hook event to the observed axis; it never writes the report axis.
 
         Only a native prompt touches the report: it clears a needs-input report
@@ -1392,6 +1405,9 @@ class Hub:
                        if event == 'turn-stopped' and not outstanding else None,
                        # A native permission request names what it asks for (#101).
                        asks=text(body, 'permission request', 16000) if event == 'permission-requested' and body else None)
+        if event == 'turn-stopped':
+            excerpt = _said_text(said)
+            changes['last_said'] = dict(text=excerpt, at=now) if excerpt else None
         if emitted_at is not None:
             changes['native_emitted_at'] = emitted_at
         if event == 'prompt-submitted':
@@ -1405,6 +1421,8 @@ class Hub:
             binding = row.get('native_binding') or {}
             if rebinding:
                 changes['native_binding'] = rebinding
+                if event == 'session-start':
+                    changes['last_said'] = None
             elif event == 'session-ended' and binding.get('generation') == row['generation']:
                 # The bound conversation ended; its successor's SessionStart may rebind (F6).
                 changes['native_binding'] = dict(binding, ended=True)

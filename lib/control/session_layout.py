@@ -6,10 +6,11 @@ never characters, so wide and combining project names clip to the screen.
 ``plain`` joins the spans into text for tests and golden files.
 """
 from collections import Counter, namedtuple
+import math
 
 from . import session_view
 from .session_keys import footer, sheet_lines
-from .session_presentation import memory_label, present, row_facts
+from .session_presentation import memory_label, present, row_facts, when
 from .session_selection import label as selection_label
 from .session_usage import line as usage_line, tokens_label
 from .tui_style import BAD, GOOD, INERT, MACHINE, WAITING, tier_for
@@ -291,6 +292,22 @@ def panel_lines(row, width, ascii_only=False):
     lines.append(('', 'muted', INERT))
     for fact in ['session ' + str(row.get('session_id'))] + _meta(row) + row_facts(row):
         lines.append((fact, 'muted', INERT))
+    said = row.get('last_said')
+    if isinstance(said, dict) and isinstance(said.get('text'), str) and said['text'].strip():
+        stamp, label = said.get('at'), 'Last said'
+        try:
+            if type(stamp) in (int, float) and math.isfinite(stamp):
+                label += ' ' + when(stamp)
+        except (ValueError, OverflowError, OSError):
+            pass
+        block = _cell_lines(_safe_text(label + ': ' + said['text']), width)
+        if len(block) > 6:
+            block = block[:6]
+            suffix = ' ...'[:max(0, width)]
+            kept = _cell_lines(block[-1], max(0, width - len(suffix)))
+            block[-1] = (kept[0] if kept else '').rstrip() + suffix
+        lines.append(('', 'muted', INERT))
+        lines.extend((piece, 'detail', tier) for piece in block)
     return lines
 
 

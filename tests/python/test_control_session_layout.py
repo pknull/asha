@@ -171,6 +171,143 @@ class GoldenTests(unittest.TestCase):
 
 
 class ContentTests(unittest.TestCase):
+    def test_last_said_panel_wraps_after_facts_without_changing_other_lines(self):
+        from lib.control.session_presentation import when
+        current = row('s1', 'scanner', created=1, next_step='Ready',
+                      last_said=dict(text='Done. Which chapter next?', at=NOW))
+        without = dict(current)
+        del without['last_said']
+        for width in (40, 100):
+            with self.subTest(width=width):
+                before = session_layout.panel_lines(without, width)
+                after = session_layout.panel_lines(current, width)
+                extra = session_modals._cell_lines('Last said ' + when(NOW) + ': Done. Which chapter next?', width)
+                separator = len(before) + 1
+                self.assertEqual(after[len(before)][0], '')
+                self.assertEqual([line[0] for line in after[separator:separator + len(extra)]], extra)
+                self.assertTrue(after[separator][0].startswith('Last said '))
+                self.assertEqual(after[:len(before)] + after[separator + len(extra):], before)
+                self.assertEqual(session_layout.panel_lines(dict(without, last_said=None), width), before)
+        current['last_said']['text'] = 'Done.\x1b[2J ' + '界😀 ' * 60
+        lines = session_layout.panel_lines(current, 40)
+        separator = next(i for i, line in enumerate(lines) if line[0].startswith('Last said'))
+        self.assertTrue(all(session_modals._cell_width(line[0]) <= 40 and '\x1b' not in line[0]
+                            for line in lines[separator:]))
+
+    def test_last_said_six_line_cap(self):
+        current = row('s1', 'scanner', created=1, pending_messages=3, lifecycle='closing',
+                      closure={'generation': 1, 'state': 'closing', 'requested_at': NOW - 60, 'deadline': NOW},
+                      last_said={'text': 'wordx ' * 100, 'at': NOW})
+        lines = session_layout.panel_lines(current, 58)
+        start = next(i for i, line in enumerate(lines) if line[0].startswith('Last said'))
+        block = [line[0] for line in lines[start:]]
+        self.assertEqual(len(block), 6)
+        self.assertTrue(block[-1].endswith(' ...'))
+        self.assertTrue(all(session_modals._cell_width(line) <= 58 for line in block))
+        facts = [line[0] for line in lines[:start]]
+        self.assertIn('session s1', facts)
+        self.assertTrue(any('queued' in fact for fact in facts))
+        self.assertTrue(any('closes by' in fact for fact in facts))
+
+    def test_last_said_malformed_values_never_raise(self):
+        current = row('s1', 'scanner', created=1)
+        before = session_layout.panel_lines(current, 58)
+        for value in (None, {}, {'text': 'x'}, {'text': 'x', 'at': None},
+                      {'text': 'x', 'at': 9e11}, {'text': 5, 'at': 1.0}, 'plain',
+                      {'text': ''}, {'text': '   '}, {'text': 'x', 'at': float('nan')},
+                      {'text': 'x', 'at': float('inf')}, {'text': 'x', 'at': -9e11},
+                      {'text': 'x', 'at': 'invalid'}, {'text': 'x', 'at': True},
+                      {'text': 'x', 'at': 10 ** 1000}):
+            with self.subTest(value=value):
+                lines = session_layout.panel_lines(dict(current, last_said=value), 58)
+                if isinstance(value, dict) and value.get('text') == 'x':
+                    self.assertEqual(lines[-1][0], 'Last said: x')
+                    self.assertEqual(lines[:len(before)], before)
+                else:
+                    self.assertEqual(lines, before)
+
+    def test_without_last_said_matches_frozen_rendering(self):
+        # Frozen complete text/style output from the pre-excerpt panel, for
+        # every existing fixture, width and ASCII mode. No repository lookup.
+        import hashlib
+        import json
+        expected = iter((
+            '2c57d010a93b9914a0e61fe0f20eba54b47ea0dc9047847e3256135185d5f54a',
+            'a62c2d31f6e41b15b34753b60a8bdba0de483b9757d14db1eb967d1d8a4f6b3b',
+            '2c57d010a93b9914a0e61fe0f20eba54b47ea0dc9047847e3256135185d5f54a',
+            'a62c2d31f6e41b15b34753b60a8bdba0de483b9757d14db1eb967d1d8a4f6b3b',
+            '2c57d010a93b9914a0e61fe0f20eba54b47ea0dc9047847e3256135185d5f54a',
+            'a62c2d31f6e41b15b34753b60a8bdba0de483b9757d14db1eb967d1d8a4f6b3b',
+            '4c5e3d91fe049bb0248169968197d018e9e4437af74c6bd23e4f9a21586bb573',
+            'eea508275c51bed2da172f3ad90528bd64d7f4d905c09dc719c48aa3c6e6902a',
+            '4c5e3d91fe049bb0248169968197d018e9e4437af74c6bd23e4f9a21586bb573',
+            'eea508275c51bed2da172f3ad90528bd64d7f4d905c09dc719c48aa3c6e6902a',
+            '4c5e3d91fe049bb0248169968197d018e9e4437af74c6bd23e4f9a21586bb573',
+            'eea508275c51bed2da172f3ad90528bd64d7f4d905c09dc719c48aa3c6e6902a',
+            '60ddffcd46798eacb98c82f6f90e3749a971119708a75b562c09cdea2ce6a7f8',
+            'cdff84440e00776d0c75d18614ab6a7e97ee08b0c5943626ac923748f4827bf8',
+            '60ddffcd46798eacb98c82f6f90e3749a971119708a75b562c09cdea2ce6a7f8',
+            'cdff84440e00776d0c75d18614ab6a7e97ee08b0c5943626ac923748f4827bf8',
+            '60ddffcd46798eacb98c82f6f90e3749a971119708a75b562c09cdea2ce6a7f8',
+            'cdff84440e00776d0c75d18614ab6a7e97ee08b0c5943626ac923748f4827bf8',
+            '53cdd0db96f622ca170127bbbff6703ac88731b8b10312ba36e3c175dd8a0417',
+            '798cdf70aa259bee0c8ab3a89c3046d842508c31de9bcc7ff2ca1c9baf9cc097',
+            '53cdd0db96f622ca170127bbbff6703ac88731b8b10312ba36e3c175dd8a0417',
+            '798cdf70aa259bee0c8ab3a89c3046d842508c31de9bcc7ff2ca1c9baf9cc097',
+            '53cdd0db96f622ca170127bbbff6703ac88731b8b10312ba36e3c175dd8a0417',
+            '798cdf70aa259bee0c8ab3a89c3046d842508c31de9bcc7ff2ca1c9baf9cc097',
+            'bc51ea0dfdfdd69f619df990759f22aa04f45e3c0dd5d7e94df62a592d2ed500',
+            'cf797bd790f7db162efb94ffb77f9ad45d5de432068e4e2a3ff0719f67b8396c',
+            'bc51ea0dfdfdd69f619df990759f22aa04f45e3c0dd5d7e94df62a592d2ed500',
+            'cf797bd790f7db162efb94ffb77f9ad45d5de432068e4e2a3ff0719f67b8396c',
+            'bc51ea0dfdfdd69f619df990759f22aa04f45e3c0dd5d7e94df62a592d2ed500',
+            'cf797bd790f7db162efb94ffb77f9ad45d5de432068e4e2a3ff0719f67b8396c',
+            'cea37f1c7ee9076db9fb06a0dd806214a2bc281d15a4ee43928b27644540e16c',
+            'c9e9dfee0db2c9dad7c593454ea0b1a12b03fdc16dc6a7f342d266026cbce307',
+            'cea37f1c7ee9076db9fb06a0dd806214a2bc281d15a4ee43928b27644540e16c',
+            'c9e9dfee0db2c9dad7c593454ea0b1a12b03fdc16dc6a7f342d266026cbce307',
+            'cea37f1c7ee9076db9fb06a0dd806214a2bc281d15a4ee43928b27644540e16c',
+            'c9e9dfee0db2c9dad7c593454ea0b1a12b03fdc16dc6a7f342d266026cbce307',
+            '1d110af5517e0b8b6b353a1975673ee2a9986571e3ae7cc67890cebacceb2c87',
+            'fb728f1048393aa0b1baee3af0adc7531a80362e0462d404c849890f6f1278c0',
+            '1d110af5517e0b8b6b353a1975673ee2a9986571e3ae7cc67890cebacceb2c87',
+            'fb728f1048393aa0b1baee3af0adc7531a80362e0462d404c849890f6f1278c0',
+            '1d110af5517e0b8b6b353a1975673ee2a9986571e3ae7cc67890cebacceb2c87',
+            'fb728f1048393aa0b1baee3af0adc7531a80362e0462d404c849890f6f1278c0',
+            '25f7296dfaaf9b565e1e207c48ab3b1daddc0badcccc6678dabdc664109fa6eb',
+            '5b1e3c8516b4ca6402c18dbca6026b003e4527f007cf17d4e63e70cd4a41a8d4',
+            '25f7296dfaaf9b565e1e207c48ab3b1daddc0badcccc6678dabdc664109fa6eb',
+            '5b1e3c8516b4ca6402c18dbca6026b003e4527f007cf17d4e63e70cd4a41a8d4',
+            '25f7296dfaaf9b565e1e207c48ab3b1daddc0badcccc6678dabdc664109fa6eb',
+            '5b1e3c8516b4ca6402c18dbca6026b003e4527f007cf17d4e63e70cd4a41a8d4',
+            '784188e0c3fb5c9fec638760c7487de877e627c46de28b14b88f74037e883ba5',
+            '81bbc5daef95b2d6a346b5dc9fd2fc1cee11b96b9c751a369bcd051ca2fecde0',
+            '784188e0c3fb5c9fec638760c7487de877e627c46de28b14b88f74037e883ba5',
+            '81bbc5daef95b2d6a346b5dc9fd2fc1cee11b96b9c751a369bcd051ca2fecde0',
+            '784188e0c3fb5c9fec638760c7487de877e627c46de28b14b88f74037e883ba5',
+            '81bbc5daef95b2d6a346b5dc9fd2fc1cee11b96b9c751a369bcd051ca2fecde0',
+            '9057e9e2e176f14f7e7298b2e66f2fd0aa1b24ed0b27b314f837695d86875480',
+            '9057e9e2e176f14f7e7298b2e66f2fd0aa1b24ed0b27b314f837695d86875480',
+            '9057e9e2e176f14f7e7298b2e66f2fd0aa1b24ed0b27b314f837695d86875480',
+            '9057e9e2e176f14f7e7298b2e66f2fd0aa1b24ed0b27b314f837695d86875480',
+            '9057e9e2e176f14f7e7298b2e66f2fd0aa1b24ed0b27b314f837695d86875480',
+            '9057e9e2e176f14f7e7298b2e66f2fd0aa1b24ed0b27b314f837695d86875480',
+            '6751e52f3b2269f4c1f465ff7591fe21b1ec54de64052b76114807fb854b0bb7',
+            '54738fb4f8d4561561e6e150547e5aa648c5d0f5c91a16d2e9cb39364ed141c8',
+            '6751e52f3b2269f4c1f465ff7591fe21b1ec54de64052b76114807fb854b0bb7',
+            '54738fb4f8d4561561e6e150547e5aa648c5d0f5c91a16d2e9cb39364ed141c8',
+            '6751e52f3b2269f4c1f465ff7591fe21b1ec54de64052b76114807fb854b0bb7',
+            '54738fb4f8d4561561e6e150547e5aa648c5d0f5c91a16d2e9cb39364ed141c8',
+        ))
+        for current in fixture_rows() + [None, {'kind': 'section', 'section_title': 'Example', 'count': 1}]:
+            for width in (40, 58, 100):
+                for ascii_only in (False, True):
+                    with self.subTest(row=current, width=width, ascii_only=ascii_only):
+                        rendered = session_layout.panel_lines(current, width, ascii_only)
+                        digest = hashlib.sha256(json.dumps(rendered, ensure_ascii=True).encode()).hexdigest()
+                        self.assertEqual(digest, next(expected), rendered)
+        self.assertEqual(list(expected), [])
+
     def test_project_headings_count_and_rows_carry_glyph_harness_and_age(self):
         rendered = render(snapshot(model()), width=100, height=30)
         text = '\n'.join(rendered)
