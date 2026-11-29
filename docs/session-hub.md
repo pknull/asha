@@ -24,10 +24,13 @@ asha control session launch --project termart --prompt 'Discuss the status displ
 asha control session launch --project termart --prompt 'Summarize open issues' --transport structured --harness claude --json
 asha control session list --json
 asha control session show SESSION_ID --json
+asha control session read SESSION_ID --json
+asha control session wait SESSION_ID --until needs-input,finished --timeout 600 --json
 asha control session attach SESSION_ID
 ```
 
-`show`, `attach`, `close`, `stop`, `resume` and `send` accept a full session ID
+`show`, `read`, `wait`, `attach`, `close`, `stop`, `resume` and `send` accept a
+full session ID
 or a unique prefix of at least four characters, such as the eight that `list`
 and the dashboard show. An unknown or ambiguous prefix fails naming the
 session, and an ambiguous one lists the matching IDs; nothing acts on a guess.
@@ -211,6 +214,8 @@ re-reads because it changes the query. The re-read row obeys the same query as
 the list: closing a session while history is off removes it, and a page that
 started before the close cannot bring it back.
 
+<a id="dashboard-refresh"></a>
+
 Refresh is change-driven (#102 phase 4, `session_refresh.py`):
 
 - *Fast tick, every 250 ms.* The dashboard keeps one read-only connection to
@@ -381,6 +386,51 @@ Input requests direct you to the terminal or Control, and a pending close says
 `Closing: waiting for a save`, `Closing, likely unsaved: attach` or `Closing: saved`. Ended sessions occupy a separate group below current sessions until
 closed. Raw activity, lifecycle, and observed process state remain in JSON.
 
+### What a session last said
+
+The native Stop payload's whole `last_assistant_message` travels on standard
+input on the bridge's one controller call with `ASHA_HOOK_SAID_STDIN=1`, never
+in argv; an older controller can ignore it without blocking the bridge.
+The bridge requires one whole JSON object with nonblank string text within its
+262,144-byte payload bound. Other calls explicitly empty the flag and read from
+`/dev/null`; the CLI reads at most 262,144 bytes only on a flagged Stop.
+The shared text rule deletes NUL and U+E000 and strips whitespace; other
+controls are blanked only after redaction and shortened-run replacement. It
+redacts the whole text before taking an excerpt; above 72,000 characters it
+instead redacts the first 8,000 and last 64,000 characters as separate sources.
+Before redaction, each maximal non-whitespace token (`\S+`) containing a
+stretch of more than 128 consecutive printable, non-space ASCII characters
+becomes a private marker plus the last 64 characters of the whole token; tokens
+without such a stretch remain untouched. A source is dropped if shortening
+discards a quote delimiter, redaction changes its marker count or leaves
+`-----BEGIN`, `-----END` or `PRIVATE KEY-----` in any letter case. Surviving
+shortened runs and any following `:` or `=` assignment value are omitted,
+repeating until stable for at most eight passes, then shown as
+`[long-token-omitted]`; a source still changing after eight passes is dropped.
+Up to 407 redacted characters are kept whole; longer text keeps up to 160 head
+and 240 tail characters, discards possibly cut ASCII tokens and joins with
+` [...] ` (at most 407 characters). In two-source mode a side is dropped if
+redaction leaves fewer than its excerpt allowance plus 256 characters.
+Each accepted Stop replaces `last_said = {text, at}`, using the hub's receipt
+time. A Stop without usable text, including redaction failure, clears it;
+resume and a SessionStart that rebinds the conversation clear it too.
+Other events retain it: this is the last reply, one turn old while a session
+works. It never writes the report axis or the result.
+`show` and `list` include it; the dashboard side panel shows it after the facts
+as `Last said HH:MM UTC: ...`, adding `MM-DD` for an older date and clipping to
+six display lines.
+Claude Code 2.1.332's schema establishes `last_assistant_message` as an
+optional string; Codex 0.172.0's `stop.command.input` schema requires it as a
+string or null.
+Repository tests exercise forwarding with a stub controller. Two live
+observations exist, both on 2026-11-29: a Claude Code 2.1.332 terminal Room's
+Stop and a Codex 0.172.0 terminal worker's Stop each stored the reply as
+`last_said`.
+Copilot has no turn-end hook; the OpenCode plugin bridge and Pi extension send
+no such field. Those harnesses never carry a last reply.
+
+### Background work and reporting
+
 A Claude turn can end while its own background work is still running: a
 `run_in_background` shell, a Monitor, a background agent. Claude's Stop payload
 lists that work in `background_tasks` (running or pending, backgrounded; an
@@ -466,6 +516,110 @@ sandbox Control state is read-only, so a report still succeeds only as the one
 plain command its rules run outside the sandbox. Native hooks bound reporting
 time and fail open when the hub is unavailable. A report is the report axis
 alone, so the report command's own hooks never change it.
+
+## Reading and waiting
+
+### session read
+
+`asha control session read SESSION_ID --turns 3 --json` reads the main native
+records without writing anything. `--turns` defaults to 3 and accepts 1 through
+20.
+An exchange is one user prompt and the assistant replies and tool names after
+it, up to the next user prompt in that record; returned exchanges and replies
+are chronological.
+The response fields are `contract` (`asha.session-read.v1`), `status`,
+`reason`, `harness`, `native_ids`, `exchanges`, `truncated`, `complete` and
+`skipped_lines`.
+The CLI adds `session_id`, `project_name`, `name`, `profile` and `last_said`
+when present on the row; [last_said](#what-a-session-last-said) has its own
+bounds.
+Each exchange has `prompt`, `prompt_at`, `prompt_truncated`, `replies`,
+`replies_omitted`, `tools` and `system_inputs`; each reply has `text`, `at` and
+`truncated`.
+It keeps at most 8 latest replies and 32 distinct tool names per exchange. Tool
+inputs, commands, results and file contents from tool payloads are never
+returned; conversation text can itself quote them.
+Redacted text over 4,007 characters keeps up to 1,600 head and 2,400 tail
+characters, discarding boundary tokens and joining with ` [...] ` (up to 4,007
+characters). Oldest exchanges are dropped above 200,000 total prompt/reply
+characters.
+The reader scans backwards in 1 MiB blocks with a 64 MiB scan budget and a
+2-second deadline; hitting either leaves `complete: false`. Lines over 2 MiB
+and malformed JSON lines are skipped and counted in `skipped_lines`.
+The reader uses the same whole-text redaction rule as `last_said`, including
+the 128-character long-run limit, the 72,000-character two-source threshold and
+the PEM poison rule, while preserving newlines and tabs. A poisoned text
+becomes `[omitted]` with `truncated: true`; an expired deadline stops assembly
+with `complete: false`. Tool names that need redaction are omitted.
+Empty or whitespace-only prompts and Claude user records with `promptSource:
+system` count as `system_inputs`, with no returned text. Individual blocks
+beginning with `[Request interrupted by user` or these harness tags are
+filtered:
+`task-notification`, `local-command-stdout`, `local-command-stderr`,
+`system-reminder`, `bash-input`, `bash-stdout`, `bash-stderr`,
+`user-prompt-submit-hook`, `new-diagnostics` and `ide_*`.
+A record left with no text after that filtering counts as one `system_inputs`;
+mixed records retain only their other text. Claude sidechains and user
+metadata, compact-summary or tool-result records are skipped, not counted.
+Supported records are Claude Code conversations and Codex `event_msg` /
+`item_completed` conversations (`UserMessage`, `AgentMessage`), seen on Codex
+0.171.0 and 0.172.0 records.
+Other harnesses, absent native IDs or no recovered exchanges return `status:
+unknown` with a reason, including missing/unreadable records or an unrecognised
+conversation shape. Partial reads can still return known exchanges with
+`complete: false`.
+With an ID, `read` is an operator verb for hub-owned sessions and applies the
+[operator refusal](#project-sessions), including managed actors and
+coordinators.
+Without an ID, a Control session reads its own record through its bound actor
+identity, subject to the generation, lifecycle and native-conversation checks
+described under [Status and input](#status-and-input).
+Any operator caller may read any hub session's record, on any harness, and
+reading a Room on another harness sends its conversation to the reader's model
+provider (ruled acceptable by the owner on 2026-11-29).
+The operator refusal reads environment labels and is not a security boundary
+(native records are readable by any local process); it only keeps Asha from
+carrying one session's conversation into another's by default.
+
+### session wait
+
+`asha control session wait SESSION_ID --until needs-input,finished --timeout
+600 --json` watches one or more hub-owned sessions; IDs and prefixes follow the
+[command rules](#project-sessions).
+It accepts 1 through 32 selectors. `--timeout` defaults to 600 seconds and
+accepts 1 through 43,200; `--until` defaults to
+`needs-input,finished,failed,ended`. States come from the presented row:
+
+- `needs-input`: `activity` is `needs-input` or `waiting-input`.
+- `finished`: `activity` is `finished`; or `activity` is `idle` with
+  `reported_activity` `finished` (an open Room that
+  reported finished); or the session is in group `ended` or `history` and its
+  last report was finished. A standing
+  finished report on a session that is still working does not match.
+- `failed`: `activity` is `failed`, `uncertain` or `budget-exhausted`, or
+  `lifecycle` is `interrupted`.
+- `ended`: `group` is `ended` or `history`; a record pruned during the wait is
+  presented as ended.
+- `idle`: `activity` is `idle`.
+
+States can overlap; each matching row names the first requested state in the
+order above. The wait evaluates once before sleeping, so an earlier transition
+still holding is not missed: it is level-triggered and can match the state from
+before a send.
+The fast tick polls changes every 250 ms; the slow tick refreshes all watched
+rows and terminal facts every 5 seconds, using the [dashboard change
+feed](#dashboard-refresh). The deadline gets a final fresh evaluation.
+Exit 0 means `matched` and names matching sessions and states; 3 means
+`timeout`; 4 means `unreachable`, all watched sessions ended without a
+requested state holding; 2 means an error.
+The wait is read-only: it never restarts an owner, refreshes usage or finalizes
+a close. It holds no durable waiter state and leaves nothing behind when
+killed.
+After launching work, a Claude chair runs the wait as a background command
+(`run_in_background: true`); its exit wakes the chair through Claude's
+[task-notification behavior](#status-and-input) (#114).
+A Codex chair has no background-command wake and must run the wait in the
+foreground with a short timeout.
 
 ## Recovery and operation
 

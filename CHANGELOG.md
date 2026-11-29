@@ -1,7 +1,24 @@
 # Changelog
 
-## Unreleased — okf 0.4.1, panel 5.1.1, rp 0.6.0, write 1.13.1: asha is public; no private project names
+## Unreleased — okf 0.4.1, panel 5.1.1, rp 0.6.0, write 1.13.1, session 3.1.0: asha is public; no private project names
 
+- Codex ignores unknown app-server notifications outside the `item/` and `turn/`
+  families while preserving thread checks and failing closed on unknown server
+  requests, and rejects the ten known server-request methods arriving without an id;
+  `thread/closed`, `thread/deleted`, `thread/archived` or `thread/reverted` for the
+  session's own thread only while a turn id is known and no terminal event has been seen still fails the turn at once instead
+  of waiting out the turn deadline.
+  Regression coverage uses the Codex 0.172.0 schema fixture (87
+  notifications, 10 requests); one native structured 0.172.0 turn (no tool use)
+  completed through the adapter on 2026-11-29.
+- Session rows carry a last reply in `last_said`, shown by `show`, `list` and the side panel. The whole Stop message travels on standard input with `ASHA_HOOK_SAID_STDIN=1`; shared whole-text redaction precedes the 160/240-character excerpt (at most 407 characters).
+  The field is schema-established (Claude Code 2.1.332, optional string; Codex 0.172.0 `stop.command.input`, required string or null)
+  and forwarding is stub-controller-tested; it was observed live on 2026-11-29 on a Claude Code 2.1.332 terminal Room and on a
+  Codex 0.172.0 terminal worker. Copilot, OpenCode and Pi carry none.
+- `session read` returns prompt/reply excerpts, timestamps, tool names, counts and truncation metadata; it never extracts tool inputs,
+  commands, results or file contents from tool payloads. With an ID it is an operator verb; no ID reads the bound session's own record.
+- `session wait` watches `needs-input`, `finished`, `failed`, `ended` or `idle`; exits are 0 matched, 3 timeout, 4 unreachable and 2 error.
+  It is level-triggered, checking before sleeping, and read-only: no owner restart, usage refresh, close finalization or durable waiter state.
 - The tree is scrubbed of the owner's private projects: campaign, vault,
   character, place, book and private-repository names, and the live play the
   RP gate's examples and fixtures were copied from. The agents' worked

@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.0.1
+**Version**: 3.1.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -140,6 +140,10 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.1.0
+
+Last reply on the session row; `session read` for bounded conversations; `session wait` for attention states.
 
 ### 2.10.0
 

@@ -63,9 +63,18 @@ inspection; an error does not prove that no process ran.
 ```bash
 asha control session list --json
 asha control session show ID --json
+asha control session read ID --json
+asha control session wait ID --until needs-input,finished,failed,ended --timeout SECONDS --json
 asha control session attach ID --json
 asha control session send ID --text CONTEXT --key MESSAGE_UUID --json
 ```
+
+After launching work, wait instead of polling with `session wait ID --until needs-input,finished,failed,ended --timeout SECONDS`.
+Run it as a background command on Claude so the harness wakes you when it exits;
+on Codex, run it in the foreground with a short timeout.
+Exit 0 names the session and state; 3 is a timeout; 4 means every watched session
+ended without reaching a requested state. Exit 2 is an error.
+Read the row's `last_said` for what it last said and `session read ID` for the conversation.
 
 Terminal attachment returns an exact verified tmux target. The dashboard opens
 it on Enter. Never use screen text to decide permissions or type into native
@@ -189,7 +198,9 @@ dashboard. A failed telemetry hook must not block native work.
   `~/.asha/state/control/hub-lost-events.jsonl`; none is delivered late). After
   a dropped `turn-stopped` a finished report reads `Working: reported finished`,
   then `Finished` once stale, and a close waits its bound instead of closing at
-  once. Confirm from the pane before acting on the row.
+  once. Read the row's `last_said` and `session read ID` first; attach to the pane
+  only for what no record holds, such as a dialog on screen or a command that
+  has run silently for a long time.
 - Copilot has no turn-end hook: a Copilot row stays working after its turn until
   the next event or the staleness rule, and its close always asks and waits.
 - Codex and Copilot ask to trust a new folder before their first turn; the row
