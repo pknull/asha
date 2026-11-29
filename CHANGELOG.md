@@ -46,8 +46,15 @@
   executable line names an allow decision; and the deny and ask wire forms,
   byte for byte.
 
-## Unreleased — okf 0.4.1, panel 5.1.1, rp 0.6.0, write 1.13.1, session 3.2.0: asha is public; no private project names
+## Unreleased — admin 0.5.0, okf 0.4.1, panel 5.1.1, rp 0.6.0, write 1.13.1, session 3.2.0: asha is public; no private project names
 
+- admin 0.5.0: two skills for Corkboard, a small host for many single-folder
+  pages ("pins"). `corkboard-create` writes a pin, checks it with Corkboard's
+  own checker and previews it locally. `corkboard-pin` pins, updates or unpins
+  a folder on a board: it shows what would be published, waits for the
+  Keeper's word, and confirms the page answers. Both point at Corkboard's own
+  reference for the manifest and client, and name no server, address or path;
+  where the board is comes from `CORKBOARD_*` variables or the Keeper.
 - `session launch` defaults Claude/Codex workers to structured execution;
   Rooms and other harnesses use terminal panes. `--transport` overrides the
   choice; the dashboard keeps terminal launches. `--turn-timeout` sets every
