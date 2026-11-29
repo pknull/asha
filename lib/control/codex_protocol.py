@@ -13,6 +13,12 @@ from .store import StoreError
 
 REQUEST_METHODS = frozenset({"item/commandExecution/requestApproval", "item/fileChange/requestApproval",
     "item/permissions/requestApproval", "item/tool/requestUserInput"})
+# All server request methods in Codex 0.172.0, including unsupported requests.
+SERVER_REQUEST_METHODS = frozenset({"account/chatgptAuthTokens/refresh", "applyPatchApproval",
+    "attestation/generate", "execCommandApproval", "item/commandExecution/requestApproval",
+    "item/fileChange/requestApproval", "item/permissions/requestApproval", "item/tool/call",
+    "item/tool/requestUserInput", "mcpServer/elicitation/request"})
+LOST_THREAD_METHODS = frozenset({"thread/closed", "thread/deleted", "thread/archived", "thread/reverted"})
 MAX_REVIEW_BYTES = 256 * 1024
 MAX_ITEM_CACHE_BYTES = 2 * 1024 * 1024
 MAX_REVIEW_TURN_BYTES = 4 * 1024 * 1024
@@ -20,6 +26,8 @@ METADATA_METHODS = frozenset({"thread/started", "thread/status/changed", "thread
     "account/rateLimits/updated", "account/updated", "model/rerouted", "thread/name/updated",
     "thread/settings/updated", "thread/compacted", "skills/changed", "hook/started", "hook/completed",
     "mcpServer/startupStatus/updated", "remoteControl/status/changed", "configWarning", "warning", "deprecationNotice"})
+HANDLED_NOTIFICATION_METHODS = METADATA_METHODS | frozenset({"serverRequest/resolved", "thread/goal/cleared",
+    "model/rerouted", "turn/started", "turn/completed", "item/agentMessage/delta", "item/started", "item/completed", "error"})
 
 
 def _text(value, label, limit=512):
@@ -381,6 +389,16 @@ class CodexProtocol:
         if method in METADATA_METHODS:
             if self.native_id is not None and "threadId" in params:
                 self._scope(params, turn=False)
+            return []
+        if method in SERVER_REQUEST_METHODS or (method not in HANDLED_NOTIFICATION_METHODS
+                                               and not method.startswith(("item/", "turn/"))):
+            if method in SERVER_REQUEST_METHODS:
+                raise StoreError('Codex request arrived without an id: ' + method[:100])
+            if self.native_id is not None and params.get("threadId") is not None:
+                self._scope(params, turn=False)
+            if (method in LOST_THREAD_METHODS and self.native_id is not None
+                    and params.get("threadId") == self.native_id and self.turn_id is not None and not self.terminal):
+                raise StoreError("Codex " + method + " before the turn ended")
             return []
         if not self.initialized or self.terminal:
             raise StoreError("Codex work arrived before initialization or after completion")

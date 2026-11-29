@@ -122,6 +122,144 @@ class CodexProtocolTests(unittest.TestCase):
         self.assertEqual(turn["params"]["clientUserMessageId"], "asha-message")
         self.assertFalse(p.input_not_submitted)
 
+    def test_every_0_172_notification_is_classified_and_none_ends_the_turn(self):
+        from lib.control.codex_protocol import METADATA_METHODS
+        contract = json.loads((Path(__file__).parents[1] / "fixtures/codex-app-server-methods-0.172.0.json").read_text())
+        explicit = {"serverRequest/resolved", "thread/goal/cleared", "model/rerouted", "turn/started",
+            "turn/completed", "item/agentMessage/delta", "item/started", "item/completed", "error"}
+        self.assertEqual(len(contract["server_notifications"]), 87)
+        tolerated = 0
+        for method, fields in contract["server_notifications"].items():
+            if method in explicit:
+                continue
+            with self.subTest(method=method):
+                p = self.protocol(); self.ready(p)
+                params = {}
+                if fields["threadId"]:
+                    params["threadId"] = p.native_id
+                if fields["turnId"]:
+                    params["turnId"] = p.turn_id
+                if method in {"thread/closed", "thread/deleted", "thread/archived", "thread/reverted"}:
+                    with self.assertRaisesRegex(StoreError, "Codex thread/.* before the turn ended"):
+                        p.feed({"method": method, "params": params})
+                    continue
+                events = p.feed({"method": method, "params": params})
+                self.assertIsInstance(events, list)
+                self.assertFalse(any(kind in {"completed", "failed"} for kind, _ in events))
+                self.assertFalse(p.terminal)
+                if method not in METADATA_METHODS and not method.startswith(("item/", "turn/")):
+                    self.assertEqual(events, [])
+                    tolerated += 1
+        self.assertEqual(tolerated, 44)  # 87 schema notifications; four lost-thread failures.
+
+    def test_server_request_methods_match_schema(self):
+        from lib.control.codex_protocol import SERVER_REQUEST_METHODS
+        contract = json.loads((Path(__file__).parents[1] / 'fixtures/codex-app-server-methods-0.172.0.json').read_text())
+        self.assertEqual(SERVER_REQUEST_METHODS, set(contract['server_requests']))
+
+    def test_idless_server_requests_are_refused(self):
+        contract = json.loads((Path(__file__).parents[1] / 'fixtures/codex-app-server-methods-0.172.0.json').read_text())
+        for method in contract['server_requests']:
+            with self.subTest(method=method):
+                p = self.protocol(); self.ready(p)
+                message = 'Codex request arrived without an id'
+                with self.assertRaisesRegex(StoreError, message):
+                    p.feed({'method': method, 'params': {'threadId': p.native_id, 'turnId': p.turn_id}})
+
+    def test_future_request_named_notifications_are_ignored(self):
+        p = self.protocol(); self.ready(p)
+        for method in ('future/pullRequest/opened', 'future/thingRequested'):
+            self.assertEqual(p.feed({'method': method, 'params': {'threadId': p.native_id}}), [])
+
+    def test_lost_thread_notifications_fail_only_during_open_turn(self):
+        for method in ('thread/closed', 'thread/deleted', 'thread/archived', 'thread/reverted'):
+            with self.subTest(method=method):
+                p = self.protocol(native_id='thread-1')
+                self.assertEqual(p.feed({'method': method, 'params': {'threadId': p.native_id}}), [])
+                p.initialized = True
+                self.assertIsNone(p.turn_id)
+                self.assertEqual(p.feed({'method': method, 'params': {'threadId': p.native_id}}), [])
+                p.initialized = False
+                self.ready(p)
+                self.assertEqual(p.feed({'method': method, 'params': {}}), [])
+                with self.assertRaisesRegex(StoreError, 'Codex ' + method + ' before the turn ended'):
+                    p.feed({'method': method, 'params': {'threadId': p.native_id}})
+                self.complete(p)
+                self.assertEqual(p.feed({'method': method, 'params': {'threadId': p.native_id}}), [])
+
+    def test_tolerated_notification_null_thread_is_unscoped(self):
+        p = self.protocol(); self.ready(p)
+        try:
+            events = p.feed({'method': 'future/thing', 'params': {'threadId': None}})
+        except StoreError as exc:
+            self.fail(f'null threadId must be unscoped: {exc}')
+        self.assertEqual(events, [])
+        self.assertFalse(p.terminal)
+        with self.assertRaisesRegex(StoreError, 'another thread'):
+            p.feed({'method': 'future/thing', 'params': {'threadId': 'foreign'}})
+
+    def test_unknown_item_and_turn_notification_families_remain_strict(self):
+        p = self.protocol(); self.ready(p)
+        with self.assertRaisesRegex(StoreError, 'unsupported Codex notification'):
+            self.notify(p, 'item/future/requestThing')
+        self.complete(p)
+        with self.assertRaisesRegex(StoreError, 'after completion'):
+            self.notify(p, 'turn/future/thing')
+
+    def test_own_thread_closed_during_an_open_turn_fails_fast(self):
+        p = self.protocol(); self.ready(p)
+        with self.assertRaisesRegex(StoreError, "Codex thread/.* before the turn ended"):
+            p.feed({"method": "thread/closed", "params": {"threadId": p.native_id}})
+
+    def test_thread_closed_outside_an_open_turn_or_without_thread_id_is_ignored(self):
+        p = self.protocol(native_id="thread-1")
+        self.assertEqual(p.feed({"method": "thread/closed", "params": {"threadId": p.native_id}}), [])
+        self.ready(p)
+        self.assertEqual(p.feed({"method": "thread/closed", "params": {}}), [])
+        self.complete(p)
+        self.assertEqual(p.feed({"method": "thread/closed", "params": {"threadId": p.native_id}}), [])
+
+    def test_unknown_future_notification_is_ignored(self):
+        for initialized in (False, True):
+            with self.subTest(initialized=initialized):
+                p = self.protocol(native_id="thread-1")
+                if initialized:
+                    self.ready(p)
+                for params in ({}, {"threadId": p.native_id}):
+                    self.assertEqual(p.feed({"method": "future/thing", "params": params}), [])
+
+    def test_unknown_notification_after_the_terminal_event_is_ignored(self):
+        p = self.protocol(); self.ready(p)
+        self.assertEqual(self.complete(p)[-1][0], "completed")
+        self.assertTrue(p.terminal)
+        self.assertEqual(p.feed({"method": "thread/closed", "params": {"threadId": p.native_id}}), [])
+        with self.assertRaisesRegex(StoreError, "after completion"):
+            self.notify(p, "item/agentMessage/delta", itemId="item-1", delta="late")
+
+    def test_unknown_notification_naming_a_foreign_thread_is_refused(self):
+        p = self.protocol(); self.ready(p)
+        with self.assertRaisesRegex(StoreError, "another thread"):
+            p.feed({"method": "thread/closed", "params": {"threadId": "foreign"}})
+
+    def test_unknown_notification_params_are_not_retained(self):
+        p = self.protocol(); self.ready(p)
+        payload = "x" * (1024 * 1024)
+        self.assertEqual(p.feed({"method": "future/thing", "params": {"payload": payload}}), [])
+        for key, value in p.__dict__.items():
+            self.assertLess(len(repr(value)), len(payload), key)
+
+    def test_unknown_server_requests_still_fail_closed(self):
+        from lib.control.codex_protocol import REQUEST_METHODS
+        contract = json.loads((Path(__file__).parents[1] / "fixtures/codex-app-server-methods-0.172.0.json").read_text())
+        unknown = [method for method in contract["server_requests"]
+            if method not in REQUEST_METHODS and method != "item/tool/call"]
+        self.assertEqual(len(unknown), 5)
+        for method in unknown:
+            with self.subTest(method=method):
+                p = self.protocol(open_request=lambda *args: None); self.ready(p)
+                with self.assertRaisesRegex(StoreError, "unsupported Codex native request"):
+                    p.feed({"id": 1, "method": method, "params": {"threadId": p.native_id, "turnId": p.turn_id}})
+
     def test_completed_command_retains_native_failure_and_bounded_diagnostics(self):
         p = self.protocol(); self.ready(p)
         diagnostic = 'session request transport unavailable: Operation not permitted\n'

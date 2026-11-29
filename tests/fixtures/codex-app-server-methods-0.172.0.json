@@ -1,0 +1,371 @@
+{
+ "codex_cli": "0.172.0",
+ "generator": "codex app-server generate-json-schema --out DIR",
+ "evidence_kind": "Method names and scope fields read from the installed generator's schema; not native runtime acceptance",
+ "sha256": {
+  "ServerNotification.json": "0aac0098efb5d5c201cf88c770c9a0aeab6ec0473cb117a994e0a5c2a44d781b",
+  "ServerRequest.json": "b66ea26aed97cf0e5bfc63f7676056cd7a2377321e45db5ce4c8d9e5f66b3693"
+ },
+ "server_notifications": {
+  "account/gatewayOAuth/changed": {
+   "threadId": false,
+   "turnId": false
+  },
+  "account/login/completed": {
+   "threadId": false,
+   "turnId": false
+  },
+  "account/rateLimits/updated": {
+   "threadId": false,
+   "turnId": false
+  },
+  "account/updated": {
+   "threadId": false,
+   "turnId": false
+  },
+  "app/list/updated": {
+   "threadId": false,
+   "turnId": false
+  },
+  "autoApprovalReview/strictReviewRequired": {
+   "threadId": true,
+   "turnId": true
+  },
+  "command/exec/outputDelta": {
+   "threadId": false,
+   "turnId": false
+  },
+  "configWarning": {
+   "threadId": false,
+   "turnId": false
+  },
+  "deprecationNotice": {
+   "threadId": false,
+   "turnId": false
+  },
+  "error": {
+   "threadId": true,
+   "turnId": true
+  },
+  "externalAgentConfig/import/completed": {
+   "threadId": false,
+   "turnId": false
+  },
+  "externalAgentConfig/import/progress": {
+   "threadId": false,
+   "turnId": false
+  },
+  "fs/changed": {
+   "threadId": false,
+   "turnId": false
+  },
+  "fuzzyFileSearch/sessionCompleted": {
+   "threadId": false,
+   "turnId": false
+  },
+  "fuzzyFileSearch/sessionUpdated": {
+   "threadId": false,
+   "turnId": false
+  },
+  "guardianWarning": {
+   "threadId": true,
+   "turnId": false
+  },
+  "hook/completed": {
+   "threadId": true,
+   "turnId": true
+  },
+  "hook/started": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/agentMessage/delta": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/autoApprovalReview/completed": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/autoApprovalReview/started": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/commandExecution/outputDelta": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/commandExecution/terminalInteraction": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/completed": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/fileChange/outputDelta": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/fileChange/patchUpdated": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/mcpToolCall/progress": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/plan/delta": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/reasoning/summaryPartAdded": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/reasoning/summaryTextDelta": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/reasoning/textDelta": {
+   "threadId": true,
+   "turnId": true
+  },
+  "item/started": {
+   "threadId": true,
+   "turnId": true
+  },
+  "mcpServer/event/stream/notification": {
+   "threadId": false,
+   "turnId": false
+  },
+  "mcpServer/oauthLogin/completed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "mcpServer/startupStatus/updated": {
+   "threadId": true,
+   "turnId": false
+  },
+  "model/rerouted": {
+   "threadId": true,
+   "turnId": true
+  },
+  "model/safetyBuffering/updated": {
+   "threadId": true,
+   "turnId": true
+  },
+  "model/verification": {
+   "threadId": true,
+   "turnId": true
+  },
+  "modelProvider/authRecoveryCompleted": {
+   "threadId": true,
+   "turnId": true
+  },
+  "modelProvider/authRecoveryStarted": {
+   "threadId": true,
+   "turnId": true
+  },
+  "process/exited": {
+   "threadId": false,
+   "turnId": false
+  },
+  "process/outputDelta": {
+   "threadId": false,
+   "turnId": false
+  },
+  "project/changed": {
+   "threadId": false,
+   "turnId": false
+  },
+  "remoteControl/status/changed": {
+   "threadId": false,
+   "turnId": false
+  },
+  "serverRequest/resolved": {
+   "threadId": true,
+   "turnId": false
+  },
+  "skills/changed": {
+   "threadId": false,
+   "turnId": false
+  },
+  "thread/archived": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/attachment/updated": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/closed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/compacted": {
+   "threadId": true,
+   "turnId": true
+  },
+  "thread/deleted": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/environment/connected": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/environment/disconnected": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/goal/cleared": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/goal/updated": {
+   "threadId": true,
+   "turnId": true
+  },
+  "thread/name/updated": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/prediction/updated": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/project/updated": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/queue/changed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/readState/changed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/closed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/error": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/item/completed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/item/started": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/item/transcript/delta": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/itemAdded": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/outputAudio/delta": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/sdp": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/started": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/transcript/delta": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/realtime/transcript/done": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/reverted": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/search/partial": {
+   "threadId": false,
+   "turnId": false
+  },
+  "thread/section/changed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/settings/updated": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/started": {
+   "threadId": false,
+   "turnId": false
+  },
+  "thread/status/changed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "thread/tokenUsage/updated": {
+   "threadId": true,
+   "turnId": true
+  },
+  "thread/unarchived": {
+   "threadId": true,
+   "turnId": false
+  },
+  "turn/completed": {
+   "threadId": true,
+   "turnId": false
+  },
+  "turn/diff/updated": {
+   "threadId": true,
+   "turnId": true
+  },
+  "turn/moderationMetadata": {
+   "threadId": true,
+   "turnId": true
+  },
+  "turn/plan/updated": {
+   "threadId": true,
+   "turnId": true
+  },
+  "turn/started": {
+   "threadId": true,
+   "turnId": false
+  },
+  "warning": {
+   "threadId": true,
+   "turnId": false
+  },
+  "windows/worldWritableWarning": {
+   "threadId": false,
+   "turnId": false
+  },
+  "windowsSandbox/setupCompleted": {
+   "threadId": false,
+   "turnId": false
+  }
+ },
+ "server_requests": [
+  "account/chatgptAuthTokens/refresh",
+  "applyPatchApproval",
+  "attestation/generate",
+  "execCommandApproval",
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "item/permissions/requestApproval",
+  "item/tool/call",
+  "item/tool/requestUserInput",
+  "mcpServer/elicitation/request"
+ ]
+}
