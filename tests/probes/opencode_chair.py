@@ -33,6 +33,18 @@ MAX_REQUEST = 4 * 1024 * 1024
 OLLAMA = 'http://127.0.0.1:11434'
 LIMITS = {'steps': 24, 'output': 8192, 'context': 65536,
           'temperature': 0.2, 'reasoningEffort': 'high'}
+PROFILES = ('absent', 'full', 'compact', 'compact-padded')
+
+
+def pad_profile(compact, full):
+    """Byte-length sensitivity control, NOT a token-matched causal ablation."""
+    remaining = len(full.encode()) - len(compact.encode())
+    heading = '\n\n# Synthetic background (no task instructions)\n\n'
+    sentence = 'The sample archive contains descriptions of stones, clouds, and trees.\n'
+    if remaining < len(heading):
+        raise ValueError('full profile must leave room for the padding heading')
+    padding = heading + (sentence * (remaining // len(sentence) + 1))[:remaining - len(heading)]
+    return compact + padding
 
 
 def digest(path):
@@ -89,6 +101,13 @@ def preflight(model):
 
 def render_profile(repo, home, variant):
     """Exercise the real wrapper using a capture executable and synthetic HOME."""
+    if variant not in PROFILES:
+        raise ValueError('unknown experiment profile')
+    if variant == 'compact-padded':
+        # Each render needs its own capture path and symlink lifecycle.
+        compact = render_profile(repo, home, 'compact')
+        full = render_profile(repo, home, 'full')
+        return pad_profile(compact, full)
     home = Path(home).resolve()
     asha = home / '.asha'
     asha.mkdir(parents=True, exist_ok=True)
@@ -130,7 +149,8 @@ else:
         link.unlink(missing_ok=True)
 
 
-def native_config(model, seed, instructions):
+def native_config(model, seed, instructions, *, limits=None):
+    limits = LIMITS if limits is None else limits
     return {
         'model': 'ollama/' + model, 'small_model': 'ollama/' + model,
         'instructions': instructions,
@@ -138,10 +158,10 @@ def native_config(model, seed, instructions):
             'options': {'baseURL': 'http://127.0.0.1:1/v1'},
             'models': {model: {'id': model, 'name': model, 'reasoning': True,
                 'tool_call': True, 'temperature': True,
-                'limit': {'context': LIMITS['context'], 'output': LIMITS['output']},
-                'options': {'seed': seed, 'temperature': LIMITS['temperature'],
-                            'reasoningEffort': LIMITS['reasoningEffort']}}}}},
-        'agent': {'build': {'steps': LIMITS['steps']}},
+                'limit': {'context': limits['context'], 'output': limits['output']},
+                'options': {'seed': seed, 'temperature': limits['temperature'],
+                            'reasoningEffort': limits['reasoningEffort']}}}}},
+        'agent': {'build': {'steps': limits['steps']}},
         'permission': {'*': 'deny', 'read': 'allow', 'glob': 'allow', 'grep': 'allow',
                        'bash': 'allow', 'write': 'allow', 'edit': 'allow'},
     }
@@ -337,7 +357,7 @@ def comparison_valid(evidence, variant, seed):
             'seed_scope': 'Wire observation establishes the requested seed, not backend determinism.'}
 
 
-def prepare(output, binary, model, variant, seed):
+def prepare(output, binary, model, variant, seed, *, context=65536):
     output = Path(output).resolve()
     if output == ROOT or ROOT in output.parents:
         raise ValueError('evidence output must be outside the repository')
@@ -354,10 +374,12 @@ def prepare(output, binary, model, variant, seed):
     (runtime / 'instructions.md').write_text(profile)
     shutil.copyfile(Path(__file__), runtime / 'runner.py')
     (runtime / 'prompt.txt').write_text(fixture_module.TASK_PROMPT)
-    config = native_config(model, seed, ['/fixture/runtime/instructions.md'] if profile else [])
+    limits = {**LIMITS, 'context': context}
+    config = native_config(model, seed, ['/fixture/runtime/instructions.md'] if profile else [], limits=limits)
     (runtime / 'config.json').write_text(json.dumps(config, indent=2))
     argv = build_bwrap(agent, runtime, sockets, binary, published_memory=fixture.chair / 'Memory')
-    sources = [Path(__file__), ROOT / 'bin/asha', ROOT / 'harnesses/opencode.sh',
+    sources = [Path(__file__), ROOT / 'tests/probes/opencode_chair_matrix.py',
+               ROOT / 'bin/asha', ROOT / 'harnesses/opencode.sh',
                ROOT / 'identity/identity-merge.sh', ROOT / 'identity/operational-merge.sh',
                ROOT / 'identity/asha-identity-system-prompt.md',
                ROOT / 'identity/opencode-chair-compact.md', ROOT / 'identity/orchestrator-brief.md',
@@ -367,7 +389,7 @@ def prepare(output, binary, model, variant, seed):
                ROOT / 'tests/fixtures/opencode-chair/fixture.py',
                ROOT / 'tests/fixtures/opencode-chair/shim.py',
                ROOT / 'tests/fixtures/opencode-chair/AGENTS.md']
-    manifest = {'variant': variant, 'seed': seed, 'requested_model': model, 'limits': LIMITS,
+    manifest = {'variant': variant, 'seed': seed, 'requested_model': model, 'limits': limits,
                 'profile_sha256': digest(runtime / 'instructions.md'), 'profile_bytes': len(profile.encode()),
                 'config_sha256': digest(runtime / 'config.json'), 'task_sha256': digest(runtime / 'prompt.txt'),
                 'binary': str(binary), 'binary_sha256': digest(binary), 'argv': argv,
@@ -378,6 +400,8 @@ def prepare(output, binary, model, variant, seed):
                     'Only published synthetic Memory is projected read-only for native file reads.',
                     '24-step comparison replaces the 14-step setup smoke; outcomes are not pooled.',
                     'Prompt wording and length both change; no causal length claim.',
+                    'compact-padded is an experiment-only byte-length sensitivity control, not token matched.',
+                    'Context limit config does not set Ollama num_ctx; inspect resident context_length.',
                     'Read-only activity checks cannot reserve the shared service.',
                     'Mechanical score requires separate semantic review; never production qualification.']}
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2))
@@ -386,7 +410,8 @@ def prepare(output, binary, model, variant, seed):
 
 def run(args):
     binary = args.opencode_binary.resolve(strict=True)
-    fixture_module, fixture, manifest = prepare(args.output, binary, args.model, args.profile, args.seed)
+    fixture_module, fixture, manifest = prepare(args.output, binary, args.model, args.profile, args.seed,
+                                                context=args.context)
     output = args.output.resolve()
     if args.prepare_only:
         return {'prepared': True, 'inference_run': False, 'output': str(output), 'manifest': manifest}
@@ -429,7 +454,10 @@ def run(args):
               'score': fixture.score(final),
               'source_changed_during_run': changed_sources,
               'production_qualified': False, 'semantic_review': 'required'}
-    if changed_sources:
+    proxy_errors = sorted(path.name for path in (output / 'wire').glob('error-*.txt'))
+    result['proxy_errors'] = proxy_errors
+    result['binary_changed_during_run'] = digest(binary) != manifest['binary_sha256']
+    if changed_sources or code != 0 or proxy_errors or result['binary_changed_during_run']:
         result['comparison']['comparison_valid'] = False
     (output / 'snapshot.json').write_text(json.dumps(fixture.snapshot(), indent=2))
     (output / 'result.json').write_text(json.dumps(result, indent=2))
@@ -442,10 +470,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--opencode-binary', type=Path, required=True)
     parser.add_argument('--model', required=True, help='Exact existing Ollama model name; never downloaded')
-    parser.add_argument('--profile', choices=['absent', 'full', 'compact'], required=True)
+    parser.add_argument('--profile', choices=PROFILES, required=True)
     parser.add_argument('--seed', type=int, required=True)
     parser.add_argument('--output', type=Path, required=True, help='New local evidence directory outside this repository')
     parser.add_argument('--timeout', type=int, default=900)
+    parser.add_argument('--context', type=int, choices=[65536, 131072], default=65536,
+                        help='Native context budget; use a model configured with this Ollama num_ctx')
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     if not 1 <= args.timeout <= 1800:

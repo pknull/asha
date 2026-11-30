@@ -57,3 +57,44 @@ full installed skill catalog are absent. It tests instruction delivery and
 the bounded task through native tools, not the whole installed chair. Wording
 and length both change. A successful run does not prove general reliability,
 backend seed determinism, a pure prompt-length effect, or production readiness.
+
+## Paired matrix and length sensitivity
+
+Run multiple seeds through the same executable and model with a rotating profile
+order. Specify a model whose Ollama `num_ctx` matches `--context`; the native
+OpenCode context budget alone does not configure the backend. For example:
+
+```sh
+python3 tests/probes/opencode_chair_matrix.py \
+  --opencode-binary /absolute/path/to/opencode \
+  --model INSTALLED_128K_MODEL --context 131072 \
+  --seeds 211 212 213 214 --output /tmp/chair-matrix
+```
+
+The default variants are `absent`, `full`, `compact`, and `compact-padded`.
+The fourth is an experiment-only control: the exact compact render followed by
+deterministic synthetic background text to equal the full render's UTF-8 byte
+length. It is not a selectable production chair profile. Byte matching is not
+token matching, and padding can itself distract or alter attention. Treat this
+as sensitivity evidence; it cannot isolate a pure length effect or identify
+which full-profile instruction caused a failure.
+
+The driver records the schedule before inference, retains failures, and stops
+on setup refusal, nonzero native exit, missing wire settings, source drift,
+model-digest changes, backend context mismatch, or service contention. It never
+automatically retries or switches models. It produces no pass fraction for an
+incomplete or inconsistent cohort. Mechanical task failures remain in the
+denominator. `matrix.json` contains per-run gates, provenance hashes and service
+observations without host paths or conversation text. Retain the underlying
+synthetic snapshots and native/wire events for separate semantic review.
+
+Recompute a summary without inference or modifying original evidence:
+
+```sh
+python3 tests/probes/opencode_chair_matrix.py \
+  --output /tmp/chair-matrix --summarize-only
+```
+
+The service check is still not a reservation. A completed matrix describes one
+synthetic task and one backend; it does not qualify production lifecycle hooks,
+the full skill catalog, arbitrary Memory preservation, or other models.

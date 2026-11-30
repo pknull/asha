@@ -1,5 +1,6 @@
 """Deterministic safety and evidence checks for the opt-in inference probe."""
 import importlib.util
+from contextlib import nullcontext
 import http.server
 import json
 import os
@@ -96,6 +97,24 @@ class ChairProbeTests(unittest.TestCase):
             config = probe.native_config('fixture:12b', 104, [] if variant == 'absent' else ['/profile.md'])
             self.assertEqual(config['agent']['build']['steps'], 24)
 
+    def test_native_context_selection_does_not_change_sampling_or_mutate_defaults(self):
+        config = probe.native_config('fixture:12b', 211, [], limits={**probe.LIMITS, 'context': 131072})
+        model = config['provider']['ollama']['models']['fixture:12b']
+        self.assertEqual(model['limit'], {'context': 131072, 'output': 8192})
+        self.assertEqual(model['options'], {'seed': 211, 'temperature': 0.2, 'reasoningEffort': 'high'})
+        self.assertEqual(probe.LIMITS['context'], 65536)
+
+    def test_padding_keeps_compact_verbatim_and_matches_utf8_bytes(self):
+        compact = 'Authority: café.\n'
+        full = 'Long authority.\n' * 40
+        padded = probe.pad_profile(compact, full)
+        self.assertTrue(padded.startswith(compact))
+        self.assertEqual(len(padded.encode()), len(full.encode()))
+        self.assertEqual(padded, probe.pad_profile(compact, full))
+        self.assertIn('no task instructions', padded)
+        with self.assertRaises(ValueError):
+            probe.pad_profile(full, compact)
+
     def test_missing_seed_cannot_be_called_a_matched_comparison(self):
         evidence = {'profile_in_main': True, 'model_matches': True, 'main_requests': [{
             'seed': None, 'temperature': 0.2, 'max_tokens': 8192, 'reasoning_effort': 'high'}]}
@@ -115,7 +134,7 @@ class ChairProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             texts = {}
-            for variant in ('absent', 'full', 'compact'):
+            for variant in probe.PROFILES:
                 home = root / variant / 'home'
                 home.mkdir(parents=True)
                 texts[variant] = probe.render_profile(ROOT, home, variant)
@@ -126,6 +145,35 @@ class ChairProbeTests(unittest.TestCase):
             self.assertIn('Synthetic operational authority', texts['compact'])
             self.assertNotIn(str(root), texts['full'])
             self.assertNotIn(str(root), texts['compact'])
+            self.assertTrue(texts['compact-padded'].startswith(texts['compact']))
+            self.assertEqual(len(texts['compact-padded'].encode()), len(texts['full'].encode()))
+
+    @unittest.skipUnless(HAS_BWRAP, BWRAP_MISSING)
+    def test_native_failure_cannot_pass_comparison_from_earlier_valid_wire(self):
+        with tempfile.TemporaryDirectory(prefix='chair-exit-') as name:
+            root = Path(name)
+            fake = root / 'fake-opencode'
+            fake.write_text('''#!/usr/bin/python3
+import sys
+if sys.argv[1:] == ['--version']:
+    print('1.18.34')
+else:
+    raise SystemExit(7)
+''')
+            fake.chmod(0o700)
+            args = probe.argparse.Namespace(opencode_binary=fake, output=root / 'evidence',
+                model='fixture:12b', profile='absent', seed=211, context=65536,
+                prepare_only=False, timeout=30)
+            with mock.patch.object(probe, 'preflight', return_value={}), \
+                    mock.patch.object(probe, 'model_proxy', return_value=nullcontext()), \
+                    mock.patch.object(probe, 'wire_evidence', return_value={}), \
+                    mock.patch.object(probe, 'comparison_valid', return_value={'comparison_valid': True}):
+                result = probe.run(args)
+            self.assertEqual(result['exit_code'], 7)
+            self.assertFalse(result['comparison']['comparison_valid'])
+            self.assertFalse(result['source_changed_during_run'])
+            self.assertFalse(result['binary_changed_during_run'])
+            self.assertFalse(result['proxy_errors'])
 
     @unittest.skipUnless(HAS_BWRAP, BWRAP_MISSING)
     def test_actual_namespace_executes_fake_native_without_inference(self):
