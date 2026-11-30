@@ -782,25 +782,31 @@ policy_case cross-repo-lease '{"tool_name":"Bash","tool_input":{"command":"git -
 policy_case continuation-force '{"tool_name":"Bash","tool_input":{"command":"git -C /ws \\\n push --force"}}' deny
 [[ $POLICY_OK -eq 1 ]] && ok "adversarial policy regression matrix remains green"
 
+# "none" means the adapter printed nothing: no decision, so Copilot's own
+# approval flow applies. The x sentinel keeps a trailing newline that command
+# substitution would strip, so "none" means not one byte of output.
 copilot_decision() {
-  printf '%s' "$1" | HOME="$HOME_DIR" CLAUDE_PROJECT_DIR="$PROJECT" \
-    "$HANDLERS/copilot-policy-adapter.sh" 2>/dev/null \
-    | jq -r '.permissionDecision // "allow"'
+  local out
+  out="$(printf '%s' "$1" | HOME="$HOME_DIR" CLAUDE_PROJECT_DIR="$PROJECT" \
+    "$HANDLERS/copilot-policy-adapter.sh" 2>/dev/null; printf x)"
+  out="${out%x}"
+  if [[ -z "$out" ]]; then echo none
+  else printf '%s' "$out" | jq -r '.permissionDecision // "invalid"'; fi
 }
 [[ "$(copilot_decision '{"toolName":"bash","toolArgs":{"command":"git push --force"}}')" == deny \
    && "$(copilot_decision '{"toolName":"create","toolArgs":{"path":"/p/.ssh/id_rsa"}}')" == deny \
    && "$(copilot_decision '{"toolName":"apply_patch","toolArgs":{"patch":"*** Update File: Memory/activeContext.md"}}')" == deny \
    && "$(copilot_decision '{"toolName":"edit","toolArgs":{"filePath":"Memory/decisions.md"}}')" == deny \
-   && "$(copilot_decision '{"toolName":"view","toolArgs":{"path":"/tmp/readme"}}')" == allow ]] \
+   && "$(copilot_decision '{"toolName":"view","toolArgs":{"path":"/tmp/readme"}}')" == none ]] \
   && ok "Copilot adapter translates policy and secret decisions" \
   || fail "Copilot adapter translates policy and secret decisions"
 CP_WARN_ERR="$WORK/copilot-warn.err"
 CP_WARN_OUT="$(printf '%s' '{"toolName":"create","toolArgs":{"path":"/p/Vault/Random/x.md"}}' \
-  | HOME="$HOME_DIR" "$HANDLERS/copilot-policy-adapter.sh" 2>"$CP_WARN_ERR")"
-[[ "$(printf '%s' "$CP_WARN_OUT" | jq -r '.permissionDecision')" == allow \
+  | HOME="$HOME_DIR" "$HANDLERS/copilot-policy-adapter.sh" 2>"$CP_WARN_ERR"; printf x)"
+[[ "$CP_WARN_OUT" == x \
    && "$(cat "$CP_WARN_ERR")" == *"WARNING by Asha policy [vault-structure]"* ]] \
-  && ok "Copilot adapter preserves warn awareness whilst allowing" \
-  || fail "Copilot adapter preserves warn awareness whilst allowing"
+  && ok "Copilot adapter preserves warn awareness without a decision" \
+  || fail "Copilot adapter preserves warn awareness without a decision"
 cat > "$HOME_DIR/.asha/policies.json" <<'JSON'
 {"rules":[{"id":"deny-random-vault","tool":"Write","file_path_regex":"/Vault/Random/","action":"deny","reason":"later deny"}]}
 JSON
@@ -808,6 +814,133 @@ CP_OVERLAP="$(copilot_decision '{"toolName":"create","toolArgs":{"path":"/p/Vaul
 [[ "$CP_OVERLAP" == deny ]] \
   && ok "Copilot warn continues to later deny" \
   || fail "Copilot warn continues to later deny"
+rm -f "$HOME_DIR/.asha/policies.json"
+
+# Since Copilot 1.0.18 an explicit preToolUse "allow" approves the call and
+# suppresses Copilot's own approval prompt, in the terminal and over ACP. Asha
+# may add deny or ask, never remove a native prompt: with no objection, and on
+# every fail-open path, the adapter prints nothing and exits 0.
+CP_ADAPTER="$HANDLERS/copilot-policy-adapter.sh"
+CP_DENY_PAYLOAD='{"toolName":"bash","toolArgs":{"command":"git push --force"}}'
+# copilot_run ADAPTER PAYLOAD [VAR=VALUE...] -> "rc=<exit>|out=<stdout>|end",
+# stdout byte-exact: the exit status rides after it as a sentinel, so a trailing
+# newline survives command substitution.
+copilot_run() {
+  local adapter="$1" payload="$2" out
+  shift 2
+  out="$(printf '%s' "$payload" | env HOME="$HOME_DIR" CLAUDE_PROJECT_DIR="$PROJECT" "$@" \
+    "$adapter" 2>/dev/null; printf '|rc=%s' "$?")"
+  printf 'rc=%s|out=%s|end' "${out##*|rc=}" "${out%|rc=*}"
+}
+CP_NONE='rc=0|out=|end'
+[[ "$(copilot_run "$CP_ADAPTER" '{"toolName":"view","toolArgs":{"path":"/tmp/readme"}}')" == "$CP_NONE" \
+   && "$(copilot_run "$CP_ADAPTER" '{"toolName":"bash","toolArgs":{"command":"ls -la"}}')" == "$CP_NONE" \
+   && "$(copilot_run "$CP_ADAPTER" '{"toolName":"create","toolArgs":{"path":"/tmp/notes.txt"}}')" == "$CP_NONE" ]] \
+  && ok "Copilot adapter emits no decision when nothing objects" \
+  || fail "Copilot adapter emits no decision when nothing objects"
+[[ "$(copilot_run "$CP_ADAPTER" '')" == "$CP_NONE" ]] \
+  && ok "Copilot adapter fail-open on empty input emits no decision" \
+  || fail "Copilot adapter fail-open on empty input emits no decision"
+[[ "$(copilot_run "$CP_ADAPTER" 'not json {')" == "$CP_NONE" ]] \
+  && ok "Copilot adapter fail-open on untranslatable input emits no decision" \
+  || fail "Copilot adapter fail-open on untranslatable input emits no decision"
+# jq missing: a PATH holding only what the adapter needs besides jq. The payload
+# would be denied with jq present, so a silent result proves this path ran.
+CP_NOJQ="$WORK/cp-nojq-bin"
+mkdir -p "$CP_NOJQ"
+for cp_tool in cat dirname mktemp rm; do ln -s "$(command -v "$cp_tool")" "$CP_NOJQ/$cp_tool"; done
+CP_BASH="$(command -v bash)"
+CP_NOJQ_RES="$(printf '%s' "$CP_DENY_PAYLOAD" \
+  | env PATH="$CP_NOJQ" HOME="$HOME_DIR" CLAUDE_PROJECT_DIR="$PROJECT" "$CP_BASH" "$CP_ADAPTER" 2>/dev/null
+  printf '|rc=%s' "$?")"
+! env PATH="$CP_NOJQ" "$CP_BASH" -c 'command -v jq' >/dev/null 2>&1 \
+  && [[ "$CP_NOJQ_RES" == '|rc=0' ]] \
+  && ok "Copilot adapter fail-open without jq emits no decision" \
+  || fail "Copilot adapter fail-open without jq emits no decision"
+# mktemp failure: no handler can be consulted, so the guard stays silent.
+! TMPDIR="$WORK/no-such-tmpdir" mktemp >/dev/null 2>&1 \
+  && [[ "$(copilot_run "$CP_ADAPTER" "$CP_DENY_PAYLOAD" TMPDIR="$WORK/no-such-tmpdir")" == "$CP_NONE" ]] \
+  && ok "Copilot adapter fail-open on mktemp failure emits no decision" \
+  || fail "Copilot adapter fail-open on mktemp failure emits no decision"
+# Crashing handlers (non-2 exit, junk stdout, a signal) never decide.
+CP_CRASH="$WORK/cp-crash"
+mkdir -p "$CP_CRASH"
+cp "$CP_ADAPTER" "$CP_CRASH/"
+printf '#!/usr/bin/env bash\necho "not json"\nexit 1\n' > "$CP_CRASH/policy-guard.sh"
+printf '#!/usr/bin/env bash\nkill -SEGV $$\n' > "$CP_CRASH/block-secrets.sh"
+chmod +x "$CP_CRASH/policy-guard.sh" "$CP_CRASH/block-secrets.sh"
+[[ "$(copilot_run "$CP_CRASH/copilot-policy-adapter.sh" "$CP_DENY_PAYLOAD")" == "$CP_NONE" ]] \
+  && ok "Copilot adapter fail-open on crashing handlers emits no decision" \
+  || fail "Copilot adapter fail-open on crashing handlers emits no decision"
+# A handler's stdout counts only after a clean exit 0, and only when the whole
+# of it is one JSON value; exit 2 is a deny whatever it printed.
+# cp_handler_case NAME BODY: the adapter beside a policy-guard.sh running BODY.
+cp_handler_case() {
+  mkdir -p "$WORK/cp-h-$1"
+  cp "$CP_ADAPTER" "$WORK/cp-h-$1/"
+  printf '#!/usr/bin/env bash\n%s\n' "$2" > "$WORK/cp-h-$1/policy-guard.sh"
+  chmod +x "$WORK/cp-h-$1/policy-guard.sh"
+  copilot_run "$WORK/cp-h-$1/copilot-policy-adapter.sh" "$CP_DENY_PAYLOAD"
+}
+CP_H_DENY='{"permissionDecision":"deny","permissionDecisionReason":"handler said deny"}'
+[[ "$(cp_handler_case crash-exit "echo '$CP_H_DENY'; exit 1")" == "$CP_NONE" \
+   && "$(cp_handler_case crash-signal "echo '$CP_H_DENY'; kill -SEGV \$\$")" == "$CP_NONE" ]] \
+  && ok "Copilot adapter takes no decision from a handler that printed one and then crashed" \
+  || fail "Copilot adapter takes no decision from a handler that printed one and then crashed"
+[[ "$(cp_handler_case trailing-junk "printf '%s' '${CP_H_DENY}junk'")" == "$CP_NONE" \
+   && "$(cp_handler_case two-values "echo '$CP_H_DENY'; echo '{}'")" == "$CP_NONE" \
+   && "$(cp_handler_case one-value "echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"handler said ask\"}}'")" \
+        == $'rc=0|out={"permissionDecision":"ask","permissionDecisionReason":"handler said ask"}\n|end' ]] \
+  && ok "Copilot adapter honours exit-0 handler output only when it is one JSON value" \
+  || fail "Copilot adapter honours exit-0 handler output only when it is one JSON value"
+[[ "$(cp_handler_case exit-two "echo 'not json {'; echo 'exit two reason' >&2; exit 2")" \
+     == $'rc=0|out={"permissionDecision":"deny","permissionDecisionReason":"exit two reason"}\n|end' ]] \
+  && ok "Copilot adapter keeps exit 2 a deny whatever the handler printed" \
+  || fail "Copilot adapter keeps exit 2 a deny whatever the handler printed"
+# The decision is printed only once its jq has finished: a jq cut off mid-write
+# leaves no truncated JSON, and the adapter still exits 0. The stand-in jq passes
+# every call through unless CP_CUT_JQ=1, when it cuts off the adapter's final
+# `jq -nc --arg d ...` call; without the cut the same PATH still denies.
+CP_CUTJQ="$WORK/cp-cut-jq"
+mkdir -p "$CP_CUTJQ"
+cat > "$CP_CUTJQ/jq" <<EOF
+#!/usr/bin/env bash
+if [[ "\${CP_CUT_JQ:-}" == 1 && "\${1:-}" == -nc && "\${2:-}" == --arg && "\${3:-}" == d ]]; then
+  printf '%s' '{"permissionDecision":"de'
+  exit 143
+fi
+exec "$(command -v jq)" "\$@"
+EOF
+chmod +x "$CP_CUTJQ/jq"
+[[ "$(copilot_run "$CP_ADAPTER" "$CP_DENY_PAYLOAD" PATH="$CP_CUTJQ:$PATH")" == 'rc=0|out={"permissionDecision":"deny",'* \
+   && "$(copilot_run "$CP_ADAPTER" "$CP_DENY_PAYLOAD" PATH="$CP_CUTJQ:$PATH" CP_CUT_JQ=1)" == "$CP_NONE" ]] \
+  && ok "Copilot adapter prints no truncated decision when its jq is cut off" \
+  || fail "Copilot adapter prints no truncated decision when its jq is cut off"
+CP_ALONE="$WORK/cp-alone"
+mkdir -p "$CP_ALONE"
+cp "$CP_ADAPTER" "$CP_ALONE/"
+[[ "$(copilot_run "$CP_ALONE/copilot-policy-adapter.sh" "$CP_DENY_PAYLOAD")" == "$CP_NONE" ]] \
+  && ok "Copilot adapter fail-open with handlers missing emits no decision" \
+  || fail "Copilot adapter fail-open with handlers missing emits no decision"
+# The SELF_DIR fail-open exit cannot be reached without a filesystem race, so
+# guard the source: no executable line may name an allow decision.
+! grep -v -E '^[[:space:]]*#' "$CP_ADAPTER" | grep -q -E '"allow"|permissionDecision"?[[:space:]]*:[[:space:]]*"?allow' \
+  && ok "Copilot adapter source never emits an allow decision" \
+  || fail "Copilot adapter source never emits an allow decision"
+# deny and ask keep their exact wire form.
+CP_PG_ERR="$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}' \
+  | HOME="$HOME_DIR" CLAUDE_PROJECT_DIR="$PROJECT" ASHA_HARNESS=claude "$HANDLERS/policy-guard.sh" 2>&1 >/dev/null)"
+CP_DENY_EXPECT="$(jq -nc --arg r "$CP_PG_ERR" '{permissionDecision:"deny",permissionDecisionReason:$r}')"
+[[ -n "$CP_PG_ERR" && "$(copilot_run "$CP_ADAPTER" "$CP_DENY_PAYLOAD")" == "rc=0|out=$CP_DENY_EXPECT"$'\n|end' ]] \
+  && ok "Copilot adapter deny wire form unchanged" \
+  || fail "Copilot adapter deny wire form unchanged"
+cat > "$HOME_DIR/.asha/policies.json" <<'JSON'
+{"rules":[{"id":"ask-deploy-probe","tool":"Bash","command_regex":"^deploy-probe","action":"ask","reason":"confirm the deploy"}]}
+JSON
+[[ "$(copilot_run "$CP_ADAPTER" '{"toolName":"bash","toolArgs":{"command":"deploy-probe now"}}')" \
+     == $'rc=0|out={"permissionDecision":"ask","permissionDecisionReason":"confirm the deploy"}\n|end' ]] \
+  && ok "Copilot adapter ask wire form unchanged" \
+  || fail "Copilot adapter ask wire form unchanged"
 rm -f "$HOME_DIR/.asha/policies.json"
 OC_WARN_ERR="$WORK/opencode-warn.err"
 printf '%s' '{"tool_name":"write","args":{"path":"/p/Vault/Random/x.md"}}' \

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — session: the Copilot guard no longer suppresses native approval prompts
+
+- `copilot-policy-adapter.sh` printed `{"permissionDecision":"allow"}` whenever
+  the policy and secret guards did not object, and on its fail-open paths (jq
+  missing, empty input, untranslatable input). Copilot's 1.0.18 changelog says
+  an explicit `allow` from a `preToolUse` hook approves the call and skips its
+  own approval prompt, so that `allow` suppressed Copilot's native approval
+  prompt whenever the guard had no objection; the guard's own `ask` still
+  prompted. Shown over ACP on Copilot 1.0.117 for one file write (A/B,
+  2026-11-30): with the hook installed it ran unprompted, without hooks Copilot
+  sent `session/request_permission`. The adapter now answers only `deny` or
+  `ask`, unchanged; otherwise it exits 0 with empty output and Copilot's
+  approval flow decides. Fail-open still never blocks a session: a handler's
+  output counts only after a clean exit 0 and only when the whole of it is one
+  JSON value, and a decision is printed only once its `jq` has finished. Live
+  over ACP on Copilot 1.0.117, the fixed hook ran with no output and Copilot
+  sent `session/request_permission` for a file write. `tests/test-hooks.sh`
+  covers no objection; the empty-input, untranslatable-input, jq-missing,
+  mktemp-failure and crashing- or missing-handler paths; handler output that
+  is not one JSON value; a cut-off final `jq`; a source check that no
+  executable line names an allow decision; and the deny and ask wire forms,
+  byte for byte.
+
 ## Unreleased — okf 0.4.1, panel 5.1.1, rp 0.6.0, write 1.13.1, session 3.2.0: asha is public; no private project names
 
 - `session launch` defaults Claude/Codex workers to structured execution;

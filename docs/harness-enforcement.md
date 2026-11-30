@@ -96,7 +96,13 @@ every unified shell path and every tool is not available.
 
 Copilot's `preToolUse` adapter translates payloads into the shared policy
 engine. Upstream parallel-hook and timeout behavior means it remains a
-guardrail, not containment. OpenCode runs the same shared policy through
+guardrail, not containment. It answers only `deny` or `ask`: when nothing
+objects, and on every fail-open path, it exits 0 with empty output, because
+an explicit `allow` approves the call and suppresses Copilot's own approval
+prompt (Copilot 1.0.18 changelog; shown over ACP on 1.0.117 for one file
+write, 2026-11-30). Live over ACP on Copilot 1.0.117 (2026-11-30), the fixed
+hook ran with no output and Copilot sent `session/request_permission` for a
+file write. OpenCode runs the same shared policy through
 `tool.execute.before`; unsupported interactive `ask` decisions become denials.
 
 **Recorded Codex ask finding (documentation checked 2026-09-02; no behavior
