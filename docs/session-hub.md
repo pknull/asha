@@ -14,14 +14,14 @@ initiative and require no Asha plan approval.
 
 | Use | Execution | Asha context |
 | --- | --- | --- |
-| Independent job | Native interactive harness in the project | Skills on demand; no persona or automatic memory |
+| Independent job | Structured on Claude/Codex; terminal on other harnesses | Skills on demand; no persona or automatic memory |
 | Project Room | Native interactive harness in the project | Asha personality and project memory |
 | Short utility | Claude structured stdio or Codex app-server | Assignment and optional clarification tool |
 
 ```bash
-asha control session launch --project termart --prompt 'Remove the games; retain status monitoring' --harness claude --json
-asha control session launch --project termart --prompt 'Discuss the status display' --profile room --harness codex --json
-asha control session launch --project termart --prompt 'Summarize open issues' --transport structured --harness claude --json
+asha control session launch --project sample-project --prompt 'Check the parser' --harness claude --json
+asha control session launch --project sample-project --prompt 'Discuss the parser' --profile room --harness codex --json
+asha control session launch --project sample-project --prompt 'Inspect the test output' --transport terminal --harness claude --json
 asha control session list --json
 asha control session show SESSION_ID --json
 asha control session read SESSION_ID --json
@@ -62,6 +62,33 @@ project paths also work. Ambiguous names require a choice. Ordinary jobs run
 in that checkout, without a jj workspace requirement. The project's own
 instructions and the user's native permission settings apply. A worker can
 create its own worktree when its assignment calls for one.
+
+### Transport and turn timeout
+
+With no `--transport`, `session launch` runs a worker on Claude or Codex as a
+structured session. A Room, or a worker on Copilot, OpenCode or Pi, runs in a
+terminal pane. `--transport terminal|structured` selects explicitly; structured
+execution accepts only Claude/Codex workers. Rooms always use a terminal.
+The dashboard's launch form always starts a terminal session. The Python
+`Hub.launch` default remains `transport='terminal'`; the CLI chooses its default
+before calling it.
+
+`--turn-timeout SECONDS` accepts integers from 60 to 43200 for structured
+sessions only; the default is 1,800 seconds. It applies to every turn, including
+follow-ups and resumed turns. Time waiting for a native permission decision does
+not count. A terminal session refuses this flag.
+
+The structured turn budget defaults to 12: the opening assignment, each
+follow-up, each queued answer and the close turn each use one; `--max-turns N`
+(1 to 100) sets it at launch or raises it on `resume` with the reviewed digest.
+A session at its budget reads `budget-exhausted` and cannot run its close turn
+until resumed with a higher budget; terminal sessions refuse `--max-turns`.
+
+Turn admission checks a limit of two working managed turns and six live turns.
+A turn waiting on a native permission or native clarification request does not
+count toward the two, but counts toward the six. Answering a waiting request
+resumes its existing turn without another capacity check, so more than two can
+then work at once. No more than six managed turns can be alive at once.
 
 ### Model and effort
 
@@ -138,7 +165,7 @@ place, clamped to the new height.
 
 Layout (#102 phase 2). The first line names the view and its grouping; the
 second is the observation summary, or an attention banner (`▲ 1 needs input
-◆ 1 approval — press ! to jump`) while a session that needs you is scrolled off
+— press ! to jump`) while a session that needs you is scrolled off
 screen or inside a folded group. `!` selects the next such session, unfolding
 its group. From 120 columns the list shares the screen with a side panel
 showing the selected session's identity, next step, reason and facts; `Space`
@@ -267,6 +294,14 @@ activity signal. Neither bridge is live-proven.
 Missing or stale telemetry shows `unknown`; it never stops a worker. An idle
 native turn is not a completed assignment. An explicit finished report or
 successful structured utility yields `finished`.
+
+A structured row carries `pending_request`, either null or the oldest pending
+request's `request_id`, `kind` and `digest`. Read the full request before acting.
+Its `session_decisions` counts `own_allowed`, `own_denied` and `relayed` native
+permission decisions from sessions; operator decisions are excluded. These
+counts come from retained requests, even after display events are pruned. When
+any count is nonzero, the dashboard detail shows `Decided by chair: N allowed,
+N denied`, with `; relayed N` when there are relayed decisions.
 
 A terminal row keeps two separate axes, and neither writes the other:
 
@@ -495,8 +530,90 @@ digest is refused, so read again before retrying.
 Structured utilities retain messages for eligible turn boundaries and expose
 native permission/clarification requests through Control. They inherit the
 harness's permission settings; Asha does not choose an automatic bypass.
-Native prompts still require the user's decision. There is no advertised
-mid-turn steering or consumption receipt.
+Native prompts require an explicit decision as described below. There is no
+advertised mid-turn steering or consumption receipt.
+
+### Native permission decisions
+
+The owner's ruling of 2026-11-30: the chair may allow in-project work on its
+own judgment. Anything that leaves the machine, installs software, touches
+credentials, deletes outside the project or costs money is the owner's
+decision. Every chair decision is recorded with its reason and listed.
+
+Read `session request REQUEST_ID --json`, then use its digest:
+
+```bash
+asha control session permission REQUEST_ID --decision allow|deny --digest DIGEST [--basis own|keeper] [--reason TEXT]
+```
+
+A caller with neither `ASHA_SESSION_PROFILE` nor `ASHA_HARNESS` is the operator
+and must omit `--basis`. A session caller must supply it. `own` requires the
+chair profile and an explicit, nonblank reason of at most 300 characters; the
+trimmed reason cannot be `Operator decision`. `keeper` relays a decision the
+owner made about this request; its default reason is `Relayed owner decision`.
+The existing CLI restrictions still refuse managed actors, workers and non-chair
+sessions on sandboxed harnesses.
+
+An own-basis allow passes only these request and path checks:
+
+- Claude accepts `Write`, `Edit`, `MultiEdit`, `Read`, `NotebookEdit`, `Glob`,
+  `Grep`, `LS` and `Bash`. `Write`, `Edit`, `MultiEdit` and `Read` require
+  `file_path`; `NotebookEdit` requires `notebook_path`. `Glob`, `Grep` and `LS`
+  check `path` when supplied and otherwise use the project directory. Every
+  string `file_path`, `notebook_path` and `path` on a non-Bash request is
+  checked. `Glob` also
+  requires a string pattern that starts with neither `/` nor `~` and has no
+  `..` path segment. `Bash` refuses `dangerouslyDisableSandbox` unless absent,
+  null or false.
+- A checked path must be an absolute string of at most 4096 characters in NFC
+  form, equal to both its `normpath` and `realpath`, and equal to or below the
+  project root. The recorded project directory must still equal its real path.
+  No prefix rewrite is performed. Repeated slashes, `/./`, trailing slashes,
+  `..` segments, trailing spaces, Unicode category C characters, line/paragraph
+  separators and spaces other than ordinary ASCII space are refused. Each
+  component below the root is examined with `lstat`: a missing component ends
+  the walk, allowing new files and directories; any other error or symlink
+  refuses the request. Real-path equality is checked as well.
+- Checked paths refuse any component below the root named `.git`, `.claude`,
+  `.codex` or `.asha`, or a final component named `.mcp.json`, `.env`, `.netrc`
+  or starting with `.env.`. This includes `Read`. Names such as `git` and
+  `environment.txt` are allowed. `Read` also refuses a final filename matching
+  `^.+[ \u202f](AM|PM)\.png$`, case-sensitive: the space before AM/PM may be
+  ASCII space or a narrow no-break space. The ASCII-space name remains allowed
+  for `Write`; the general unusual-space rule still refuses U+202F paths.
+- A Claude frame's top-level `blocked_path`, when a string, passes the same
+  path check. A non-string value other than null refuses the request.
+- Codex accepts only `item/commandExecution/requestApproval`, with a `command`
+  key, `kind` absent or equal to `command`, and a `cwd` passing the path check.
+  Non-null parameters are limited to `threadId`, `turnId`, `itemId`,
+  `approvalId`, `startedAtMs`, `command`, `commandActions`, `cwd`, `reason`
+  and `kind`. Network or permission amendments and other non-null parameters
+  are refused. File changes (`item/fileChange/requestApproval`) are always
+  the owner's decision: later patch notifications can change what runs without
+  updating the stored item. Permission-profile grants and other methods are
+  also refused on own basis. Native clarification uses `session answer-native`.
+
+Malformed frames and path inspection errors produce the same refusal.
+A refused own-basis allow leaves the request pending. These path checks do not
+apply to keeper decisions, operator decisions or own-basis denials. On Claude,
+a denied request does not stop the job: it carries on without that call, and
+the turn is recorded as failed when it ends. Leave a request pending while
+asking the owner. This check is not a security boundary against the local user: caller
+labels come from the environment. It cannot judge a shell command's effects;
+for Bash and Codex command requests the chair must read the command and apply
+the in-project limit. A Codex command approval may run outside its sandbox.
+
+The record's `decided_by` is `operator:uid:UID` for the operator, or
+`session:PROFILE:HARNESS:SESSION_ID:own|keeper` for a session. Session labels
+accept ASCII letters, digits, `.`, `_` and `-`, truncated to 64 characters;
+invalid labels become `invalid`, missing profile/harness become `unknown`,
+and a missing session ID becomes `unbound`.
+
+`session current --kind decisions --json` lists session-made native permission
+decisions, newest first, with `session_id`, `request_id`, `decision`, `basis`,
+`decided_by`, `reason`, `at` and a clipped `question`. It includes own decisions
+and relayed owner decisions, and excludes operator decisions. Page with
+`--limit` and `--after` until `complete` is true.
 
 Optional terminal reporting:
 

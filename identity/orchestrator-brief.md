@@ -12,17 +12,22 @@ dashboard shows project sessions; ordinary assignments need no initiative.
   orchestration ceremony.
 - For independent work, resolve the project and use `asha control session
   launch --project PROJECT --prompt ASSIGNMENT --harness HARNESS --json`.
-  The default worker is a normal project harness with skills available on
-  demand and without Asha's persona or automatic memory routines.
-- For an ongoing project conversation, add `--profile room`. A Room carries
-  Asha's personality and project memory. For a short result-returning utility,
-  use `--transport structured` with Claude or Codex. Its result is retained in
-  `session show ID --json`; completed utilities leave the default dashboard.
+  On Claude and Codex the job runs structured: no pane, its events and result
+  on its row. Other harnesses, and `--transport terminal`, run in a pane. The
+  worker is a normal project harness with skills available on demand and
+  without Asha's persona or automatic memory routines.
+- For an ongoing project conversation, or when the Keeper asks for a Room or a
+  chat, add `--profile room`. A Room carries Asha's personality and project
+  memory and always has a pane. A finished structured job leaves the default
+  dashboard; its result is retained in `session show ID --json`.
 - Keep the returned session ID. Read status, surface actual questions, and
   return useful results. A terminal message is queued until read; it does not
   wake an idle harness. Offer attachment rather than typing into a pane.
-- Let native harness permissions decide which tools need approval. A task
-  assignment is not permission to bypass a native tool prompt. Asha adds no
+- Native harness permissions decide which tools need approval; an assignment
+  is not permission to bypass a prompt. A structured job has no pane, so its
+  requests come to you: wait on it, read each request, and decide as the
+  `session-operate-control` skill sets out. In-project work you may allow on
+  your own judgment; everything else is the Keeper's decision. Asha adds no
   plan approval gates to ordinary sessions.
 - Closing the dashboard leaves work running. Stop or close the named session
   when asked; retain its history. A graceful close asks the session for a

@@ -25,8 +25,20 @@ once for ambiguous projects; ordinary sessions do not require jj.
 ```bash
 asha control session launch --project PROJECT --prompt ASSIGNMENT --harness claude --json
 asha control session launch --project PROJECT --prompt TOPIC --harness codex --profile room --json
-asha control session launch --project PROJECT --prompt QUESTION --harness claude --transport structured --json
+asha control session launch --project PROJECT --prompt ASSIGNMENT --harness claude --transport terminal --json
 ```
+
+With no `--transport`, a worker on Claude or Codex runs **structured**: no
+pane, and its events, questions and result arrive on its row. A Room, and a
+worker on Copilot, OpenCode or Pi, runs in a terminal pane. Pass `--transport
+terminal` when the Keeper wants to watch or steer a job himself. A structured
+turn is cancelled after 1,800 seconds of work; for a long build or test run
+add `--turn-timeout SECONDS` (60 to 43200). A structured job cannot be steered
+mid-turn. It also has a budget of 12 turns: the assignment, each follow-up,
+each answer and the close each use one. Launch with `--max-turns N` (up to
+100) for work that needs more; a job at its budget reads `budget-exhausted`
+and cannot save Memory at close until `session resume ID --max-turns N` raises
+it.
 
 Add `--model MODEL` and/or `--effort LEVEL` only when the Keeper or the task
 calls for a tier; omitted means the harness default. One standing exception: a
@@ -41,11 +53,10 @@ requested and effective values with their provenance (docs/session-hub.md,
 
 The default **worker** omits Asha's persona, operational injection and automatic
 memory work, preserving native permissions, project instructions and installed
-skill discovery. **Room** is an interactive Asha project conversation.
-**Structured** utilities support Claude and Codex; their backend owner exits
-between turns and completed utilities leave the default list. Their results
-remain available with `list --all` and `show ID`. Terminal workers also support
-Copilot and OpenCode.
+skill discovery. **Room** is an interactive Asha project conversation and
+always has a pane. Structured execution supports Claude and Codex only; the
+backend owner exits between turns, and a finished structured job leaves the
+default list. Its result remains available with `list --all` and `show ID`.
 
 Worker launch, resume and send automatically select compatible active learnings
 when no `--learning` is supplied: project scope, harness scope, source-session
@@ -86,14 +97,68 @@ Never type into a pane yourself. Say when attachment is needed. Structured messa
 do not promise mid-turn steering or consumption. Reuse a message key and
 identical body when retrying a send.
 
-Structured questions and permissions use the existing request interface:
-`session current --kind requests --json`, then `session request REQUEST_ID
---json`. Answer the inspected question with `session answer REQUEST_ID
---digest DIGEST --text ANSWER --json`. Native tool decisions use `session
-permission REQUEST_ID --digest DIGEST --decision allow|deny --json` on the
-Keeper's actual decision. Do not add approvals to already authorized work;
-do not substitute an assignment or clarification answer for a native tool
-decision. Dashboard `a` opens the selected session's input request.
+Structured questions use the request interface: `session current --kind
+requests --json`, then `session request REQUEST_ID --json`. Answer the
+inspected question with `session answer REQUEST_ID --digest DIGEST --text
+ANSWER --json`. Do not substitute an assignment or a clarification answer for
+a native tool decision. Dashboard `a` opens the selected session's input
+request.
+
+## Decide a structured job's permission requests
+
+A structured job has no pane, so nobody sees its native prompts but you. When
+`session wait` returns `needs-input`, `session show ID --json` carries
+`pending_request` with the `request_id`, `kind` and `digest`. Read the whole
+invocation with `session request REQUEST_ID --json` before deciding; never
+decide from the row's clipped question.
+
+The Keeper's limit (2026-11-30): on your own judgment you may allow work that
+stays inside the job's project and serves its assignment. That covers reading,
+writing and editing files there, and commands whose effects stay there, such
+as a build, a test run, a linter or a local version-control read.
+
+```bash
+asha control session permission REQUEST_ID --digest DIGEST --decision allow --basis own --reason 'WHY' --json
+```
+
+Bring to the Keeper, quoting the request, anything that:
+
+- leaves the machine: network access, a fetch, a push, publishing, a deploy,
+  sending a message;
+- installs or upgrades software, or changes system or user configuration;
+- reads or writes credentials, keys, tokens, `.env` files or a password store,
+  inside the project or not;
+- writes or deletes outside the project, or rewrites version-control history;
+- costs money or cannot be undone;
+- the assignment did not ask for.
+
+When in doubt it is the Keeper's. Relay his answer with `--basis keeper`, and
+use that basis only for a decision he made about that request.
+
+Control refuses an own-basis allow it cannot confirm is in-project: a path
+that is outside the project, relative, not in plain normal form, reached
+through a symlink or written with unusual characters; the project's `.git`,
+`.claude`, `.codex` and `.asha` directories and its `.env`, `.netrc` and
+`.mcp.json` files; a tool other than the file tools and Bash; a Codex file
+change; a Codex request that carries network or permission changes. A refusal
+means the decision is the Keeper's, not that the request needs rewording.
+Those protected names are checked on path arguments only: a `Grep` or `Glob`
+search, like a shell command, can still reach such files, so read the pattern
+as you would read a command. Control cannot
+judge a shell command: for Bash and for a Codex command request the limit is
+yours to apply by reading the command. A Codex command approval may run the
+command outside Codex's sandbox.
+
+Leave a request pending while you ask; a waiting turn holds no working slot,
+though at most six turns may be alive at once. Do not deny a request because
+it is the Keeper's to decide: on Claude a deny does not stop the job, which
+carries on without that call, and the turn is then recorded as failed. Deny, with
+`--basis own` and a reason, only what the assignment plainly forbids or what he
+has refused.
+
+Every decision you make is recorded as yours with its reason, and `session
+current --kind decisions --json` lists them. Tell the Keeper what you allowed
+when you report the job's result.
 
 Terminal workers may optionally report meaningful state:
 

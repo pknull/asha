@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased — okf 0.4.1, panel 5.1.1, rp 0.6.0, write 1.13.1, session 3.1.0: asha is public; no private project names
+## Unreleased — okf 0.4.1, panel 5.1.1, rp 0.6.0, write 1.13.1, session 3.2.0: asha is public; no private project names
 
+- `session launch` defaults Claude/Codex workers to structured execution;
+  Rooms and other harnesses use terminal panes. `--transport` overrides the
+  choice; the dashboard keeps terminal launches. `--turn-timeout` sets every
+  structured turn's work deadline (60 to 43200 seconds, default 1,800), with
+  native permission waiting excluded. `--max-turns` sets the structured turn
+  budget at launch (1 to 100, default 12) and raises it on `resume`.
+- Chair permission decisions use `--basis own|keeper`: own-basis allows check
+  known request kinds and clean in-project paths, refusing protected locations
+  and Codex file changes. Attribution and reasons are retained and listed by
+  `session current --kind decisions`; shell effects remain the chair's judgment.
+- Turn admission excludes native permission and clarification waits from its
+  limit of two working turns and counts them toward a bound of six live turns. A reply
+  resumes an existing turn without another capacity check, so working turns
+  can then exceed two.
 - Codex ignores unknown app-server notifications outside the `item/` and `turn/`
   families while preserving thread checks and failing closed on unknown server
   requests, and rejects the ten known server-request methods arriving without an id;

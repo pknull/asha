@@ -114,9 +114,10 @@ updates.
 
 The default `asha control` dashboard shows project harness sessions. Launch
 with `asha control session launch --project PROJECT --prompt ASSIGNMENT`,
-add `--profile room` for an Asha conversation, or `--transport structured`
-for a Claude/Codex utility. Enter attaches, `a` opens input, `m` sends context,
-`x` closes, and `q` leaves work running. See the
+which runs Claude/Codex workers structured and other harnesses in a terminal.
+Add `--profile room` for an Asha conversation in a terminal, or `--transport
+terminal` for a terminal worker. Enter attaches, `a` opens input, `m` sends
+context, `x` closes, and `q` leaves work running. See the
 [session guide](docs/session-hub.md) for status and delivery semantics.
 
 | Command | Purpose |

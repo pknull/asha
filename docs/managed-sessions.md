@@ -7,19 +7,31 @@ status: stable
 
 # Managed sessions
 
-This guide covers the structured backend and how its session owners start. The default [session dashboard](session-hub.md) launches plain
-workers, Rooms and structured utilities. Structured utilities inherit native
-permissions, sandbox settings and subagents. Utility owners exit between turns.
+This guide covers the structured backend and how its session owners start. The
+[session hub](session-hub.md) launches workers, Rooms and structured utilities;
+the dashboard's launch form always starts a terminal session. Structured
+utilities inherit native permissions, sandbox settings and subagents. Utility
+owners exit between turns.
 The initiative coordinators this backend once also served were retired with
 the initiative engine on 2026-10-05 ([Control](control.md)).
 
 ## Starting work
 
-`asha control session launch --project PROJECT --prompt TEXT --transport
-structured [--harness claude|codex] --json` starts a structured utility through
-the [session hub](session-hub.md); `session create` is the lower-level form
-below. In Control, Enter on a structured session shows state and event pages
-without changing delivery acknowledgements.
+`asha control session launch --project PROJECT --prompt TEXT
+[--harness claude|codex] --json` starts a structured worker by default through
+the [session hub](session-hub.md). Rooms and workers on Copilot, OpenCode or Pi
+use terminal panes. `--transport terminal|structured` overrides the default;
+structured execution accepts only Claude/Codex workers. `--turn-timeout
+SECONDS` (60 to 43200, default 1,800) applies to every structured turn and
+excludes native permission waiting; terminal sessions refuse it.
+The turn budget defaults to 12, counting the opening assignment, each follow-up,
+each queued answer and the close turn; `--max-turns N` (1 to 100) sets it at
+launch or raises it on `resume` with the reviewed digest, for structured
+sessions only. At its budget a session reads `budget-exhausted` and cannot run
+its close turn until resumed with a higher budget.
+`session create` is the lower-level form below. In Control, Enter on a
+structured session shows state and event pages without changing delivery
+acknowledgements.
 
 Use `asha control session admission status --json` to inspect runtime
 admission. Creating a session preserves paused or stopped admission rather than
@@ -29,8 +41,10 @@ silently resuming it.
 
 `asha control session current --json` lists current sessions without reading
 historical output. Use `--kind requests` for pending questions and native
-permissions, or `--kind deliveries` for queued or uncertain messages awaiting
-dispatch or reconciliation. Submitted and consumed receipts survive in `show`
+permissions, `--kind deliveries` for queued or uncertain messages awaiting
+dispatch or reconciliation, or `--kind decisions` for session-made native
+permission decisions, newest first, including relayed owner decisions and
+excluding operator decisions. Submitted and consumed receipts survive in `show`
 and `events`; current session rows also expose their active turn and its receipt.
 A finished turn's receipt is history, even when consumption was never proved.
 These are separate pages, so a session page full of idle conversations
@@ -70,9 +84,10 @@ applying the cap; open Rooms precede stuck creations. Unknown state projections
 report unavailable evidence instead of an exact empty result.
 
 The dashboard's `a` answers the selected session's pending question or native
-permission; the Control header and chair startup include qualified global
-counts. Read-only WAL recovery failures surface as unavailable rather than
-triggering a repair or returning an empty success.
+permission; the Control header and chair startup show one qualified
+"need input" count that includes native permission requests. Read-only WAL
+recovery failures surface as unavailable rather than triggering a repair or
+returning an empty success.
 
 Managed sessions connect Asha's structured backend to Claude and Codex. Queuing
 work starts an independent session owner, detached from the command that queued
@@ -89,11 +104,12 @@ asha control session create --cwd /absolute/project --prompt 'Assignment' --max-
 asha control session admission status --json
 asha control session list --json
 asha control session summary
+asha control session current --kind decisions --json
 asha control session show SESSION_ID --after 0 --limit 100 --json
 asha control session send SESSION_ID --key delivery-1 --text 'Follow-up' --json
 asha control session answer REQUEST_ID --digest QUESTION_DIGEST --text 'Answer' --json
 asha control session request REQUEST_ID --json
-asha control session permission REQUEST_ID --decision allow --digest INVOCATION_DIGEST --json
+asha control session permission REQUEST_ID --decision allow|deny --digest INVOCATION_DIGEST [--basis own|keeper] [--reason TEXT] --json
 asha control session stop SESSION_ID --json
 asha control session doctor --json
 asha control session init --json
@@ -115,12 +131,16 @@ also run `session owner SESSION_ID` in the foreground. One owner is
 fenced by its PID, process incarnation and retained generation. Duplicate delivery
 keys with identical content return the existing message. Different content using
 the same key is refused.
-At most two managed input turns run concurrently across the database. Waiting
-owners are lightweight processes and do not consume model turns. Current-work
-views name the occupied turn limit when it delays retained input; that reason
-clears as capacity becomes available. `init` can
-initialize an empty store left by interrupted creation without admitting work;
-it does not discard or reinterpret corrupt or future-version data.
+New managed turns wait while two turns are working or six are alive across the
+database. A turn waiting on a native permission or native clarification request
+counts toward the six, but not the two. Answering a waiting request resumes its
+existing turn without checking capacity again, so more than two can then work
+at once. The bound of six live turns still applies. Owners idle between turns
+do not consume model turns. Current-work views name the occupied turn limit
+when it delays retained input; that reason clears as capacity becomes available.
+`init` can initialize an empty store left by interrupted creation without
+admitting work; it does not discard or reinterpret corrupt or future-version
+data.
 
 Managed actors cannot sign operator actions or answer their own questions.
 
@@ -140,15 +160,34 @@ A recorded answer queues exactly one follow-up. Control displays the same
 summary, and the dashboard's `a` answers the selected session's pending
 question. A clarification answer never approves a native tool permission.
 
-Native tool requests appear separately in the summary. `a` opens a scrollable
-review of the complete invocation, including its original input, native session,
-turn, generation and digest. Press **a** to allow that invocation, **d** to deny,
+Native tool requests appear in `current --kind requests`; the Control header
+and chair startup include them in "need input". `a` opens a scrollable review
+of the complete invocation, including its original input, native session, turn,
+generation and digest. Press **a** to allow that invocation, **d** to deny,
 or **Esc** to leave it pending. CLI callers inspect `session request` and use
-`session permission` with the inspected digest. A decision is sent back to the
-waiting native process in the same turn; it does not enqueue a model message or
-create a persistent permission rule. The operator CLI refuses managed role labels,
-the worker profile and non-chair sessions on a sandboxed harness; it does not
-inspect process ancestry. This has the same-user limits described below.
+`session permission` with the inspected digest. An operator without session
+labels omits `--basis`; a session caller must pass `--basis own|keeper`.
+`own` is for the chair profile only and requires a nonblank reason of at most
+300 characters, other than `Operator decision`. `keeper` relays the owner's
+decision. An own-basis allow must pass the precise
+[request and path checks](session-hub.md#native-permission-decisions): known
+Claude file tools or Bash, or a Codex command approval, with clean canonical
+in-project paths. Protected files and directories, screenshot retry reads,
+Codex file changes, permission grants and network amendments need the owner.
+A refusal leaves the request pending. On Claude, a denial fails the job's turn.
+The check is not a security boundary against the local user: labels come from
+the environment. It cannot judge shell effects; for Bash and Codex command
+requests the chair applies the in-project limit by reading the command.
+
+A decision is sent back to the waiting native process in the same turn; it does
+not enqueue a model message or create a persistent permission rule. The record
+attributes it as `operator:uid:UID` or
+`session:PROFILE:HARNESS:SESSION_ID:own|keeper`, with its reason.
+`current --kind decisions` lists session decisions and owner relays. The hub's
+structured row exposes `pending_request` and the `session_decisions` counts;
+the dashboard detail shows the counts when nonzero. The operator CLI still
+refuses managed role labels, workers and non-chair sessions on sandboxed
+harnesses; it does not inspect process ancestry.
 Cancellation or owner loss withdraws pending requests. A lost response remains
 uncertain and is never replayed automatically; `submitted` means the complete
 response was written, not that the tool executed. A later provider cancellation
@@ -399,6 +438,19 @@ Method names were checked against the schema generated by Codex 0.172.0 (87 noti
 structured 0.172.0 turn (a reply with no tool use) completed through the adapter
 on 2026-11-29; it does not show which of the ignored notifications a turn emits.
 
+Observed on 2026-11-30 with Claude Code 2.1.332 and Codex 0.172.0, in scratch
+projects. A worker launched with no `--transport` ran structured on both. On
+Claude, two turns waiting on permission requests did not stop a third session
+from starting; a chair-basis allow resumed the waiting turn within its turn; a
+request denied on the chair's basis was followed by the job's next request; and
+a close of an unsaved session ran a final turn that saved Memory. On Codex, a
+file change in a project Codex does not trust raised a request that the chair's
+own basis was refused and a relayed owner decision allowed, after which the
+turn finished and saved Memory in the same turn. Not observed: a Codex close
+turn that saves Memory, a Codex command request, and a turn recorded as failed
+after a deny (the denied session was stopped first). Under a permission mode
+that does not prompt, the Claude job raised no request at all.
+
 A separate real managed-owner test found that the normal Codex sandbox refuses
 the Unix-socket connection used by `session ask`, even after command approval.
 The native turn completed, but no question was retained. The owner now hosts the
@@ -450,14 +502,17 @@ picker presents each question and returns the entered answers on the same native
 request. Answers do not enqueue another model turn. Native command decisions
 reuse `session permission`; grants never create future command rules. Permission
 profile grants retain the exact requested profile and expire at the end of the
-native turn. File approvals require retained exact changes; session root grants
-are refused. Command approvals require the provider to disclose the exact command
-and working directory. Review data is bounded at 256 KiB per request, 4 MiB per
-turn and 128 requests; the separate file-item cache holds up to 2 MiB. Larger
-ordinary patches still emit tool progress, but approval requires complete retained
-review bytes. Native nonblocking questions and secret inputs are explicitly
-unsupported by this per-turn transport. A successful turn/start response proves
-input acknowledgement only; it is not a consumption or completion receipt.
+native turn. File approvals require retained exact changes and an operator or
+relayed owner decision; own-basis allows are refused because later patch
+notifications can change what runs without updating the stored item. Session
+root grants are refused. Command approvals require the provider to disclose
+the exact command and working directory. Review data is bounded at 256 KiB
+per request, 4 MiB per turn and 128 requests; the separate file-item cache
+holds up to 2 MiB. Larger ordinary patches still emit tool progress, but
+approval requires complete retained review bytes. Native nonblocking
+questions and secret inputs are explicitly unsupported by this per-turn
+transport. A successful turn/start response proves input acknowledgement
+only; it is not a consumption or completion receipt.
 
 Copilot and OpenCode managed adapters remain explicitly unavailable. Existing
 interactive and worker paths remain available. Live historical-state cutover

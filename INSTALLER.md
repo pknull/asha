@@ -11,10 +11,11 @@ Source skills, agents, and commands remain shared Markdown; adapters render each
 harness's native form.
 
 Asha Control adds no install target. The dispatcher exposes `asha control`:
-`asha control session launch` starts native terminal jobs and project Rooms,
-which run in local `tmux`, and Claude or Codex structured utilities, which run
-headless. Control needs neither `jj` nor `gh`. `asha initiative
-list|show|export` only reads retired initiative evidence. See
+`asha control session launch` runs Claude/Codex workers structured by default,
+headless. Rooms and workers on other harnesses run in local `tmux`;
+`--transport terminal` also selects a terminal worker. The dashboard's launch
+form always starts a terminal session. Control needs neither `jj` nor `gh`.
+`asha initiative list|show|export` only reads retired initiative evidence. See
 [Project sessions](docs/session-hub.md) and [Control](docs/control.md).
 
 ## Architecture

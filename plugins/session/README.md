@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.1.0
+**Version**: 3.2.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -85,6 +85,14 @@ The reviewed v1 migration (`/session:consolidate`) was retired in 2.7.0; see
 | `memory-maintenance` | Memory v2 schema, recovery and learning rules, and how init treats legacy files |
 | `operate-control` | Launch, inspect and steer project sessions from the chair: jobs, Rooms, structured utilities, questions and results |
 | `skill-creator` | Create or update Codex-compatible skills |
+
+Control's CLI launches Claude/Codex workers as structured sessions by default;
+Rooms and other harnesses use terminal panes. `--transport terminal` selects a
+terminal worker. The chair can decide in-project native requests with
+`--basis own` and a reason, or relay the owner's decision with `--basis keeper`.
+Control records the attribution and reason; `session current --kind decisions`
+lists session decisions. See [Project sessions](../../docs/session-hub.md) for
+the request and path checks and the limits of shell-command review.
 
 ## Hooks
 
