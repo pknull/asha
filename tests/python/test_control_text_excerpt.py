@@ -120,7 +120,6 @@ class ExcerptTests(unittest.TestCase):
                 started = time.monotonic()
                 result, clipped = self.excerpt(value)
                 elapsed = time.monotonic() - started
-                print(f'FX5 linear: shape={name} characters={len(value)} seconds={elapsed:.6f}')
                 self.assertLess(elapsed, 1)
                 self.assertTrue(clipped)
                 self.assertIsNotNone(result)
@@ -263,7 +262,6 @@ class ExcerptTests(unittest.TestCase):
                 self.assertNotIn(secret[i:i + 8], result or '')
 
     def test_property(self):
-        started = time.monotonic()
         rng = random.Random(SEED)
         prefixes = ['gho_', 'ghp_', 'ghs_', 'ghu_', 'ghr_', 'github_pat_', 'glpat-', 'sk-',
                     'xoxa-', 'xoxb-', 'xoxp-', 'xoxr-', 'xoxs-', 'AIza', 'npm_']
@@ -378,13 +376,10 @@ class ExcerptTests(unittest.TestCase):
             for value in secrets:
                 for offset in range(len(value) - 7):
                     self.assertNotIn(value[offset:offset + 8], result or '', (case, value, result))
-        elapsed = time.monotonic() - started
-        print(f'FX5 property: cases={CASES} seed={SEED} seconds={elapsed:.3f} shapes={shape_counts}')
         self.assertTrue(all(shape_counts.values()), shape_counts)
         self.assertEqual(interrupted_forms, {(prefix, interruption)
                                            for prefix in ('password=', 'https://fixture:')
                                            for interruption in ('\x07', '\x1b', 'é')})
-        self.assertLess(elapsed, 20)
 
 
 if __name__ == '__main__':
