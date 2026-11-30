@@ -56,7 +56,7 @@ def owner(sid):
     from lib.control.config import load_config
     from lib.control.session_harness import CodexTransport
     from lib.control.sessions import run_owner
-    def factory(_argv, **kwargs):
+    def factory(_argv, *, timeout, **kwargs):
         return CodexTransport([sys.executable, str(Path(__file__).resolve()), 'provider'], timeout=30, **kwargs)
     return run_owner(load_config(), sid, transport_factory=factory)
 

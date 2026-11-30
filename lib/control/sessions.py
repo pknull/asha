@@ -143,7 +143,11 @@ def run_turn(store, session, message, *, env, root, transport_factory=None,
             requests = stack.enter_context(SessionRequestServer(store.db.config, sid, generation, turn))
             # Hub launch-time selection (#95), re-applied on every turn and resume.
             from .session_selection import requested
-            selection = requested((guidance_row or {}).get('spec'))
+            spec = (guidance_row or {}).get('spec') or {}
+            selection = requested(spec)
+            turn_timeout = spec.get('turn_timeout')
+            if type(turn_timeout) is not int or not 60 <= turn_timeout <= 43200:
+                turn_timeout = 1800
             if session["harness"] == "claude":
                 factory, argv = ClaudeTransport, claude_argv(root, session["native_id"], native_settings=True,
                                                              selection=selection)
@@ -151,7 +155,7 @@ def run_turn(store, session, message, *, env, root, transport_factory=None,
                 factory, argv = CodexTransport, codex_argv(root, native_settings=True)
             else:
                 raise StoreError("harness has no supported managed adapter")
-            transport = (transport_factory or factory)(argv, cwd=session["cwd"], env=child_env)
+            transport = (transport_factory or factory)(argv, cwd=session["cwd"], env=child_env, timeout=turn_timeout)
             transport.native_settings = True
             transport.selection = selection
             if session['harness'] == 'codex':
@@ -453,7 +457,8 @@ def parser():
     sub.add_parser("admission", help="runtime admission for structured work").add_argument(
         "action", choices=("status", "pause", "drain", "resume", "stop"))
     current = sub.add_parser("current")
-    current.add_argument("--kind", choices=("sessions", "requests", "deliveries"), default="sessions")
+    current.add_argument("--kind", choices=("sessions", "requests", "deliveries", "decisions"), default="sessions",
+                         help="current sessions, requests, deliveries, or recent session-made decisions")
     current.add_argument("--after")
     current.add_argument("--limit", type=int, default=100)
     sub.add_parser("request").add_argument("request_id")
@@ -502,7 +507,8 @@ def parser():
     permission.add_argument("request_id")
     permission.add_argument("--decision", choices=("allow", "deny"), required=True)
     permission.add_argument("--digest", required=True)
-    permission.add_argument("--reason", default="Operator decision")
+    permission.add_argument("--reason", default=None)
+    permission.add_argument("--basis", choices=("own", "keeper"))
     for command in sub.choices.values():
         command.add_argument("--json", action="store_true")
     return p
@@ -644,7 +650,9 @@ def main(argv=None, *, env=None):
                 elif args.command == "permission":
                     from .native_requests import NativeRequests
                     result = NativeRequests(store).decide(args.request_id, args.decision,
-                        expected_digest=args.digest, reason=args.reason)
+                        expected_digest=args.digest, reason=args.reason, basis=args.basis,
+                        profile=values.get("ASHA_SESSION_PROFILE"), harness=values.get("ASHA_HARNESS"),
+                        session_id=values.get("ASHA_HUB_SESSION_ID"))
                 elif args.command == "answer-native":
                     from .native_requests import NativeRequests
                     from .session_harness import _unique_object

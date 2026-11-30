@@ -23,6 +23,19 @@ from .store import StoreError
 
 
 MAX_RUNNING_TURNS = 2
+MAX_LIVE_TURNS = 6
+RUNNING_WORK = """t.state='running' AND NOT EXISTS (
+    SELECT 1 FROM session_requests r WHERE r.turn_id=t.turn_id AND r.state='pending'
+    AND r.kind IN ('native-permission','native-clarification'))"""
+
+
+def capacity_full(c):
+    """Bound both executing turns and all live turns, including native waits."""
+    active = c.execute("SELECT 1 FROM session_turns t WHERE " + RUNNING_WORK
+                       + " LIMIT ?", (MAX_RUNNING_TURNS,)).fetchall()
+    live = c.execute("SELECT 1 FROM session_turns WHERE state='running' LIMIT ?",
+                     (MAX_LIVE_TURNS,)).fetchall()
+    return len(active) >= MAX_RUNNING_TURNS or len(live) >= MAX_LIVE_TURNS
 
 
 SCHEMA = (
@@ -409,7 +422,7 @@ class SessionStore:
                     c.execute("UPDATE managed_sessions SET state='budget-exhausted' WHERE session_id=?", (sid,))
                     self._event(c, sid, "budget-exhausted", {"max_turns": s["max_turns"]})
                 return None
-            if c.execute("SELECT count(*) FROM session_turns WHERE state='running'").fetchone()[0] >= MAX_RUNNING_TURNS:
+            if capacity_full(c):
                 return None
             turn = str(uuid.uuid4())
             c.execute("INSERT INTO session_turns(turn_id,session_id,message_id,generation,state,started_at) VALUES(?,?,?,?,'running',?)", (turn, sid, msg["message_id"], generation, time.time()))

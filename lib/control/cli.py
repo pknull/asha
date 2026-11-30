@@ -51,8 +51,9 @@ Use `asha control projects [--match TEXT] [--json]` to list the projects session
 Use `asha control doctor [--json]` to check Control's dependencies, hooks and state.
 Use `asha control tmux` to print the optional tmux integration snippet.
 Use `asha control session launch --project PROJECT --prompt TEXT [--harness HARNESS]`
-to start a native worker; add `--profile room` for an Asha project conversation,
-or `--transport structured` for a Claude/Codex result-returning utility.
+to start a worker: structured on Claude/Codex, terminal on other harnesses.
+Add `--profile room` for an Asha project conversation in a terminal, or
+`--transport terminal` for a terminal worker. The dashboard launches terminals.
 Session commands include list, show, attach, send, close, stop, resume and doctor.
 Each command accepts --help; existing structured request commands remain available.
 Structured owners start where work is queued; `session admission

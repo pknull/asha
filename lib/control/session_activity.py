@@ -1,14 +1,15 @@
-"""Indexed, read-only current work; historical events are never loaded here."""
+"""Read-only current work and an explicit page of session permission decisions."""
 from __future__ import annotations
 
 from collections import Counter
 import json
 import math
+import sqlite3
 import time
 
 from .provider_recovery import recovery
 from .runtime import read_policy
-from .session_store import MAX_RUNNING_TURNS, identifier
+from .session_store import MAX_RUNNING_TURNS, capacity_full, identifier
 from .store import StoreError
 
 CONTRACT = "asha.session-current.v1"
@@ -56,17 +57,30 @@ def _cursor(kind, after):
                 or value["contract"] != CONTRACT or value["kind"] != kind):
             raise ValueError()
         position = value["position"]
+        if not isinstance(position, list):
+            raise ValueError()
+        for component in position:
+            if type(component) in (int, float) and (
+                    abs(component) > 2**63 - 1 or not math.isfinite(component)):
+                raise ValueError()
+        if kind == "decisions":
+            if (len(position) != 2
+                    or type(position[0]) not in (int, float) or position[0] < 0
+                    or not isinstance(position[1], str)):
+                raise ValueError()
+            identifier(position[1])
+            return position
         _, states, columns = FAMILIES[kind]
-        if not isinstance(position, list) or len(position) != 1 + len(columns) or position[0] not in states:
+        if len(position) != 1 + len(columns) or position[0] not in states:
             raise ValueError()
         number = position[1]
         if kind == "deliveries":
             identifier(position[1])
             number = position[2]
-            if type(number) is not int or not 0 <= number <= 9223372036854775807:
+            if type(number) is not int or number < 0:
                 raise ValueError()
         else:
-            if type(number) not in (int, float) or not math.isfinite(number) or number < 0:
+            if type(number) not in (int, float) or number < 0:
                 raise ValueError()
             identifier(position[2])
         return position
@@ -99,6 +113,8 @@ def _waiting(row, kind, policy, capacity_full=False, pending_request=False):
 
 def _page(store, c, kind, *, limit, after, now, policy, deadline=None):
     store.db._limit(limit)
+    if kind == "decisions":
+        return _decisions(c, limit=limit, after=after, now=now, policy=policy, deadline=deadline)
     if kind not in FAMILIES:
         raise StoreError("unknown current-work family")
     position = _cursor(kind, after)
@@ -132,9 +148,7 @@ def _page(store, c, kind, *, limit, after, now, policy, deadline=None):
     complete = len(rows) <= limit and not timed_out
     rows = rows[:limit]
     # Same snapshot as the rows; bounded index lookup never scans turn history.
-    capacity_full = bool(rows) and len(c.execute(
-        "SELECT 1 FROM session_turns WHERE state='running' LIMIT ?",
-        (MAX_RUNNING_TURNS,)).fetchall()) == MAX_RUNNING_TURNS
+    full = bool(rows) and capacity_full(c)
     projected = []
     for row in rows:
         if deadline is not None and time.monotonic() >= deadline:
@@ -161,7 +175,7 @@ def _page(store, c, kind, *, limit, after, now, policy, deadline=None):
         pending_request = kind != "requests" and c.execute(
             "SELECT 1 FROM session_requests WHERE session_id=? AND state='pending' LIMIT 1",
             (row["session_id"],)).fetchone() is not None
-        actor, action, reason = _waiting(row, kind, policy, capacity_full, pending_request)
+        actor, action, reason = _waiting(row, kind, policy, full, pending_request)
         row.update(waiting_on=actor, next_action=action, reason=reason,
                    age_seconds=max(0, now - row["created_at"]))
         if retained:
@@ -176,6 +190,59 @@ def _page(store, c, kind, *, limit, after, now, policy, deadline=None):
     return {"contract": CONTRACT, "kind": kind, "rows": projected, "complete": complete,
             "next_cursor": cursor, "observed_at": now, "admission": policy,
             "deadline_exceeded": timed_out,
+            "count_kind": "exact" if complete and after is None else "lower-bound",
+            "snapshot": "one read transaction; mutable current state between pages; refresh from start",
+            "limit": limit}
+
+
+def _decisions(c, *, limit, after, now, policy, deadline):
+    from .database import DatabaseError
+    from .native_requests import SESSION_DECISIONS
+    position = _cursor("decisions", after)
+    timed_out = False
+
+    def expired():
+        nonlocal timed_out
+        timed_out = deadline is not None and time.monotonic() >= deadline
+        return timed_out
+
+    def deadline_error():
+        return StoreError("decision listing deadline expired; retry with a fresh deadline")
+
+    # Without a resolution-time index the ORDER BY may visit all answered
+    # requests. Interrupt SQLite itself, not just Python's projection loop.
+    # A failed page raises instead of returning an unchanged, empty cursor.
+    if expired():
+        raise deadline_error()
+    connection = c._live()
+    if deadline is not None:
+        connection.set_progress_handler(expired, 1000)
+    condition = " AND (r.resolved_at,r.request_id)<(?,?)" if position is not None else ""
+    try:
+        rows = [dict(r) for r in c.execute("""SELECT r.session_id,r.request_id,
+            r.answer AS decision,
+            CASE WHEN substr(n.decided_by,-4)=':own' THEN 'own'
+                 WHEN substr(n.decided_by,-7)=':keeper' THEN 'keeper' END AS basis,
+            n.decided_by,n.decision_reason AS reason,
+            r.resolved_at AS at,substr(r.question,1,160) AS question
+            FROM session_requests r JOIN session_native_requests n USING(request_id)
+            WHERE """ + SESSION_DECISIONS + condition
+            + " ORDER BY r.resolved_at DESC,r.request_id DESC LIMIT ?", (*(position or []), limit + 1))]
+    except (DatabaseError, sqlite3.Error) as exc:
+        if timed_out:
+            raise deadline_error() from exc
+        raise
+    finally:
+        if deadline is not None:
+            connection.set_progress_handler(None, 0)
+    complete = len(rows) <= limit
+    projected = rows[:limit]
+    cursor = (json.dumps({"contract": CONTRACT, "kind": "decisions",
+                         "position": [projected[-1]["at"], projected[-1]["request_id"]]}, separators=(",", ":"))
+              if projected else after)
+    return {"contract": CONTRACT, "kind": "decisions", "rows": projected, "complete": complete,
+            "next_cursor": cursor, "observed_at": now, "admission": policy,
+            "deadline_exceeded": False,
             "count_kind": "exact" if complete and after is None else "lower-bound",
             "snapshot": "one read transaction; mutable current state between pages; refresh from start",
             "limit": limit}

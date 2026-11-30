@@ -292,6 +292,15 @@ def panel_lines(row, width, ascii_only=False):
     lines.append(('', 'muted', INERT))
     for fact in ['session ' + str(row.get('session_id'))] + _meta(row) + row_facts(row):
         lines.append((fact, 'muted', INERT))
+    decisions = row.get('session_decisions')
+    if isinstance(decisions, dict):
+        counts = [decisions.get(key) for key in ('own_allowed', 'own_denied', 'relayed')]
+        if all(type(value) is int and 0 <= value <= 9223372036854775807 for value in counts) and any(counts):
+            allowed, denied, relayed = counts
+            label = f'Decided by chair: {allowed} allowed, {denied} denied'
+            if relayed:
+                label += f'; relayed {relayed}'
+            lines.append((label, 'muted', INERT))
     said = row.get('last_said')
     if isinstance(said, dict) and isinstance(said.get('text'), str) and said['text'].strip():
         stamp, label = said.get('at'), 'Last said'

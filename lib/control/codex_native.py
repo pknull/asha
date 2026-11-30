@@ -88,6 +88,14 @@ def describe(payload):
     return "native-permission", title + "\n" + json.dumps(payload, ensure_ascii=True, sort_keys=True)
 
 
+def changed_paths(payload):
+    """Enumerate the retained file changes and optional move destinations."""
+    for change in payload.get("item", {}).get("changes", []):
+        yield change["path"]
+        if change["kind"].get("move_path") is not None:
+            yield change["kind"]["move_path"]
+
+
 def scope_note(payload, cwd):
     """Display current path scope; native sandbox and explicit grants enforce it."""
     notes = []
@@ -96,12 +104,10 @@ def scope_note(payload, cwd):
         notes.append("Execution directory differs from session directory: " + json.dumps(execution_cwd))
     outside = []
     root = os.path.realpath(cwd)
-    for change in payload.get("item", {}).get("changes", []):
-        for path in (change["path"], change["kind"].get("move_path")):
-            if path is not None:
-                resolved = os.path.realpath(os.path.join(cwd, path))
-                if os.path.commonpath([root, resolved]) != root:
-                    outside.append(path)
+    for path in changed_paths(payload):
+        resolved = os.path.realpath(os.path.join(cwd, path))
+        if os.path.commonpath([root, resolved]) != root:
+            outside.append(path)
     if outside:
         notes.append("File access outside the session directory (current path resolution): " + json.dumps(outside))
     if payload["method"] == "item/permissions/requestApproval":

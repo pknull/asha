@@ -11,7 +11,7 @@ import time
 
 from .config import CLOSE_WAIT_DEFAULT, load_config
 from .database import DATABASE_NAME
-from .session_hub import Hub
+from .session_hub import Hub, default_transport
 from .session_store import identifier
 from .store import StoreError
 
@@ -191,6 +191,16 @@ def expand_selector(argv, *, env):
     return [argv[0], selected, *argv[2:]]
 
 
+def _bounded_integer(value, minimum, maximum, error):
+    """A short ASCII decimal with no sign, whitespace or leading zero."""
+    if re.fullmatch(r'[1-9][0-9]{0,4}', value) is None:
+        raise StoreError(error)
+    number = int(value)
+    if not minimum <= number <= maximum:
+        raise StoreError(error)
+    return number
+
+
 def _interactive():
     """Whether this command has a terminal for tmux to attach."""
     return all(getattr(stream, 'isatty', lambda: False)() for stream in (sys.stdin, sys.stdout))
@@ -314,7 +324,10 @@ def dispatch(argv, *, env):
         parser.add_argument('--harness', default='claude', choices=['claude', 'codex', 'copilot', 'opencode', 'pi'])
         parser.add_argument('--profile', default='worker', choices=['worker', 'room'])
         parser.add_argument('--session-id')
-        parser.add_argument('--transport', default='terminal', choices=['terminal', 'structured'])
+        parser.add_argument('--transport', choices=['terminal', 'structured'],
+                            help='default: Claude/Codex workers use structured; everything else uses a terminal')
+        parser.add_argument('--turn-timeout', metavar='SECONDS',
+                            help='structured turn deadline, 60 to 43200 seconds (default: 1800)')
         parser.add_argument('--model', help='native model for this session; omitted means the harness default')
         parser.add_argument('--effort', help='native reasoning effort; omitted means the harness default')
     elif verb == 'wait':
@@ -388,6 +401,10 @@ def dispatch(argv, *, env):
         parser.add_argument('--delivery-digest')
     elif verb == 'list':
         parser.add_argument('--all', action='store_true')
+    if verb in {'launch', 'resume'}:
+        parser.add_argument('--max-turns', metavar='N',
+                            help='structured turn budget, 1 to 100 (default: 12)' if verb == 'launch' else
+                                 'structured turn budget, 1 to 100; must leave turns and cannot decrease')
     if verb in {'launch', 'resume', 'send'}:
         learning = parser.add_mutually_exclusive_group()
         learning.add_argument('--learning', dest='learning_ids', action='append', default=None)
@@ -398,6 +415,9 @@ def dispatch(argv, *, env):
             parser.add_argument(obsolete, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:
+        if verb in {'launch', 'resume'} and args.max_turns is not None:
+            args.max_turns = _bounded_integer(args.max_turns, 1, 100,
+                                             'max turns must be an integer from 1 through 100')
         if verb in SESSION_ID_VERBS:
             args.session_id = resolve_session(config, hub, args.session_id, room_names=verb in {'attach', 'close'})
         if verb in {'list', 'show'}:
@@ -406,6 +426,11 @@ def dispatch(argv, *, env):
             from .sessions import restart_missing_owners
             restart_missing_owners(config, env=env, session_id=args.session_id if verb == 'show' else None)
         if verb == 'launch':
+            if args.transport is None:
+                args.transport = default_transport(args.harness, args.profile)
+            if args.turn_timeout is not None:
+                args.turn_timeout = _bounded_integer(args.turn_timeout, 60, 43200,
+                                                     'turn timeout must be an integer from 60 through 43200 seconds')
             result = hub.launch(**{k: v for k, v in vars(args).items() if k != 'json'})
         elif verb == 'list':
             result = overview(config, env=env, include_closed=args.all)
@@ -497,7 +522,8 @@ def dispatch(argv, *, env):
                     from .rooms import RoomStore, close_room
                     result = close_room(RoomStore(config), args.session_id, tmux=hub.tmux)
         elif verb == 'resume':
-            result = hub.resume(args.session_id, prompt=args.text, expected_digest=args.digest, learning_ids=args.learning_ids)
+            result = hub.resume(args.session_id, prompt=args.text, expected_digest=args.digest,
+                                learning_ids=args.learning_ids, max_turns=args.max_turns)
         elif verb == 'attach':
             if hub.owns(args.session_id):
                 result = hub.attach(args.session_id)

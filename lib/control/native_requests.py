@@ -4,10 +4,146 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import stat
 import time
+import unicodedata
 import uuid
 
 from .store import StoreError
+
+
+# Protocol metadata describes this invocation; it cannot expand its grants.
+CODEX_COMMAND_PARAMETERS = frozenset({
+    'threadId', 'turnId', 'itemId', 'approvalId', 'startedAtMs',
+    'command', 'commandActions', 'cwd', 'reason', 'kind',
+})
+PROTECTED_PROJECT_NAMES = {
+    'components': frozenset({'.git', '.claude', '.codex', '.asha'}),
+    'files': frozenset({'.mcp.json', '.env', '.netrc'}),
+    'prefixes': ('.env.',),
+}
+
+
+def _identity_part(value, fallback):
+    value = value or fallback
+    return value[:64] if re.fullmatch(r"[A-Za-z0-9._-]+", value) else "invalid"
+
+
+def _decision_caller(*, profile, harness, session_id, basis, reason):
+    if not (profile or harness):
+        if basis is not None:
+            raise StoreError("operator decision needs no basis; omit --basis")
+        return f"operator:uid:{os.geteuid()}"
+    if basis not in {"own", "keeper"}:
+        raise StoreError("session permission decision requires --basis own or --basis keeper")
+    if basis == "own":
+        if profile != "chair":
+            raise StoreError("only the chair decides on its own basis; a relayed decision uses --basis keeper")
+        if (not isinstance(reason, str) or not reason.strip() or len(reason) > 300
+                or reason.strip() == "Operator decision"):
+            raise StoreError("--basis own requires an explicit --reason of 1 to 300 characters, other than Operator decision")
+    return "session:" + ":".join((_identity_part(profile, "unknown"),
+                                _identity_part(harness, "unknown"),
+                                _identity_part(session_id, "unbound"), basis))
+
+
+def _check_project_paths(payload):
+    """Own-basis allows cover only known invocation kinds with explicit scope."""
+    refusal = "This kind of request is the owner's decision (--basis keeper)"
+    try:
+        request, cwd = payload["request"], payload["cwd"]
+
+        def inside(path):
+            if (not isinstance(path, str) or len(path) > 4096
+                    or not path.startswith('/') or path.endswith(' ')
+                    or path != unicodedata.normalize('NFC', path)):
+                raise StoreError(refusal)
+            for char in path:
+                category = unicodedata.category(char)
+                if (category.startswith('C') or category in {'Zl', 'Zp'}
+                        or (category == 'Zs' and char != ' ')):
+                    raise StoreError(refusal)
+            if path != os.path.normpath(path):
+                raise StoreError(refusal)
+            root = os.path.realpath(cwd)
+            if (root != cwd
+                    or not (path == root or path.startswith(root.rstrip('/') + '/'))):
+                raise StoreError(refusal)
+            parts = path[len(root):].strip('/').split('/') if path != root else []
+            if (any(part in PROTECTED_PROJECT_NAMES['components'] for part in parts)
+                    or (parts and (parts[-1] in PROTECTED_PROJECT_NAMES['files']
+                                   or parts[-1].startswith(PROTECTED_PROJECT_NAMES['prefixes'])))):
+                raise StoreError(refusal)
+            current = root
+            for part in parts:
+                current = os.path.join(current, part)
+                try:
+                    mode = os.lstat(current).st_mode
+                except FileNotFoundError:
+                    break
+                if stat.S_ISLNK(mode):
+                    raise StoreError(refusal)
+            if os.path.realpath(path) != path:
+                raise StoreError(refusal)
+
+        def parameters(params, allowed):
+            if any(value is not None and key not in allowed for key, value in params.items()):
+                raise StoreError(refusal)
+
+        if request.get("protocol") == "codex-app-server-v2":
+            method, params = request["method"], request["params"]
+            if method != "item/commandExecution/requestApproval":
+                raise StoreError(refusal)
+            parameters(params, CODEX_COMMAND_PARAMETERS)
+            if 'command' not in params or params.get('kind', 'command') != 'command':
+                raise StoreError(refusal)
+            inside(params.get("cwd"))
+            return
+        tool, values = request["tool_name"], request["input"]
+        if not isinstance(tool, str) or not isinstance(values, dict):
+            raise StoreError(refusal)
+        if request.get('blocked_path') is not None:
+            inside(request['blocked_path'])
+        if tool == "Bash":
+            sandbox = values.get('dangerouslyDisableSandbox')
+            if sandbox is not None and sandbox is not False:
+                raise StoreError(refusal)
+            inside(cwd)
+            return
+        if tool == 'Glob':
+            pattern = values.get('pattern')
+            if (not isinstance(pattern, str) or pattern.startswith(('/', '~'))
+                    or '..' in pattern.split('/')):
+                raise StoreError(refusal)
+        if tool in {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit"}:
+            inside(values.get("notebook_path" if tool == "NotebookEdit" else "file_path"))
+            if tool == 'Read' and re.fullmatch(r'.+[ \u202f](AM|PM)\.png',
+                                               os.path.basename(values['file_path'])):
+                raise StoreError(refusal)
+        elif tool in {"Glob", "Grep", "LS"}:
+            if "path" in values:
+                inside(values["path"])
+        else:
+            raise StoreError(refusal)
+        for key in ("file_path", "notebook_path", "path"):
+            if isinstance(values.get(key), str):
+                inside(values[key])
+        inside(cwd)
+    except (KeyError, TypeError, AttributeError, ValueError, OSError, RecursionError, UnicodeError) as exc:
+        raise StoreError(refusal) from exc
+
+
+# Request custody is authoritative even when display events have been pruned.
+SESSION_DECISIONS = """r.state='answered' AND r.kind='native-permission'
+    AND substr(n.decided_by,1,8)='session:'"""
+DECISION_COUNTS = """SELECT
+    COALESCE(SUM(substr(n.decided_by,-4)=':own' AND r.answer='allow'),0) AS own_allowed,
+    COALESCE(SUM(substr(n.decided_by,-4)=':own' AND r.answer='deny'),0) AS own_denied,
+    COALESCE(SUM(substr(n.decided_by,-7)=':keeper'),0) AS relayed
+    FROM session_requests r INDEXED BY session_requests_pending
+    JOIN session_native_requests n USING(request_id)
+    WHERE r.session_id=? AND """ + SESSION_DECISIONS
 
 
 def install(c):
@@ -126,19 +262,34 @@ class NativeRequests:
             self.store._event(c, sid, "native-permission-opened", {"request_id": request_id, "digest": digest}, turn)
             return self._read(c, request_id)
 
-    def decide(self, request_id, decision, *, expected_digest, reason="Operator decision"):
+    def decide(self, request_id, decision, *, expected_digest, reason=None,
+               basis=None, profile=None, harness=None, session_id=None):
         from .session_store import process_live, text
+        decided_by = _decision_caller(profile=profile, harness=harness, session_id=session_id,
+                                      basis=basis, reason=reason)
         if decision not in {"allow", "deny"}:
             raise StoreError("native permission decision must be allow or deny")
+        if reason is None:
+            reason = "Relayed owner decision" if basis == "keeper" else "Operator decision"
         text(reason, "decision reason", 4096)
+        if basis == "own" and decision == "allow":
+            checked = self.get(request_id)
+            if checked["digest"] != expected_digest:
+                raise StoreError("native permission digest changed; inspect before deciding")
+            if checked['kind'] != 'native-permission':
+                raise StoreError('native question requires answers; use session answer-native')
+            # Resolve potentially slow paths before taking the writer. The
+            # transaction below rechecks the same expected payload digest.
+            _check_project_paths(checked["payload"])
         with self.store.db.transaction(write=True) as c:
             request = self._read(c, request_id)
             if request["kind"] != "native-permission":
-                raise StoreError("native question requires answers, not a permission decision")
+                raise StoreError('native question requires answers; use session answer-native')
             if request["digest"] != expected_digest:
                 raise StoreError("native permission digest changed; inspect before deciding")
             if request["state"] == "answered":
-                if request["answer"] != decision or request["decision_reason"] != reason:
+                if (request["answer"] != decision or request["decision_reason"] != reason
+                        or request["decided_by"] != decided_by):
                     raise StoreError("native permission already has a different decision")
                 return request
             if request["state"] != "pending" or request["response_state"] != "pending":
@@ -147,8 +298,8 @@ class NativeRequests:
             if not process_live(session["owner_pid"], session["owner_identity"]):
                 raise StoreError("native permission owner is gone; reconcile before deciding")
             c.execute("UPDATE session_requests SET state='answered',answer=?,resolved_at=? WHERE request_id=?", (decision, time.time(), request_id))
-            c.execute("UPDATE session_native_requests SET response_state='queued',decided_by=?,decision_reason=? WHERE request_id=?", (f"operator:uid:{os.geteuid()}", reason, request_id))
-            self.store._event(c, request["session_id"], "native-permission-decided", {"request_id": request_id, "decision": decision, "digest": expected_digest, "reason": reason}, request["turn_id"])
+            c.execute("UPDATE session_native_requests SET response_state='queued',decided_by=?,decision_reason=? WHERE request_id=?", (decided_by, reason, request_id))
+            self.store._event(c, request["session_id"], "native-permission-decided", {"request_id": request_id, "decision": decision, "digest": expected_digest, "reason": reason, "decided_by": decided_by, "basis": basis}, request["turn_id"])
             return self._read(c, request_id)
 
     def answer_native(self, request_id, answers, *, expected_digest):

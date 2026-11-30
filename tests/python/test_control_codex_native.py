@@ -46,6 +46,156 @@ class CodexNativeTests(unittest.TestCase):
     def answer(self, request, text="Quiet"):
         return self.native.answer_native(request["request_id"], {"answers": {"tone": {"answers": [text]}}}, expected_digest=request["digest"])
 
+    def policy_case(self, method, *, params=None, changes=None, allowed=False, retained=False):
+        import copy
+        import hashlib
+        import uuid
+        rpc_id = str(uuid.uuid4())
+        payload = {'protocol': 'codex-app-server-v2', 'rpc_id': rpc_id, 'method': method,
+                   'params': {'threadId': 'thread-1', 'turnId': 'native-turn-1', 'itemId': 'tool-1',
+                              'startedAtMs': 0,
+                              **({'cwd': str(self.root), 'command': 'inspect files'}
+                                 if method != 'item/fileChange/requestApproval' else {}),
+                              **(params or {})}}
+        if changes is not None:
+            payload['item'] = {'id': 'tool-1', 'type': 'fileChange', 'changes': changes}
+        # Missing cwd/empty changes cannot be opened through describe(). Seed a
+        # retained snapshot to exercise the decision boundary independently.
+        admission = copy.deepcopy(payload)
+        if retained:
+            admission['params'].update(cwd=str(self.root), command='inspect files', kind='command')
+            admission['params'].pop('grantRoot', None)
+            if changes is not None:
+                admission['item']['changes'] = [{'path': str(self.root / 'note'),
+                                                'kind': {'type': 'add'}, 'diff': 'Quiet.'}]
+        request = self.native.open(self.sid, self.generation, self.turn, request_key(rpc_id), admission)
+        if retained:
+            if params and 'cwd' in params and params['cwd'] is None and method == 'item/commandExecution/requestApproval':
+                payload['params'].pop('cwd')
+            if params and 'command' in params and params['command'] is None and method == 'item/commandExecution/requestApproval':
+                payload['params'].pop('command')
+            context = dict(request['payload'], request=payload)
+            raw = json.dumps(context, sort_keys=True, separators=(',', ':'))
+            with self.store.db.transaction(write=True) as c:
+                c.execute('UPDATE session_native_requests SET payload=? WHERE request_id=?', (raw, request['request_id']))
+                c.execute('UPDATE session_requests SET digest=? WHERE request_id=?',
+                          (hashlib.sha256(raw.encode()).hexdigest(), request['request_id']))
+            request = self.native.get(request['request_id'])
+        own = dict(profile='chair', harness='codex', session_id='review', basis='own', reason='Reviewed operation')
+        if allowed:
+            self.assertEqual(self.native.decide(request['request_id'], 'allow',
+                             expected_digest=request['digest'], **own)['answer'], 'allow')
+            return
+        before = self.store.snapshot(self.sid)
+        writes = self.store.db._live().total_changes
+        with self.assertRaises(StoreError) as caught:
+            self.native.decide(request['request_id'], 'allow', expected_digest=request['digest'], **own)
+        self.assertEqual(len(str(caught.exception).splitlines()), 1)
+        self.assertIn("owner's decision", str(caught.exception))
+        self.assertIn('--basis keeper', str(caught.exception))
+        self.assertEqual(self.store.db._live().total_changes, writes)
+        self.assertEqual(self.native.get(request['request_id']), request)
+        self.assertEqual(self.store.snapshot(self.sid), before)
+        # Reuse the exact retained payload for each unrestricted decision.
+        for basis, decision in (('keeper', 'allow'), ('own', 'deny'), (None, 'allow')):
+            caller = dict(own, basis=basis) if basis else {}
+            result = self.native.decide(request['request_id'], decision,
+                                        expected_digest=request['digest'], **caller)
+            self.assertEqual(result['answer'], decision)
+            with self.store.db.transaction(write=True) as c:
+                c.execute("UPDATE session_requests SET state='pending',answer=NULL,resolved_at=NULL WHERE request_id=?", (request['request_id'],))
+                c.execute("UPDATE session_native_requests SET response_state='pending',decided_by=NULL,decision_reason=NULL WHERE request_id=?", (request['request_id'],))
+
+    def test_chair_own_command_checks_cwd_and_additional_permissions(self):
+        (self.root / 'escape').symlink_to(self.root.parent, target_is_directory=True)
+        for params, allowed in (({}, True), ({'cwd': 'subdir'}, False),
+                ({'cwd': str(self.root.parent)}, False), ({'cwd': '../outside'}, False),
+                ({'cwd': str(self.root / 'escape')}, False),
+                ({'additionalPermissions': None}, True), ({'additionalPermissions': {}}, False),
+                ({'additionalPermissions': []}, False), ({'additionalPermissions': ''}, False),
+                ({'additionalPermissions': {'network': True}}, False),
+                ({'additionalPermissions': {'fileSystem': {'write': ['/elsewhere']}}}, False),
+                ({'additionalPermissions': ['network']}, False),
+                ({'additionalPermissions': False}, False), ({'additionalPermissions': 0}, False)):
+            with self.subTest(params=params):
+                self.policy_case('item/commandExecution/requestApproval', params=params, allowed=allowed)
+        self.policy_case('item/commandExecution/requestApproval', params={'cwd': None}, retained=True)
+
+    def test_chair_own_command_parameter_allowlist(self):
+        for key in ('networkApprovalContext', 'proposedNetworkPolicyAmendments',
+                    'proposedExecpolicyAmendment', 'additionalPermissions', 'grantRoot',
+                    'environmentId', 'inventedPermission', 'type'):
+            for value in ({'scope': 'expanded'}, False, None):
+                with self.subTest(key=key, value=value):
+                    self.policy_case('item/commandExecution/requestApproval',
+                                     params={key: value}, allowed=value is None)
+        self.policy_case('item/commandExecution/requestApproval', params={
+            'approvalId': 'approval-note', 'commandActions': [{'type': 'unknown', 'command': 'inspect notes'}],
+            'reason': 'Inspect local notes', 'kind': 'command'}, allowed=True)
+
+    def test_chair_own_command_requires_command_and_plain_kind(self):
+        for params in ({'kind': 'writeStdin'}, {'kind': 'invented'}, {'command': None}):
+            with self.subTest(params=params):
+                self.policy_case('item/commandExecution/requestApproval', params=params, retained=True)
+        self.policy_case('item/commandExecution/requestApproval', allowed=True)
+
+    def test_chair_own_file_changes_refused_regardless_of_parameters(self):
+        changes = [{'path': str(self.root / 'note'), 'kind': {'type': 'add'}, 'diff': 'Quiet.'}]
+        for key in ('networkApprovalContext', 'proposedNetworkPolicyAmendments',
+                    'proposedExecpolicyAmendment', 'additionalPermissions', 'grantRoot',
+                    'environmentId', 'inventedPermission', 'cwd', 'command', 'kind', 'type'):
+            for value in ({'scope': 'expanded'}, False, None):
+                with self.subTest(key=key, value=value):
+                    self.policy_case('item/fileChange/requestApproval', changes=changes,
+                                     params={key: value}, retained=True)
+        self.policy_case('item/fileChange/requestApproval', changes=changes,
+                         params={'reason': 'Update local notes'})
+
+    def test_clarification_decision_points_to_answer_native(self):
+        request = self.open()
+        for basis, decision in (('own', 'allow'), ('own', 'deny'), ('keeper', 'allow'), (None, 'allow')):
+            caller = dict(profile='chair', harness='codex', basis=basis,
+                          reason='Reviewed question') if basis else {}
+            with self.subTest(basis=basis, decision=decision):
+                with self.assertRaises(StoreError) as caught:
+                    self.native.decide(request['request_id'], decision,
+                                       expected_digest=request['digest'], **caller)
+                self.assertEqual(len(str(caught.exception).splitlines()), 1)
+                self.assertIn('session answer-native', str(caught.exception))
+                self.assertNotIn('--basis keeper', str(caught.exception))
+                self.assertEqual(self.native.get(request['request_id']), request)
+
+    def test_chair_own_file_changes_refused_including_local_paths_and_moves(self):
+        (self.root / 'escape').symlink_to(self.root.parent, target_is_directory=True)
+        local = {'path': str(self.root / 'note'), 'kind': {'type': 'update'}, 'diff': 'Quiet.'}
+        for path, allowed in ((str(self.root / 'note'), False), (str(self.root.parent / 'note'), False),
+                              (str(self.root / '..' / 'note'), False),
+                              (str(self.root / 'escape' / 'note'), False), ('note', False)):
+            with self.subTest(path=path):
+                self.policy_case('item/fileChange/requestApproval',
+                                 changes=[local, dict(local, path=path)], allowed=allowed)
+        for move, allowed in ((str(self.root / 'moved'), False), (str(self.root.parent / 'moved'), False)):
+            with self.subTest(move=move):
+                self.policy_case('item/fileChange/requestApproval',
+                    changes=[local, dict(local, kind={'type': 'update', 'move_path': move})], allowed=allowed)
+        self.policy_case('item/fileChange/requestApproval', changes=[], retained=True)
+
+    def test_chair_own_malformed_codex_frames_are_store_errors(self):
+        from lib.control.native_requests import _check_project_paths
+        valid = {'protocol': 'codex-app-server-v2', 'method': 'item/commandExecution/requestApproval',
+                 'params': {'cwd': str(self.root), 'command': 'inspect notes'}}
+        frames = [dict(valid, params=value) for value in (None, [])]
+        frames.append({'protocol': valid['protocol'], 'params': valid['params']})
+        for request in frames:
+            with self.subTest(request=request):
+                with self.assertRaises(StoreError) as caught:
+                    _check_project_paths({'cwd': str(self.root), 'request': request})
+                self.assertEqual(str(caught.exception), "This kind of request is the owner's decision (--basis keeper)")
+        self.assertIsNone(_check_project_paths({'cwd': str(self.root), 'request': valid}))
+
+    def test_chair_own_permission_profile_is_owner_only(self):
+        self.policy_case('item/permissions/requestApproval', params={'permissions': {'network': {'enabled': True}}})
+
     def test_answer_preserves_wire_id_and_does_not_enqueue_another_turn(self):
         from lib.control.sessions import overview
         request = self.open()
@@ -198,6 +348,12 @@ class CodexNativeTests(unittest.TestCase):
         self.assertEqual(self.store.get(self.sid)["state"], "idle")
         self.assertIsNone(self.store.get(self.sid)["recovery"])
 
+    def test_backend_transport_deadline_with_in_process_request_server(self):
+        # Exercise the same provider exchange and fixture deadline when a Unix
+        # socket is unavailable; the socket integration remains a separate test.
+        with mock.patch('lib.control.session_ipc.SessionRequestServer'):
+            self.test_backend_delivers_question_and_approval_then_resumes_same_thread()
+
     def test_backend_delivers_question_and_approval_then_resumes_same_thread(self):
         from lib.control.sessions import run_turn
         from lib.control.session_harness import CodexTransport
@@ -248,7 +404,7 @@ assert sys.stdin.read() == ''
                 errors.append(exc)
         operator = threading.Thread(target=answer_requests)
         operator.start()
-        def transport(argv, **kwargs):
+        def transport(argv, *, timeout, **kwargs):
             self.assertEqual(argv[1:5], ["codex", "app-server", "--listen", "stdio://"])
             self.assertEqual(kwargs["env"]["ASHA_PERSONA"], "0")
             self.assertEqual(kwargs["env"]["ASHA_SESSION_PROFILE"], "worker")

@@ -41,6 +41,7 @@ def launch(ctx, key):
     started = {}
 
     def submit(*, project, harness, prompt, model, effort):
+        # The form is the operator's own hand and keeps a terminal session.
         created = ctx.hub.launch(project=project, prompt=prompt, harness=harness,
                                  profile='room' if room else 'worker', model=model, effort=effort)
         started['sid'] = created['session_id']

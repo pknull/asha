@@ -932,6 +932,98 @@ class SessionHubTests(unittest.TestCase):
         self.assertEqual(len(second['messages']), 5)
         self.assertTrue(second['complete'])
 
+    def test_structured_pending_request_is_oldest_with_id_tiebreak_and_on_list(self):
+        from lib.control.session_store import SessionStore
+        sid = self.hub.launch(project=str(self.project), prompt='Review notes', name='Notes',
+                              harness='claude', transport='structured')['session_id']
+        with SessionStore(self.config) as sessions:
+            generation = sessions.claim_owner(sid)['generation']
+            turn = sessions.claim_turn(sid, generation)['turn_id']
+            ids = [str(uuid.UUID(int=i)) for i in (3, 2, 1)]
+            with sessions.db.transaction(write=True) as c:
+                for rid, at in zip(ids, (20, 10, 10)):
+                    c.execute('INSERT INTO session_requests VALUES(?,?,?,?,?,?,?,?,?,?)',
+                              (rid, sid, turn, 'native-permission', 'Question ' + rid,
+                               'digest-' + rid, 'pending', None, at, None))
+            for rid in reversed(ids):
+                shown = self.hub.show(sid)
+                self.assertEqual(shown['pending_request'], dict(request_id=rid, kind='native-permission',
+                                                                digest='digest-' + rid))
+                self.assertEqual((shown['activity'], shown['question'], shown['reason']),
+                                 ('needs-input', 'Question ' + rid, 'Question ' + rid))
+                listed = next(r for r in self.hub.list()['rows'] if r['session_id'] == sid)
+                self.assertEqual(listed['pending_request'], shown['pending_request'])
+                with sessions.db.transaction(write=True) as c:
+                    c.execute("UPDATE session_requests SET state='answered' WHERE request_id=?", (rid,))
+            self.assertIsNone(self.hub.show(sid)['pending_request'])
+
+    def test_structured_session_decision_counts_are_scoped_and_operator_free(self):
+        from lib.control.session_store import SessionStore
+        sid = self.hub.launch(project=str(self.project), prompt='Review notes', name='Notes',
+                              harness='claude', transport='structured')['session_id']
+        zero = dict(own_allowed=0, own_denied=0, relayed=0)
+        self.assertEqual(self.hub.show(sid)['session_decisions'], zero)
+        other = self.hub.launch(project=str(self.project), prompt='Other notes', name='Other',
+                                harness='claude', transport='structured')['session_id']
+        with SessionStore(self.config) as sessions:
+            turns = {}
+            for target in (sid, other):
+                generation = sessions.claim_owner(target)['generation']
+                turns[target] = sessions.claim_turn(target, generation)['turn_id']
+            with sessions.db.transaction(write=True) as c:
+                for index, (target, basis, decision, who, state, kind) in enumerate((
+                        (sid, 'own', 'allow', 'session:chair:claude:one', 'answered', 'native-permission'),
+                        (sid, 'own', 'allow', 'session:chair:codex:two', 'answered', 'native-permission'),
+                        (sid, 'own', 'deny', 'session:chair:claude:one', 'answered', 'native-permission'),
+                        (sid, 'keeper', 'deny', 'session:room:claude:three', 'answered', 'native-permission'),
+                        (sid, None, 'allow', 'operator:uid:1', 'answered', 'native-permission'),
+                        (sid, 'own', 'allow', 'operator:uid:1', 'answered', 'native-permission'),
+                        (sid, 'own', 'allow', 'session:chair:claude:one', 'pending', 'native-permission'),
+                        (sid, 'own', 'allow', 'session:chair:claude:one', 'cancelled', 'native-permission'),
+                        (sid, 'own', 'allow', 'session:chair:claude:one', 'answered', 'native-clarification'),
+                        (other, 'own', 'allow', 'session:chair:claude:one', 'answered', 'native-permission'))):
+                    rid = str(uuid.uuid4())
+                    c.execute('INSERT INTO session_requests VALUES(?,?,?,?,?,?,?,?,?,?)',
+                              (rid, target, turns[target], kind, 'Review notes', 'digest', state, decision, 1, 2))
+                    c.execute('INSERT INTO session_native_requests(request_id,turn_id,generation,provider_request_id,payload,response_state,decided_by,decision_reason) VALUES(?,?,?,?,?,?,?,?)',
+                              (rid, turns[target], 1, str(index), '{}', 'queued',
+                               who + (':' + basis if basis else ''), 'Reviewed notes'))
+                sessions._event(c, sid, 'native-permission-decided',
+                                dict(basis='own', decision='allow', decided_by='session:chair:claude:phantom'))
+        from lib.control.database import Transaction
+        execute = Transaction.execute
+        plans = []
+        pending_plans = []
+        def inspect(c, sql, args=()):
+            if 'AS own_allowed' in sql:
+                self.assertNotIn('session_events', sql)
+                plans.extend(row[3] for row in execute(c, 'EXPLAIN QUERY PLAN ' + sql, args))
+            if 'SELECT question,request_id,kind,digest FROM session_requests' in sql:
+                pending_plans.append([row[3] for row in execute(c, 'EXPLAIN QUERY PLAN ' + sql, args)])
+            return execute(c, sql, args)
+        expected = dict(own_allowed=2, own_denied=1, relayed=1)
+        with mock.patch.object(Transaction, 'execute', inspect):
+            self.assertEqual(self.hub.show(sid)['session_decisions'], expected)
+            self.assertEqual(self.hub.show(other)['session_decisions'], dict(own_allowed=1, own_denied=0, relayed=0))
+            listed = {r['session_id']: r['session_decisions'] for r in self.hub.list()['rows']}
+            self.assertEqual(listed[sid], expected)
+            self.assertEqual(listed[other], dict(own_allowed=1, own_denied=0, relayed=0))
+        self.assertTrue(any('session_requests_pending' in plan and 'session_id=?' in plan for plan in plans), plans)
+        self.assertFalse(any('session_events' in plan for plan in plans), plans)
+        self.assertTrue(pending_plans)
+        for plan in pending_plans:
+            self.assertTrue(any('session_requests_pending' in row and 'session_id=?' in row
+                                for row in plan), plan)
+            self.assertFalse(any('session_request_state' in row for row in plan), plan)
+
+    def test_structured_missing_record_has_empty_permission_fields(self):
+        sid = self.hub.launch(project=str(self.project), prompt='Review notes', name='Notes',
+                              harness='claude', transport='structured')['session_id']
+        with mock.patch.object(self.hub, '_has_structured_record', return_value=False):
+            shown = self.hub.show(sid)
+        self.assertIsNone(shown['pending_request'])
+        self.assertEqual(shown['session_decisions'], dict(own_allowed=0, own_denied=0, relayed=0))
+
     def test_structured_result_is_retained_without_initiative_or_open_utility(self):
         from lib.control.session_store import SessionStore
         row = self.launch(transport='structured')
@@ -999,11 +1091,15 @@ from lib.control.config import load_config
 from lib.control.session_hub import Hub
 from lib.control.tmux import TmuxAdapter
 hub = Hub(load_config(os.environ), tmux=TmuxAdapter(socket={socket!r}))
-deadline = time.monotonic() + 8
-while not Path({str(go)!r}).exists() and time.monotonic() < deadline: time.sleep(.02)
+for _ in range(400):
+    if Path({str(go)!r}).exists():
+        break
+    time.sleep(.02)
+else:
+    raise AssertionError('probe exceeded 400 start polls')
 hub.observe(None, state='needs-input', body='Keep the clock?', native_id='native-test')
 Path({str(ready)!r}).write_text(json.dumps(dict(profile=os.environ['ASHA_SESSION_PROFILE'], cwd=os.getcwd())))
-while time.monotonic() < deadline:
+for _ in range(400):
     messages = hub.messages(os.environ['ASHA_HUB_SESSION_ID'])
     if messages:
         hub.acknowledge(messages[0]['message_id'])
@@ -1013,6 +1109,8 @@ while time.monotonic() < deadline:
         Path({str(done)!r}).write_text('done')
         break
     time.sleep(.02)
+else:
+    raise AssertionError('probe exceeded 400 message polls')
 ''')
         probe.chmod(0o700)
         def native_launch(**kwargs):
@@ -1023,10 +1121,12 @@ while time.monotonic() < deadline:
         self.addCleanup(lambda: self.hub.close(row['session_id'], force=True))
         go.touch()
         def await_file(path):
-            deadline = time.monotonic() + 5
-            while not path.exists() and time.monotonic() < deadline:
+            for _ in range(250):
+                if path.exists():
+                    break
                 time.sleep(.02)
-            self.assertTrue(path.exists(), 'native probe did not reach ' + path.name)
+            else:
+                self.fail('native probe exceeded 250 polls for ' + path.name)
         await_file(ready)
         self.assertEqual(json.loads(ready.read_text()), {'profile': 'worker', 'cwd': str(self.project)})
         self.assertEqual(self.hub.show(row['session_id'])['activity'], 'needs-input')

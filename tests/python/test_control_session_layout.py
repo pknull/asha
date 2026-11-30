@@ -171,6 +171,41 @@ class GoldenTests(unittest.TestCase):
 
 
 class ContentTests(unittest.TestCase):
+    def test_session_decisions_line_follows_facts_and_keeps_reply_cap(self):
+        current = row('s1', 'review', project='driftwood', created=1,
+                      last_said=dict(text='wordx ' * 100, at=NOW))
+        before = session_layout.panel_lines(current, 80)
+        for counts, expected in ((dict(own_allowed=2, own_denied=1, relayed=1),
+                                  'Decided by chair: 2 allowed, 1 denied; relayed 1'),
+                                 (dict(own_allowed=2, own_denied=1, relayed=0),
+                                  'Decided by chair: 2 allowed, 1 denied'),
+                                 (dict(own_allowed=0, own_denied=0, relayed=1),
+                                  'Decided by chair: 0 allowed, 0 denied; relayed 1')):
+            with self.subTest(counts=counts):
+                lines = session_layout.panel_lines(dict(current, session_decisions=counts), 80)
+                index = next(i for i, line in enumerate(lines) if line[0] == expected)
+                self.assertEqual(lines[:index] + lines[index + 1:], before)
+                reply = next(i for i, line in enumerate(lines) if line[0].startswith('Last said'))
+                self.assertLess(index, reply)
+                self.assertEqual(len(lines[reply:]), 6)
+                self.assertTrue(any(line[0] == 'session s1' for line in lines[:index]))
+                for width, height in ((140, 12), (80, 12)):
+                    screen = render(dict(rows=[dict(current, session_decisions=counts)]),
+                                    width=width, height=height, peek=True)
+                    self.assertEqual(len(screen), height)
+
+    def test_session_decisions_zero_missing_and_malformed_are_omitted(self):
+        current = row('s1', 'review', project='driftwood', created=1)
+        before = session_layout.panel_lines(current, 80)
+        valid = dict(own_allowed=1, own_denied=0, relayed=0)
+        self.assertNotEqual(session_layout.panel_lines(dict(current, session_decisions=valid), 80), before)
+        for index, value in enumerate((None, {}, [], 'bad', dict(own_allowed=0, own_denied=0, relayed=0),
+                      dict(valid, own_allowed='1'), dict(valid, relayed=-1),
+                      dict(valid, own_denied=True), dict(valid, relayed=float('inf')),
+                      dict(valid, own_allowed=10 ** 5000))):
+            with self.subTest(index=index):
+                self.assertEqual(session_layout.panel_lines(dict(current, session_decisions=value), 80), before)
+
     def test_last_said_panel_wraps_after_facts_without_changing_other_lines(self):
         from lib.control.session_presentation import when
         current = row('s1', 'scanner', created=1, next_step='Ready',

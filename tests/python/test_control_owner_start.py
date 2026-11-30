@@ -667,6 +667,35 @@ class OwnerCustodyTests(unittest.TestCase):
                 yield 'completed', {'summary': 'ok'}
         return Transport
 
+    def test_native_waits_release_only_their_running_turn_slot(self):
+        occupied = []
+        for _ in range(2):
+            sid = self.store.create(cwd=str(self.root), prompt='Busy')['session_id']
+            generation = self.store.claim_owner(sid)['generation']
+            occupied.append((sid, self.store.claim_turn(sid, generation)['turn_id']))
+        owner = self.store.claim_owner(self.sid)
+        for kind, state, free in (('native-permission', 'pending', True),
+                                  ('native-clarification', 'pending', True),
+                                  ('clarification', 'pending', False),
+                                  ('native-permission', 'answered', False),
+                                  ('native-clarification', 'answered', False),
+                                  (None, None, False)):
+            with self.subTest(kind=kind, state=state):
+                with self.store.db.transaction(write=True) as c:
+                    c.execute('DELETE FROM session_requests')
+                    if kind:
+                        c.execute('INSERT INTO session_requests VALUES(?,?,?,?,?,?,?,?,?,?)',
+                                  (str(uuid.uuid4()), occupied[0][0], occupied[0][1], kind,
+                                   'Review this step?', 'digest', state, None, 1, None))
+                claimed = self.store.claim_turn(self.sid, owner['generation'])
+                self.assertEqual(claimed is not None, free)
+                if claimed:
+                    extra = self.store.create(cwd=str(self.root), prompt='Another job')['session_id']
+                    extra_owner = self.store.claim_owner(extra)
+                    self.assertIsNone(self.store.claim_turn(extra, extra_owner['generation']))
+                    self.store.finish(self.sid, owner['generation'], claimed['turn_id'], success=True)
+                    self.store.enqueue(self.sid, 'Next', key=kind)
+
     def test_input_queued_as_the_owner_retires_is_run_by_that_owner(self):
         from lib.control.session_store import SessionStore
         from lib.control.sessions import run_owner

@@ -361,6 +361,11 @@ def listed(row, *, include_closed):
                 and row.get('activity') == 'finished')
 
 
+def default_transport(harness, profile):
+    """Unattended CLI workers use a structured adapter where one exists."""
+    return 'structured' if profile == 'worker' and harness in {'claude', 'codex'} else 'terminal'
+
+
 class Hub:
     def __init__(self, config, *, env=None, tmux=None):
         self.config = config
@@ -431,9 +436,19 @@ class Hub:
             return c.execute('SELECT 1 FROM hub_sessions WHERE session_id=?', (sid,)).fetchone() is not None
 
     def launch(self, *, project, prompt, name=None, harness='claude', profile='worker', session_id=None, transport='terminal', learning_ids=None,
-               model=None, effort=None):
+               model=None, effort=None, turn_timeout=None, max_turns=None):
         from .sessions import refuse_managed_operator
         refuse_managed_operator(self.config, self.env)
+        if turn_timeout is not None:
+            if type(turn_timeout) is not int or not 60 <= turn_timeout <= 43200:
+                raise StoreError('turn timeout must be an integer from 60 through 43200 seconds')
+            if transport == 'terminal':
+                raise StoreError('a terminal session has no turn deadline')
+        if max_turns is not None:
+            if type(max_turns) is not int or not 1 <= max_turns <= 100:
+                raise StoreError('max turns must be an integer from 1 through 100')
+            if transport == 'terminal':
+                raise StoreError('a terminal session has no turn budget')
         self.reconcile_closes()
         selected = resolve_project(project, env=self.env)
         prompt = text(prompt, 'assignment')
@@ -462,6 +477,10 @@ class Hub:
         # Only requested values enter the spec, so an omitted selection keeps
         # the idempotency key and every native argv exactly as before.
         spec.update(selection)
+        if turn_timeout is not None:
+            spec['turn_timeout'] = turn_timeout
+        if max_turns is not None:
+            spec['max_turns'] = max_turns
         if learning_ids is not None:
             spec['learning_ids'] = learning_ids
         self.initialize()
@@ -486,7 +505,7 @@ class Hub:
                 return self.show(sid)
             return self._start(current, prompt)
 
-    def _start(self, row, prompt, *, closing=False):
+    def _start(self, row, prompt, *, closing=False, max_turns=None):
         from . import session_guidance as guidance
         row = self._update(row['session_id'], expected_generation=row['generation'], current_assignment=prompt,
                            assignment_epoch=str(uuid.uuid4()))
@@ -495,7 +514,7 @@ class Hub:
         guidance.retain(self, row, key, guidance.planned(manifest, prompt, block))
         prompt = text(prompt + block, 'assignment with selected guidance')
         if row['transport'] == 'structured':
-            return self._start_structured(row, prompt)
+            return self._start_structured(row, prompt, max_turns=max_turns)
         from .session_completion import instruction
         prompt += '\n\n' + instruction(row['profile'])
         brief = prompt
@@ -519,13 +538,15 @@ class Hub:
         guidance.supplied(self, row, key)
         return self.show(row['session_id'])
 
-    def _start_structured(self, row, prompt):
+    def _start_structured(self, row, prompt, *, max_turns=None):
         from .session_store import SessionStore
+        budget = row['spec'].get('max_turns') if max_turns is None else max_turns
+        options = {} if budget is None else {'max_turns': budget}
         try:
             with SessionStore(self.config, create=True) as sessions:
                 with sessions.db.transaction(write=True) as c:
                     sessions._create_in_transaction(c, cwd=row['project'], prompt=prompt,
-                        harness=row['harness'], initiative_id=None, session_id=row['session_id'])
+                        harness=row['harness'], initiative_id=None, session_id=row['session_id'], **options)
         except (ValueError, OSError) as exc:
             self._update(row['session_id'], lifecycle='interrupted', reason=str(exc)[:1000])
             raise
@@ -583,6 +604,7 @@ class Hub:
         if row['transport'] == 'structured':
             from .session_store import SessionStore
             from .session_output import project
+            row.update(pending_request=None, session_decisions=dict(own_allowed=0, own_denied=0, relayed=0))
             if not self._has_structured_record(sid):
                 row.update(activity=row['lifecycle'], pending_messages=0, capabilities={'resume': True})
                 self._present_session(row, refresh_usage=refresh_usage)
@@ -594,7 +616,10 @@ class Hub:
                 row['recovery'] = state.get('recovery')
                 row['activity'] = state['state']
                 with sessions.db.transaction() as c:
-                    request = c.execute("SELECT question FROM session_requests WHERE session_id=? AND state='pending' LIMIT 1", (sid,)).fetchone()
+                    request = c.execute("""SELECT question,request_id,kind,digest FROM session_requests INDEXED BY session_requests_pending
+                        WHERE session_id=? AND state='pending' ORDER BY created_at,request_id LIMIT 1""", (sid,)).fetchone()
+                    from .native_requests import DECISION_COUNTS
+                    row['session_decisions'] = dict(c.execute(DECISION_COUNTS, (sid,)).fetchone())
                     row['pending_messages'] = c.execute("SELECT COUNT(*) FROM session_messages WHERE session_id=? AND state='queued'", (sid,)).fetchone()[0]
                     last = c.execute("SELECT * FROM session_events WHERE session_id=? AND kind IN ('completed','failed') ORDER BY sequence DESC LIMIT 1", (sid,)).fetchone()
                     if last:
@@ -610,6 +635,7 @@ class Hub:
                         if state['state'] == 'idle' and not row['pending_messages'] and last['kind'] == 'completed':
                             row['activity'] = 'finished'
                     if request:
+                        row['pending_request'] = {key: request[key] for key in ('request_id', 'kind', 'digest')}
                         row.update(activity='needs-input', question=request[0], reason=request[0])
             if row['lifecycle'] == 'closed':
                 row['activity'] = 'closed'
@@ -1160,16 +1186,19 @@ class Hub:
             self._update(row['session_id'], closure_fn=mark)
         return outcome
 
-    def resume(self, sid, *, prompt, expected_digest=None, learning_ids=None):
+    def resume(self, sid, *, prompt, expected_digest=None, learning_ids=None, max_turns=None):
         from .sessions import refuse_managed_operator
         refuse_managed_operator(self.config, self.env)
         self.reconcile_closes()
         with self._action_lock(sid):
-            return self._resume(sid, prompt=prompt, expected_digest=expected_digest, learning_ids=learning_ids)
+            return self._resume(sid, prompt=prompt, expected_digest=expected_digest,
+                                learning_ids=learning_ids, max_turns=max_turns)
 
-    def _resume(self, sid, *, prompt, expected_digest, learning_ids=None):
+    def _resume(self, sid, *, prompt, expected_digest, learning_ids=None, max_turns=None):
         prompt = text(prompt, 'continuation')
         row = self.get(sid)
+        if max_turns is not None and row['transport'] == 'terminal':
+            raise StoreError('a terminal session has no turn budget')
         if row['lifecycle'] == 'closing':
             raise StoreError('a close is pending; let it finish, or force-close first')
         if row['transport'] == 'structured':
@@ -1180,7 +1209,7 @@ class Hub:
                                    report=None, prompt_since_report=False, last_said=None,
                                    closure_history=row.get('closure_history', []) +
                                    ([row['closure']] if row.get('closure') else []))
-                return self._start(row, row['prompt'] + '\nContinuation:\n' + prompt)
+                return self._start(row, row['prompt'] + '\nContinuation:\n' + prompt, max_turns=max_turns)
             if not expected_digest:
                 raise StoreError('Inspect session recovery and supply --digest to resume structured execution')
             from . import session_guidance as guidance
@@ -1198,7 +1227,7 @@ class Hub:
                 guidance.retain_in(c, current, message['delivery_key'], manifest)
             with SessionStore(self.config) as sessions:
                 sessions.resume(sid, prompt=text(prompt + block, 'guided continuation'), expected_digest=expected_digest,
-                                on_retained=retained)
+                                max_turns=max_turns, on_retained=retained)
             self._update(sid, lifecycle='open')
             self._wake_structured(sid)
             return self.show(sid)

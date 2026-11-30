@@ -270,7 +270,7 @@ class HubSelectionTests(ClosureFixture):
                   "send({'type':'system','subtype':'init','session_id':'native-sel','model':'claude-opus-5-5'})\n"
                   "send({'type':'result','subtype':'success','result':'done','session_id':'native-sel'})\n")
         seen = []
-        def factory(argv, **kwargs):
+        def factory(argv, *, timeout, **kwargs):
             seen.append(list(argv))
             return ClaudeTransport([sys.executable, "-c", script], structured=True, timeout=10, **kwargs)
         with SessionStore(self.config) as sessions:
