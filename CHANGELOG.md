@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — session: unattended Pi fallback rule and trust-prompt flag
+
+- A Control worker on Pi launches with `--no-approve`. Pi 1.7.0 asks at
+  startup whether to trust a project that carries `.pi` settings, extensions,
+  skills, prompts or system-prompt files, or `.agents/skills`, and an
+  unattended pane would wait there. The flag skips those project resources for
+  the run; `AGENTS.md` and `CLAUDE.md` still load, and Asha's Pi extension and
+  skills are user-level, so they load either way. Rooms are attended and pass
+  no flag. Live on Pi 1.7.0 with the local Ollama default, 2026-11-30: without
+  the flag the interactive trust prompt appeared at 1.2 s and the assignment
+  had not started 45 s later; with `--no-approve` there was no prompt and the
+  turn finished in 24 s, naming the `AGENTS.md` codeword but not the one in
+  `.pi/APPEND_SYSTEM.md`, which `--approve` loaded.
+- The operate-control skill and `docs/session-hub.md` carry the Keeper's
+  usage-limit fallback rule (2026-11-30): when a Claude or Codex job fails on a
+  usage limit, the chair relaunches the assignment on the other of the two,
+  then on Pi with no `--model` if that one fails on a usage limit too, under
+  the Keeper's terms for unattended Pi, and tells the Keeper. It keeps no "out"
+  state between assignments: each new one is tried on its usual harness first,
+  except while a reset time Claude stated is still ahead. The chair recognises
+  the limit only from a structured row's `recovery.category: quota`; no
+  detection code was added.
+
 ## Unreleased — session: the Copilot guard no longer suppresses native approval prompts
 
 - `copilot-policy-adapter.sh` printed `{"permissionDecision":"allow"}` whenever

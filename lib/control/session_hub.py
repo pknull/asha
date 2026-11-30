@@ -468,7 +468,7 @@ class Hub:
             from .rooms import RoomError, room_respawn_argv
             try:
                 room_respawn_argv(Path(__file__).resolve().parents[2], harness, prompt,
-                                  hub_session=True, selection=selection)
+                                  hub_session=True, selection=selection, profile=profile)
             except RoomError as exc:
                 raise StoreError(str(exc)) from exc
         sid = identifier(session_id) if session_id else str(uuid.uuid4())

@@ -121,6 +121,34 @@ reroute or fallback is recorded, never refused. A close keeps the selection
 snapshot taken when it was requested, and a guidance exposure keeps it in its
 manifest.
 
+### Usage-limit fallback (chair rule)
+
+Control still picks no harness or model. The chair's operate-control skill
+carries the Keeper's rule (2026-11-30): when a Claude or Codex job fails on a
+usage limit, the chair relaunches the assignment on the other of the two, then
+on Pi with no `--model` (Pi's local default) if that one fails on a usage
+limit too, and tells the Keeper. The chair keeps no "out" state between
+assignments: each new one is tried on its usual harness first, except that
+Claude is skipped while a stated `retry_not_before` is still ahead. Only a
+structured row shows a usage limit:
+`recovery.category` is `quota`, which `provider_recovery.record_failure` writes
+only from a typed rejection with reason `rate_limit` (Claude
+`rate_limit_event`, assistant error or API status 429; Codex
+`usageLimitExceeded`, `rateLimitExceeded` or HTTP 429). `retry_not_before`
+holds Claude's reset time when one arrived and is always `null` for Codex. No
+terminal hook carries a provider status, so a terminal row shows none. Copilot
+is not a fallback while it waits at its own approval prompts.
+
+A Pi worker launches with `--no-approve` (Pi 1.7.0), so Pi's startup
+project-trust prompt cannot hold an unattended pane. The run skips the
+project's `.pi` settings, MCP servers, extensions, skills, prompts, themes and
+`SYSTEM.md`/`APPEND_SYSTEM.md`, and `.agents/skills`; `AGENTS.md` and
+`CLAUDE.md` still load. Asha's Pi extension and skills are installed at user
+level (`~/.pi/agent`) and load either way. A Pi Room passes neither flag, so Pi
+asks in the pane when the project carries such files. `--approve` is not used:
+it would load and execute project extensions and install missing project
+packages.
+
 ### Token use (#111)
 
 `session show` and every stop or close read the worker's native records,

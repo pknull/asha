@@ -622,7 +622,8 @@
           "surface": "chair / room / worker",
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
-            "Workers omit automatic Asha context; telemetry remains active"
+            "Workers omit automatic Asha context; telemetry remains active",
+            "Control workers launch --no-approve: project .pi resources and .agents/skills are skipped, AGENTS.md and CLAUDE.md still load; a Room keeps Pi's project-trust prompt"
           ]
         },
         "control-status": {

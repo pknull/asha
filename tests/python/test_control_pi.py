@@ -7,11 +7,12 @@ import tempfile
 import unittest
 
 from lib.control.harness import validate_harness
-from lib.control.rooms import room_launch_argv
+from lib.control.rooms import RoomError, room_launch_argv
 from lib.control.session_harness import CAPABILITIES
 from lib.control.session_hub import native_binding, same_conversation
 from lib.control.session_selection import normalize
 from lib.control.store import StoreError
+from tests.python.test_control_session_closure import ClosureFixture
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,6 +25,28 @@ class PiControlTests(unittest.TestCase):
                          [str(ROOT/'bin/asha'), 'pi', '--model', 'ollama/model:12b', '--thinking', 'low', '--session', 'native-id', '--', '-literal prompt'])
         self.assertFalse(CAPABILITIES['pi']['managed'])
         with self.assertRaises(StoreError): normalize('pi', 'terminal', effort='unknown')
+
+    def test_unattended_worker_skips_the_project_trust_prompt(self):
+        # Pi 1.7.0 asks at startup whether to trust project-local .pi files and
+        # .agents/skills; an unattended worker pane would wait there unseen.
+        # --no-approve skips those resources for the run (AGENTS.md and
+        # CLAUDE.md still load). A Room is attended and keeps Pi's prompt.
+        launcher = str(ROOT/'bin/asha')
+        self.assertEqual(room_launch_argv(ROOT, 'pi', 'P', profile='worker'),
+                         [launcher, 'pi', '--no-approve', '--', 'P'])
+        selection = normalize('pi', 'terminal', 'ollama/model:12b', 'low')
+        self.assertEqual(room_launch_argv(ROOT, 'pi', 'P', profile='worker', selection=selection, resume_id='native-id'),
+                         [launcher, 'pi', '--no-approve', '--model', 'ollama/model:12b', '--thinking', 'low',
+                          '--session', 'native-id', '--', 'P'])
+        self.assertEqual(room_launch_argv(ROOT, 'pi', 'P'), [launcher, 'pi', '--', 'P'])
+        self.assertEqual(room_launch_argv(ROOT, 'pi', 'P', profile='room'), [launcher, 'pi', '--', 'P'])
+        for harness in ('claude', 'codex', 'copilot', 'opencode'):
+            with self.subTest(harness=harness):
+                self.assertEqual(room_launch_argv(ROOT, harness, 'P', profile='worker'),
+                                 room_launch_argv(ROOT, harness, 'P', profile='room'))
+        # A misspelt profile must not silently launch an unattended Pi attended.
+        with self.assertRaises(RoomError):
+            room_launch_argv(ROOT, 'pi', 'P', profile='chair')
 
     def test_only_native_session_switch_can_rebind(self):
         row = {'harness':'pi', 'generation':1, 'project':str(ROOT), 'native_binding':{'generation':1,'native_id':'old'}}
@@ -43,6 +66,30 @@ class PiControlTests(unittest.TestCase):
         row={'harness':'pi','generation':1,'native_binding':{'generation':1,'native_id':'current'}}
         same_conversation(row,'current')
         with self.assertRaises(StoreError): same_conversation(row,'nested')
+
+
+class PiWorkerLaunchTests(ClosureFixture):
+    """The hub's own launch and resume reach the pane with the trust flag."""
+
+    def setUp(self):
+        super().setUp()
+        self.hub.env['ASHA_PI_CMD'] = '/usr/bin/true'
+
+    def pi_args(self):
+        argv = self.tmux.respawned[-1][1]
+        return argv[argv.index('pi') + 1:]
+
+    def test_worker_launch_and_resume_pass_no_approve(self):
+        row = self.launch(harness='pi')
+        self.assertEqual((row['transport'], row['profile']), ('terminal', 'worker'))
+        self.assertEqual(self.pi_args()[0], '--no-approve')
+        self.hub.stop(row['session_id'])
+        self.hub.resume(row['session_id'], prompt='Continue')
+        self.assertEqual(self.pi_args()[0], '--no-approve')
+
+    def test_room_launch_keeps_the_native_trust_prompt(self):
+        self.launch(harness='pi', profile='room')
+        self.assertNotIn('--no-approve', self.pi_args())
 
 
 class PiInstallTests(unittest.TestCase):

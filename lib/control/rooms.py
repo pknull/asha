@@ -180,16 +180,21 @@ def _prompt(value: Any) -> str:
 def room_launch_argv(
     asha_root: Path, harness: str, prompt: str, *,
     selection: Mapping[str, str] | None = None, resume_id: str | None = None,
+    profile: str = "room",
 ) -> list[str]:
     """Exact full-persona interactive argv for each supported harness.
 
     Model/effort flags (#95) and a native resume precede the prompt, which
-    stays the final argument. Omitted selection adds nothing.
+    stays the final argument. Omitted selection adds nothing. An unattended
+    Pi worker passes ``--no-approve`` so Pi's project-trust prompt cannot hold
+    its pane; an attended Room keeps that prompt.
     """
     try:
         selected = validate_harness(harness)
     except HarnessError as exc:
         raise RoomError(str(exc)) from exc
+    if profile not in {"worker", "room"}:
+        raise RoomError("invalid project session profile")
     text = _prompt(prompt)
     from .session_selection import terminal_flags
     flags = terminal_flags(selected, selection)
@@ -222,7 +227,8 @@ def room_launch_argv(
         "codex": [*(resume or ['--no-daemon']), *flags, text],
         "copilot": [*flags, "--interactive", text],
         "opencode": [*flags, "--prompt", text],
-        "pi": [*flags, *resume, "--", "\n" + text if text.startswith("@") else text],
+        "pi": [*(["--no-approve"] if profile == "worker" else []), *flags, *resume,
+               "--", "\n" + text if text.startswith("@") else text],
     }[selected]
     return [str(launcher), selected, *tail]
 
@@ -230,10 +236,12 @@ def room_launch_argv(
 def room_tmux_argv(
     asha_root: Path, harness: str, prompt: str, *,
     selection: Mapping[str, str] | None = None, resume_id: str | None = None,
+    profile: str = "room",
 ) -> list[str]:
     """Transport a prompt through tmux without exposing its grammar to tmux."""
     logical = room_launch_argv(
         asha_root, harness, prompt, selection=selection, resume_id=resume_id,
+        profile=profile,
     )
     encoded = base64.b64encode(logical[-1].encode("utf-8")).decode("ascii")
     return [
@@ -704,6 +712,7 @@ def _result(
 def room_respawn_argv(
     asha_root: Path, harness: str, prompt: str, *, hub_session: bool,
     selection: Mapping[str, str] | None = None, resume_id: str | None = None,
+    profile: str = "room",
 ) -> list[str]:
     """The complete argv respawned into a Room pane, validated as tmux argv data.
 
@@ -720,6 +729,7 @@ def room_respawn_argv(
     # selection travel as exact argv entries, never shell text.
     argv.extend(room_tmux_argv(
         asha_root, harness, prompt, selection=selection, resume_id=resume_id or None,
+        profile=profile,
     ))
     try:
         return validate_command_argv(argv)
@@ -755,7 +765,7 @@ def open_room(
         raise RoomError(str(exc)) from exc
     argv = room_respawn_argv(
         asha_root, selected_harness, text, hub_session=bool(hub_session_id),
-        selection=selection, resume_id=resume_id,
+        selection=selection, resume_id=resume_id, profile=profile,
     )
     command_key, harness_command = room_harness_command(selected_harness, env)
     if executable_finder(harness_command) is None:

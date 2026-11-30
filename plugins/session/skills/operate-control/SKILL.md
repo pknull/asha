@@ -47,7 +47,8 @@ calls for a tier; omitted means the harness default. One standing exception: a
 logs or records, or lists and counts, and you check its output against the
 source before using it. Anything that draws conclusions does not qualify:
 investigation, review, design and fixes stay on the default. Otherwise never
-pick, escalate or retry with another model on your own. `show` reports the
+pick, escalate or retry with another model on your own, except under the
+usage-limit fallback below. `show` reports the
 requested and effective values with their provenance (docs/session-hub.md,
 "Model and effort").
 
@@ -68,6 +69,62 @@ Retain the returned ID. For a lost-response launch retry, reuse
 `--session-id UUID` and the original arguments. Never create a replacement
 conversation just to deliver an answer. An interrupted launch is retained for
 inspection; an error does not prove that no process ran.
+
+## Fall back when Claude or Codex is out of usage
+
+The Keeper's rule (2026-11-30): try, then fall back. Launch each assignment on
+the harness you would normally choose. When a Claude or Codex job fails on a
+usage limit, relaunch the assignment on the other of the two; if that one
+fails on a usage limit too, relaunch it on Pi (`--harness pi`, no `--model`,
+so Pi's local default applies). This is the only case in which you change a
+job's harness or model on your own.
+
+**Recognise the limit on the row, never from prose.** Only a structured row
+records one: `session wait` returns `failed` and `session show ID --json`
+carries `recovery.category: "quota"`. Control writes that category only from a
+typed rejection with reason `rate_limit` (`lib/control/provider_recovery.py`):
+from Claude a rejected `rate_limit_event`, an assistant `rate_limit` error or
+API status 429; from Codex `usageLimitExceeded`, `rateLimitExceeded` or HTTP
+429. `recovery.provider_observation` names the provider and reason;
+`recovery.retry_not_before` is the reset time when Claude sent one, and is
+always `null` for Codex. Any other category (`billing`, `authentication`,
+`native-budget`, `provider`, `transport`, `cancelled`) is not a usage limit,
+and a terminal row records none, since no terminal hook carries a provider
+status: tell the Keeper instead of falling back.
+
+Keep no "out" state between assignments. An earlier usage-limit failure does
+not stop you trying that harness for the next assignment: try it, and fall
+back only if that launch fails on a usage limit itself. The one exception is a
+reset time the provider stated: while the newest Claude quota failure's
+`retry_not_before` is still in the future, skip Claude and start with Codex.
+
+Relaunch with the whole assignment restated, never "continue": no
+conversation moves between harnesses. Include the failed job's `result` and
+`last_said`, and tell the new job to inspect the working tree first, since the
+failed one may have left partial edits. Leave the failed job as it is;
+resuming it before its reset (`--quota-reset-override`) is the Keeper's.
+
+```bash
+asha control session launch --project PROJECT --prompt BRIEF --harness pi --json
+```
+
+Pi's terms (Keeper, 2026-11-30): unattended Pi has the user's full
+permissions, Asha's deny guards and no sandbox. Give it low-stakes tasks only.
+It works in a jj workspace, never the main working copy: the brief has it
+create one (`jj workspace add`) and edit only there; a project without jj gets
+no Pi fallback. The brief forbids installs, pushes and publishing. Review the
+diff before anything lands. A Pi worker runs in a pane with no turn deadline
+or budget, asks no permission questions, and launches with `--no-approve` so
+Pi's project-trust prompt cannot hold it. Never name or pass a hosted Pi
+model; Pi's model choice is a later decision of the Keeper's.
+
+Tell the Keeper that a fallback happened, why (the failed job's ID and its
+`recovery`), and which harness and model ran. A Pi row cannot attest its model
+(`selection.model.provenance: "unknown"`): name the `defaultProvider` and
+`defaultModel` in `~/.pi/agent/settings.json` and say it is the configured
+default, not a reported one. Copilot is not an unattended fallback yet: it
+waits at its own approval prompts. A chair running on Claude cannot apply this
+rule while Claude itself is out.
 
 ## Inspect and communicate
 
@@ -272,6 +329,10 @@ dashboard. A failed telemetry hook must not block native work.
   shows no activity (Codex: "Hooks not reporting") until someone answers in the
   pane. Accepting Codex's "remember" choice writes to the live
   `~/.codex/config.toml`.
+- A Pi worker launches with `--no-approve`, so Pi never asks to trust the
+  project: it skips the project's `.pi` settings, extensions, skills and
+  prompts and its `.agents/skills`, but still reads `AGENTS.md` and
+  `CLAUDE.md`. A Pi Room passes no flag and asks in its pane.
 - A worker running one long command (a full test suite) emits no events, so the
   row drifts to `unknown`/"Inspect session". Check the process before treating
   it as stuck.
