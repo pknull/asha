@@ -158,9 +158,11 @@ class AcpProtocol:
             key = request_key(frame.get("id")) if isinstance(frame, dict) else None
             if key not in self.requests or any(item["key"] == key for item in self.outbound):
                 raise StoreError("ACP reply does not match a pending agent request")
-            choices = options_by_kind(self.requests[key]["params"])
-            if frame not in [selected(frame["id"], option) for option in choices or ()]:
-                raise StoreError("ACP reply must select the exact allow-once or reject-once option")
+            from .acp_native import select_choices
+            request = self.requests[key]
+            options = options_by_kind(request["params"]) or [option for option, _ in select_choices(request) or ()]
+            if frame not in [selected(frame["id"], option) for option in options]:
+                raise StoreError("ACP reply must select the exact allow-once or reject-once option, or one offered choice")
             self.queue(frame, reply["request_id"], key=key)
 
     def begin_cancel(self):
@@ -313,15 +315,17 @@ class AcpProtocol:
         if self.cancelling:
             self.queue(selected(rid))
             return events
-        if options_by_kind(params) is None:
-            # Allow and deny cannot be told apart (Pi's select: every option is
-            # allow_once). Withdraw it rather than guess; the chair sees why.
+        from .acp_native import describe, select_choices
+        if options_by_kind(params) is None and select_choices(payload) is None:
+            # Neither a permission nor a select the profile recognises (a Pi select
+            # reaches the chair as a question, Keeper 2026-12-01): withdrawn, not guessed.
             self.queue(selected(rid))
             title = params.get("toolCall", {}).get("title") if isinstance(params.get("toolCall"), dict) else None
-            return events + [("progress", {"subtype": "acp-permission-unanswerable", "title": str(title or "")[:200]})]
+            return events + [("progress", {"subtype": "acp-permission-unanswerable", "title": str(title or "")[:200],
+                                           "reason": "neither a permission with one allow-once and one reject-once "
+                                                     "option nor a select dialog; answered cancelled"})]
         if self.open_request is None:
             raise StoreError("ACP permission request has no durable handler")
-        from .acp_native import describe
         describe(json.loads(canonical))
         self.open_request(key, json.loads(canonical))
         self.requests[key] = json.loads(canonical)

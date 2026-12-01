@@ -26,8 +26,14 @@
   recorded, a cancel or a deadline outranks it (Keeper, 2026-12-01).
 - Extension `confirm` dialogs reach the chair as native permission requests
   and answers return to Pi (allow once or reject once, never allow always,
-  never on the chair's own basis); `select` dialogs are answered cancelled and
-  recorded.
+  never on the chair's own basis). `select` dialogs reach the chair as native
+  questions showing the title and every label in order, answered with
+  `session answer-native` naming exactly one offered label; Control sends
+  that option, refuses any other answer with nothing sent, and answers a
+  pending select cancelled on cancel, deadline, turn end or close as it does
+  a permission (Keeper, 2026-12-01). A dialog that is neither is still
+  answered cancelled, and its event says why. The dashboard's question picker
+  reads both.
 - Stopping an ACP agent is graceful: a deadline, stop or permission deadline
   sends `session/cancel` and answers pending requests cancelled, waits a short
   grace, closes the agent's input, lets its process group exit, and sends

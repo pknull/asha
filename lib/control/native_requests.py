@@ -324,7 +324,11 @@ class NativeRequests:
             request = self._read(c, request_id)
             if request["kind"] != "native-clarification" or request["digest"] != expected_digest:
                 raise StoreError("native question missing or changed")
-            CodexProtocol._check_reply(request["payload"]["request"], answers)
+            if request["payload"]["request"].get("protocol") == "acp-v1":
+                from .acp_native import answer_option
+                answer_option(request["payload"]["request"], answers)  # one offered label, or nothing is kept
+            else:
+                CodexProtocol._check_reply(request["payload"]["request"], answers)
             if request["state"] == "answered":
                 if request["answer"] != answer:
                     raise StoreError("native question already has different answers")

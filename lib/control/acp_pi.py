@@ -34,6 +34,30 @@ HTTP_STATUS = re.compile(r"(?:[^\n()]{1,80} \()?([1-5][0-9]{2})\)?: ")
 UNVERIFIED = "Pi's session record does not confirm the turn ended ({}); outcome unverified"
 
 
+def select_choices(params):
+    """A pi-acp extension select as ``[(optionId, label), ...]`` in order, or None.
+
+    pi-acp 0.0.35 (index.js handleExtensionSelect, extensionUiToolCall) sends a
+    select as ``session/request_permission`` whose ``toolCall.rawInput.method``
+    is ``select`` and whose options are ``choice-0`` ... ``choice-N``, every one
+    ``allow_once``, named by the labels in order. Its confirm (method
+    ``confirm``: ``yes`` allow_once, ``no`` reject_once) is a permission.
+    """
+    tool = params.get("toolCall") if isinstance(params, dict) else None
+    raw = tool.get("rawInput") if isinstance(tool, dict) else None
+    options = params.get("options") if isinstance(params, dict) else None
+    if (not isinstance(raw, dict) or raw.get("method") != "select" or not isinstance(tool.get("toolCallId"), str)
+            or not 0 < len(tool["toolCallId"]) <= 256 or not isinstance(options, list) or not 1 <= len(options) <= 32):
+        return None
+    choices = []
+    for index, option in enumerate(options):
+        if (not isinstance(option, dict) or option.get("kind") != "allow_once" or option.get("optionId") != f"choice-{index}"
+                or not isinstance(option.get("name"), str) or not 0 < len(option["name"].encode()) <= 4096):
+            return None
+        choices.append((option["optionId"], option["name"]))
+    return choices
+
+
 def launch(env):
     """Absolute argv and environment additions for one pi-acp process."""
     found = {}

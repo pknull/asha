@@ -1183,13 +1183,17 @@ def _answer_session_request(stdscr, curses_module, model, config, env, request_i
         with SessionStore(config) as sessions:
             detail = NativeRequests(sessions).get(request["request_id"])
         answers = {}
-        for question in detail["payload"]["request"]["params"]["questions"]:
+        asked = detail["payload"]["request"]
+        if asked.get("protocol") == "acp-v1":
+            from .acp_native import questions  # a Pi select: one question, its labels as options
+            asked = {"params": {"questions": questions(asked)}}
+        for question in asked["params"]["questions"]:
             context = question["question"]
             if question.get("options"):
                 context += "\n" + "\n".join(option["label"] + ": " + option["description"]
                                              for option in question["options"])
             answer = _prompt_line(stdscr, curses_module, model, "Answer: ",
-                title="Answer Codex question", maximum=4000,
+                title="Answer native question", maximum=4000,
                 context=_safe_text(context))
             if answer is None or not answer.strip():
                 model.message = "answer cancelled"

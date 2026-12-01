@@ -200,7 +200,14 @@ requests --json`, then `session request REQUEST_ID --json`. Answer the
 inspected question with `session answer REQUEST_ID --digest DIGEST --text
 ANSWER --json`. Do not substitute an assignment or a clarification answer for
 a native tool decision. Dashboard `a` opens the selected session's input
-request.
+request. A native question (`kind: native-clarification`: a Codex question, or
+a structured Pi `select` dialog, Keeper 2026-12-01) takes `session
+answer-native REQUEST_ID --digest DIGEST --answers
+'{"answers":{"ID":{"answers":["LABEL"]}}}' --json`; for a Pi select, ID is the
+dialog's `id` and LABEL exactly one of its listed `options`, and any other
+answer is refused with nothing sent. `--basis own` is for permissions, not
+questions: answer a Pi select yourself only when the choice stays within the
+limits below; otherwise it is the Keeper's.
 
 ## Decide a structured job's permission requests
 

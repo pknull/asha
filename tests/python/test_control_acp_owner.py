@@ -207,26 +207,27 @@ class PiOwnerTests(unittest.TestCase):
         self.assertEqual([(r["kind"], r["question"]) for r in requests], [("clarification", "Which chapter?")])
         self.assertEqual(self.store.get(self.sid)["state"], "waiting-input")
 
-    def start_owner(self):
-        """Run a permission turn in an owner thread; return once the request is pending."""
+    def start_owner(self, mode="permission", kind="native-permission"):
+        """Run a permission (or select) turn in an owner thread; return once the request is pending."""
         from lib.control.native_requests import NativeRequests
         self.failures = []
 
         def owner():
             try:
                 with SessionStore(self.config) as store:
-                    self.turn(store=store, mode="permission")
+                    self.turn(store=store, mode=mode)
             except Exception as exc:  # surfaced by finish_owner
                 self.failures.append(exc)
-        self.thread = threading.Thread(target=owner)
+        self.thread = threading.Thread(target=owner, daemon=True)  # a failed wait must not hang the suite
         self.thread.start()
         until, request = time.monotonic() + 20, None
         while request is None and time.monotonic() < until and self.thread.is_alive():
-            pending = [r for r in self.store.snapshot(self.sid)["requests"] if r["kind"] == "native-permission"]
+            pending = [r for r in self.store.snapshot(self.sid)["requests"] if r["kind"] == kind]
             request = pending[0] if pending else None
             time.sleep(0.05)
-        self.assertIsNotNone(request, f"the permission request never reached Control: {self.failures}")
-        self.assertIn("Allow this exact pi request", request["question"])
+        self.assertIsNotNone(request, f"the {kind} request never reached Control: {self.failures}")
+        if kind == "native-permission":
+            self.assertIn("Allow this exact pi request", request["question"])
         return NativeRequests(self.store), request
 
     def finish_owner(self):
@@ -255,6 +256,123 @@ class PiOwnerTests(unittest.TestCase):
             self.finish_owner()
         replies = [e["result"] for e in self.entries() if e.get("received") == "reply"]
         self.assertEqual(replies, [{"outcome": {"outcome": "selected", "optionId": "yes"}}])
+
+    def open_select(self):
+        """The Stage 0 recorded select (pi-acp 0.0.35), opened on a claimed turn of this session."""
+        from lib.control.native_requests import NativeRequests
+        from tests.python.acp_replay import load
+        params = next(r["frame"]["params"] for r in load("dialogs-429.jsonl")
+                      if r["frame"].get("method") == "session/request_permission"
+                      and r["frame"]["params"]["toolCall"]["rawInput"]["method"] == "select")
+        turn = self.store.claim_turn(self.sid, self.generation)
+        self.store.observe(self.sid, self.generation, turn["turn_id"], "initialized", {"native_id": params["sessionId"]})
+        native = NativeRequests(self.store)
+        request = native.open(self.sid, self.generation, turn["turn_id"], "acp:1",
+                              {"protocol": "acp-v1", "profile": "pi", "rpc_id": 1, "params": params})
+        return native, turn, request, params["toolCall"]["toolCallId"]
+
+    def cli(self, *args):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from lib.control.sessions import main
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(list(args), env=self.env)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_select_dialog_is_a_native_question_with_its_title_and_every_label(self):
+        # Keeper, 2026-12-01: a Pi select reaches the chair as a question with choices.
+        native, _turn, request, qid = self.open_select()
+        self.assertEqual((request["kind"], request["state"]), ("native-clarification", "pending"))
+        question = request["question"]
+        self.assertIn("Stage0 select probe", question)
+        self.assertLess(question.index("allow-like"), question.index("block-like"))
+        self.assertIn(qid, question)
+        code, out, _ = self.cli("current", "--kind", "requests", "--json")
+        self.assertEqual(code, 0)
+        self.assertIn(request["request_id"], out)
+        code, out, _ = self.cli("request", request["request_id"], "--json")
+        shown = json.loads(out)
+        self.assertEqual((code, shown["kind"]), (0, "native-clarification"))
+        self.assertEqual([o["name"] for o in shown["payload"]["request"]["params"]["options"]], ["allow-like", "block-like"])
+        # Not a permission: the permission command refuses it, on any basis.
+        with self.assertRaisesRegex(StoreError, "answer-native"):
+            native.decide(request["request_id"], "allow", expected_digest=request["digest"])
+
+    def test_only_an_offered_label_is_accepted_and_its_choice_is_sent_once(self):
+        native, turn, request, qid = self.open_select()
+        for answers in ({"answers": {qid: {"answers": ["maybe"]}}},
+                        {"answers": {qid: {"answers": ["allow-like", "block-like"]}}},
+                        {"answers": {qid: {"answers": ["choice-1"]}}},
+                        {"answers": {"tone": {"answers": ["block-like"]}}},
+                        {"answers": {qid: {"answers": ["block-like"]}}, "extra": 1}):
+            with self.subTest(answers=answers):
+                with self.assertRaises(StoreError):
+                    native.answer_native(request["request_id"], answers, expected_digest=request["digest"])
+                self.assertEqual(native.get(request["request_id"])["state"], "pending")
+                self.assertEqual(native.claim_responses(self.sid, self.generation, turn["turn_id"]), [])
+        code, _, err = self.cli("answer-native", request["request_id"], "--digest", request["digest"],
+                                "--answers", json.dumps({"answers": {qid: {"answers": ["block-like"]}}}))
+        self.assertEqual((code, err), (0, ""))
+        claimed = native.claim_responses(self.sid, self.generation, turn["turn_id"])
+        self.assertEqual([c["frame"] for c in claimed], [
+            {"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "selected", "optionId": "choice-1"}}}])
+        self.assertEqual(native.claim_responses(self.sid, self.generation, turn["turn_id"]), [])
+
+    def test_the_dashboard_answers_a_select_with_one_of_its_labels(self):
+        from lib.control import session_modals
+        native, _turn, request, qid = self.open_select()
+        model = session_modals.SessionModel()
+        with mock.patch("lib.control.sessions.refuse_managed_operator"), \
+             mock.patch.object(session_modals, "_prompt_line", side_effect=["block-like"]):
+            session_modals._answer_session_request(None, None, model, self.config, {}, request["request_id"])
+        self.assertEqual(json.loads(native.get(request["request_id"])["answer"]),
+                         {"answers": {qid: {"answers": ["block-like"]}}})
+
+    def test_a_closed_turn_withdraws_a_pending_select_and_never_replays_it(self):
+        native, turn, request, qid = self.open_select()
+        self.store.finish(self.sid, self.generation, turn["turn_id"], success=False, reason="closed")
+        self.assertEqual(native.get(request["request_id"])["state"], "cancelled")
+        self.assertEqual(native.get(request["request_id"])["response_state"], "cancelled")
+        with self.assertRaises(StoreError):
+            native.answer_native(request["request_id"], {"answers": {qid: {"answers": ["block-like"]}}},
+                                 expected_digest=request["digest"])
+
+    def test_a_select_answered_by_the_chair_reaches_pi_as_its_choice(self):
+        native, request = self.start_owner(mode="select", kind="native-clarification")
+        self.assertIn("Pick a tone", request["question"])
+        code, _, err = self.cli("answer-native", request["request_id"], "--digest", request["digest"],
+                                "--answers", json.dumps({"answers": {"pi-ui-select-1": {"answers": ["block-like"]}}}))
+        self.assertEqual((code, err), (0, ""))
+        self.finish_owner()
+        replies = [e["result"] for e in self.entries() if e.get("received") == "reply"]
+        self.assertEqual(replies, [{"outcome": {"outcome": "selected", "optionId": "choice-1"}}])
+        self.assertEqual(native.get(request["request_id"])["response_state"], "submitted")
+        self.assertEqual(self.store.get(self.sid)["state"], "idle")
+
+    def test_the_decision_deadline_answers_a_pending_select_cancelled_and_never_replays_it(self):
+        # While a request is pending the turn deadline pauses and the decision deadline
+        # runs (session_harness.py), for a select as for a permission.
+        from lib.control.native_requests import NativeRequests
+        from lib.control.session_harness import AcpTransport
+
+        def short(argv, **kwargs):
+            transport = AcpTransport(argv, **{**kwargs, "timeout": 5, "permission_timeout": 1.0})
+            transport.cancel_grace = transport.settle_grace = 1.0
+            return transport
+        with self.assertRaisesRegex(StoreError, "permission decision deadline"):
+            self.turn(factory=short, mode="select")
+        replies = [e["result"] for e in self.entries() if e.get("received") == "reply"]
+        self.assertEqual(replies, [{"outcome": {"outcome": "cancelled"}}])
+        events = self.store.events(self.sid)["events"]
+        opened = [e["payload"]["request_id"] for e in events if e["kind"] == "native-permission-opened"]
+        native = NativeRequests(self.store)
+        request = native.get(opened[0])
+        self.assertEqual((request["kind"], request["state"], request["response_state"]),
+                         ("native-clarification", "cancelled", "cancelled"))
+        with self.assertRaises(StoreError):
+            native.answer_native(request["request_id"], {"answers": {"pi-ui-select-1": {"answers": ["block-like"]}}},
+                                 expected_digest=request["digest"])
 
     def test_a_turn_deadline_cancels_through_the_owner(self):
         from lib.control.session_harness import AcpTransport

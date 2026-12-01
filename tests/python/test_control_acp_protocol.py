@@ -274,9 +274,25 @@ PERMISSION = {"toolCall": {"toolCallId": "pi-ui-1", "title": "Confirm", "kind": 
                           {"optionId": "no", "name": "No", "kind": "reject_once"}]}
 
 
+# pi-acp 0.0.35's extension select (index.js handleExtensionSelect, extensionUiToolCall), as recorded in Stage 0.
+SELECT = {"toolCall": {"toolCallId": "pi-ui-2", "title": "Pick a tone", "kind": "other", "status": "pending",
+                       "rawInput": {"method": "select", "title": "Pick a tone", "options": ["allow-like", "block-like"]}},
+          "options": [{"optionId": "choice-0", "name": "allow-like", "kind": "allow_once"},
+                      {"optionId": "choice-1", "name": "block-like", "kind": "allow_once"}]}
+
+
+class PiNamed(Profile):
+    """Select dialogs are pi-acp's convention, recognised for the pi profile."""
+    name = harness = "pi"
+
+
 def permission(rid, sid="s-1", params=PERMISSION):
     return {"jsonrpc": "2.0", "id": rid, "method": "session/request_permission",
             "params": {"sessionId": sid, **params}}
+
+
+def chosen(rid, option):
+    return {"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": option}}}
 
 
 class RequestTests(unittest.TestCase):
@@ -333,17 +349,77 @@ class RequestTests(unittest.TestCase):
         h.protocol.poll()
         self.assertEqual(drain(h.protocol), [])
 
-    def test_undecidable_options_are_answered_cancelled_without_the_chair(self):
-        select = {"toolCall": {"toolCallId": "pi-ui-2", "title": "Pick", "kind": "other",
-                               "rawInput": {"method": "select", "options": ["a", "b"]}},
-                  "options": [{"optionId": "choice-0", "name": "a", "kind": "allow_once"},
-                              {"optionId": "choice-1", "name": "b", "kind": "allow_once"}]}
-        h = Harness()
+    def test_a_select_dialog_opens_a_durable_question_and_sends_nothing(self):
+        # Keeper, 2026-12-01: a Pi select reaches the chair as a question, not cancelled.
+        h = Harness(profile=PiNamed())
         h.establish()
-        events = h.feed(permission(1, params=select))
-        self.assertEqual(h.opened, [])
-        self.assertIn("unanswerable", json.dumps(events))
-        self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}}])
+        events = h.feed(permission(1, params=SELECT))
+        self.assertEqual(h.opened, [("acp:1", {"protocol": "acp-v1", "profile": "pi", "rpc_id": 1,
+                                               "params": {"sessionId": "s-1", **SELECT}})])
+        self.assertNotIn("unanswerable", json.dumps(events))
+        self.assertEqual(drain(h.protocol), [])
+        self.assertIn("acp:1", h.protocol.requests)
+
+    def test_a_select_reply_must_choose_one_offered_choice(self):
+        for option in ("yes", "no", "choice-2", "allow-like"):
+            with self.subTest(option=option):
+                h = Harness(profile=PiNamed())
+                h.establish()
+                h.feed(permission(1, params=SELECT))
+                h.replies.append({"request_id": "d", "frame": chosen(1, option)})
+                with self.assertRaisesRegex(StoreError, "exact"):
+                    h.protocol.poll()
+                self.assertEqual(drain(h.protocol), [])
+        h = Harness(profile=PiNamed())
+        h.establish()
+        h.feed(permission(1, params=SELECT))
+        h.replies.append({"request_id": "d", "frame": chosen(1, "choice-1")})
+        h.protocol.poll()
+        self.assertEqual(drain(h.protocol), [chosen(1, "choice-1")])
+        self.assertEqual(h.submitted, ["d"])
+        self.assertEqual(h.protocol.requests, {})
+
+    def test_a_dialog_that_is_neither_a_permission_nor_a_select_is_answered_cancelled_and_says_why(self):
+        options = SELECT["options"]
+        neither = {
+            "another agent's select": (Profile(), SELECT),
+            "no select method": (PiNamed(), {**SELECT, "toolCall": {**SELECT["toolCall"], "rawInput": {"method": "ui"}}}),
+            "choices out of order": (PiNamed(), {**SELECT, "options": options[::-1]}),
+            "choices marked reject": (PiNamed(), {**SELECT, "options": [{**option, "kind": "reject_once"}
+                                                                      for option in options]}),
+            "an empty label": (PiNamed(), {**SELECT, "options": [options[0], {**options[1], "name": ""}]}),
+        }
+        for name, (profile, params) in neither.items():
+            with self.subTest(name):
+                h = Harness(profile=profile)
+                h.establish()
+                events = h.feed(permission(1, params=params))
+                self.assertEqual(h.opened, [])
+                unanswerable = [p for k, p in events if k == "progress" and p["subtype"] == "acp-permission-unanswerable"]
+                self.assertEqual(unanswerable[0]["title"], "Pick a tone")
+                self.assertIn("neither a permission", unanswerable[0]["reason"])
+                self.assertIn("answered cancelled", unanswerable[0]["reason"])
+                self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "id": 1,
+                                                      "result": {"outcome": {"outcome": "cancelled"}}}])
+
+    def test_a_retained_request_whose_kind_no_longer_matches_is_never_answered(self):
+        from lib.control.acp_native import frame
+        payload = {"protocol": "acp-v1", "profile": "pi", "rpc_id": 1, "params": {"sessionId": "s-1", **SELECT}}
+        with self.assertRaisesRegex(StoreError, "changed kind"):
+            frame({"kind": "native-permission", "answer": "allow", "payload": {"request": payload}})
+        answer = json.dumps({"answers": {"pi-ui-2": {"answers": ["block-like"]}}})
+        self.assertEqual(frame({"kind": "native-clarification", "answer": answer, "payload": {"request": payload}}),
+                         chosen(1, "choice-1"))
+
+    def test_prompt_response_withdraws_a_pending_select_and_never_writes_a_late_answer(self):
+        h = Harness(profile=PiNamed())
+        h.establish()
+        h.feed(permission(1, params=SELECT))
+        h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual(h.cancelled, [("acp:1", {"response_not_submitted": True})])
+        h.replies.append({"request_id": "late", "frame": chosen(1, "choice-0")})
+        h.protocol.poll()
+        self.assertEqual(drain(h.protocol), [])
 
     def test_unknown_agent_request_is_refused_then_fails_the_turn(self):
         h = Harness()
@@ -408,6 +484,27 @@ class CancelTests(unittest.TestCase):
         self.assertEqual(frames, [{"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}},
                                   {"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "cancelled"}}}])
         self.assertEqual(h.cancelled, [("acp:0", {"response_not_submitted": True})])
+        self.assertEqual(h.submitted, [])
+
+    def test_cancel_answers_a_pending_select_cancelled(self):
+        h = Harness(profile=PiNamed())
+        h.establish()
+        h.feed(permission(1, params=SELECT))
+        self.assertTrue(h.protocol.begin_cancel())
+        self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}},
+                                             {"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}}])
+        self.assertEqual(h.cancelled, [("acp:1", {"response_not_submitted": True})])
+
+    def test_a_queued_select_answer_with_no_byte_written_is_withdrawn_on_cancel(self):
+        # Review R2 for questions: nothing unwritten reaches the wire after stop intent.
+        h = Harness(profile=PiNamed())
+        h.establish()
+        h.feed(permission(1, params=SELECT))
+        h.replies.append({"request_id": "d", "frame": chosen(1, "choice-1")})
+        h.protocol.poll()
+        self.assertTrue(h.protocol.begin_cancel())
+        self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}},
+                                             {"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}}])
         self.assertEqual(h.submitted, [])
 
     def test_cancel_before_the_session_is_established_sends_nothing(self):

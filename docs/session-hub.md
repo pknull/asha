@@ -176,9 +176,21 @@ variables (`ASHA_SEAT`, coordinator, orchestration and verification markers).
   reaches the chair as a native permission request; allow selects its single
   `allow_once` option and deny its `reject_once` option, never
   `allow_always`. ACP requests carry no scope Control can check, so they are
-  the owner's decision (`--basis own` refuses). A dialog without exactly one
-  of each (Pi's `select`) is answered cancelled at once and recorded. Questions
-  use `asha control session ask` from the model's shell, as for Claude.
+  the owner's decision (`--basis own` refuses). An extension `select` dialog
+  reaches the chair as a native question (`native-clarification`, Keeper
+  2026-12-01), told from a confirm by pi-acp 0.0.35's shape: `rawInput.method`
+  `select` and options `choice-0` ... `choice-N`, all `allow_once`, labelled
+  in order. Its question shows the dialog's `id`, title and every label; it is
+  answered with `session answer-native` as a Codex question is
+  (`{"answers":{"ID":{"answers":["LABEL"]}}}`), the label naming exactly one
+  offered option, and Control sends that option's ID. Any other answer is
+  refused with nothing sent; `session permission` refuses a question. The
+  chair answers a select only when the choice is within its limits; otherwise
+  it is the Keeper's. Cancel, the decision deadline, a turn that ends and
+  close answer a pending select cancelled exactly as a pending permission,
+  and nothing is replayed. A dialog that is neither is answered cancelled at
+  once, and its `acp-permission-unanswerable` event says so. Questions from
+  the model use `asha control session ask` from its shell, as for Claude.
 - **Guard denies.** A failed tool call whose text is an Asha guard deny (it
   starts, after any `WARNING by Asha policy` lines, with `BLOCKED by Asha
   policy [RULE]`, block-secrets' `BLOCKED: Secrets file access denied`, or is

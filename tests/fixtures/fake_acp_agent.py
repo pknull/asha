@@ -7,7 +7,9 @@ SIGTERM, as Node's asynchronous handler would.
 
 FAKE_ACP_MODE: end (default; the turn ends end_turn with the shell still
 running in the background), hang (never ends), permission (asks with id 0 and
-ends the turn once answered), ask (a detached shell runs `asha control session
+ends the turn once answered), select (asks with id 0 as pi-acp asks an
+extension select dialog, index.js handleExtensionSelect, and ends the turn once
+it is answered with a choice; a cancelled answer ends nothing), ask (a detached shell runs `asha control session
 ask`, then the turn ends), shell (runs FAKE_ACP_COMMANDS from a detached
 shell, then ends), vanish (exits at the prompt while a process of its group
 keeps its stdout open, so the client's next write breaks the pipe). At
@@ -163,8 +165,17 @@ def adapter():
                     "toolCallId": "pi-ui-1", "title": "Confirm", "kind": "other"}, "options": [
                     {"optionId": "yes", "name": "Yes", "kind": "allow_once"},
                     {"optionId": "no", "name": "No", "kind": "reject_once"}]}})
-        elif method is None and frame.get("id") == 0 and mode == "permission":
-            finish("Chose " + str(frame.get("result", {}).get("outcome", {}).get("optionId")))
+            elif mode == "select":
+                labels = ["allow-like", "block-like"]
+                send({"id": 0, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {
+                    "toolCallId": "pi-ui-select-1", "title": "Pick a tone", "kind": "other", "status": "pending",
+                    "rawInput": {"method": "select", "title": "Pick a tone", "options": labels}}, "options": [
+                    {"optionId": f"choice-{index}", "name": label, "kind": "allow_once"}
+                    for index, label in enumerate(labels)]}})
+        elif method is None and frame.get("id") == 0 and mode in {"permission", "select"}:
+            outcome = frame.get("result", {}).get("outcome", {})
+            if outcome.get("outcome") == "selected":
+                finish("Chose " + str(outcome.get("optionId")))
         elif method == "session/cancel" and os.environ.get("FAKE_ACP_CANCEL") == "exit" and pi is not None:
             pi.send_signal(signal.SIGUSR1)
             time.sleep(0.1)

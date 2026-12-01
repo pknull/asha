@@ -146,6 +146,15 @@ class StopOrderingTests(unittest.TestCase):
         self.assertIn(("reply", 0, {"outcome": {"outcome": "cancelled"}}), received)
         self.assertTrue(self.wait_dead(self.shell()))
 
+    def test_permission_deadline_cancels_and_answers_a_pending_select(self):
+        # A Pi select is a question (Keeper, 2026-12-01); its deadline is a permission's.
+        events, error = self.run_agent(mode="select", permission_timeout=0.5)
+        self.assertRegex(str(error), "permission decision deadline")
+        self.assertEqual((self.opened, self.withdrawn), (["acp:0"], ["acp:0"]))
+        received = [(e.get("received"), e.get("id"), e.get("result")) for e in self.entries() if e.get("role") == "adapter"]
+        self.assertIn(("session/cancel", None, None), received)
+        self.assertEqual([r for r in received if r[0] == "reply"], [("reply", 0, {"outcome": {"outcome": "cancelled"}})])
+
 
 if __name__ == "__main__":
     unittest.main()

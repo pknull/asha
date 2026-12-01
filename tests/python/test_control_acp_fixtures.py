@@ -85,20 +85,29 @@ class FixtureReplayTests(unittest.TestCase):
         self.assertIn("memory-protection", answer)  # the model read the block and reported it
         self.assertEqual(events[-1][1]["summary"], answer)
 
-    def test_extension_dialogs_open_id_zero_and_withdraw_the_undecidable_select(self):
+    def test_extension_dialogs_open_id_zero_and_the_select_as_a_question(self):
+        # Keeper, 2026-12-01: the recorded select reaches the chair; its answer
+        # is the choice Stage 0 made by hand ("block-like", choice-1).
+        from lib.control.acp_native import describe
         protocol, opened, _, replies = codec()
+        kinds_opened = []
 
         def answer():
             while opened:
                 key, payload = opened.pop(0)
+                kind, _question = describe(payload)
+                kinds_opened.append(kind)
+                option = "yes" if kind == "native-permission" else "choice-1"
                 replies.append({"request_id": "durable-" + key, "frame": {"jsonrpc": "2.0", "id": payload["rpc_id"],
-                                "result": {"outcome": {"outcome": "selected", "optionId": "yes"}}}})
+                                "result": {"outcome": {"outcome": "selected", "optionId": option}}}})
         events, sent = replay(protocol, load("dialogs-429.jsonl"), after_feed=answer)
+        self.assertEqual(kinds_opened, ["native-permission", "native-clarification"])
         replies_sent = [f for f in sent if "result" in f]
         self.assertEqual(replies_sent[0], {"jsonrpc": "2.0", "id": 0,
                                            "result": {"outcome": {"outcome": "selected", "optionId": "yes"}}})
-        self.assertEqual(replies_sent[1], {"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}})
-        self.assertIn("acp-permission-unanswerable", json.dumps(events))
+        self.assertEqual(replies_sent[1], {"jsonrpc": "2.0", "id": 1,
+                                           "result": {"outcome": {"outcome": "selected", "optionId": "choice-1"}}})
+        self.assertNotIn("acp-permission-unanswerable", json.dumps(events))
         # The frames alone read success: the retry text claims a resumption (R12).
         self.assertIn("Retry finished, resuming.", events[-1][1]["summary"])
         self.assertEqual(events[-1][0], "completed")
