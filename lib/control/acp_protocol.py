@@ -5,7 +5,7 @@ Hand-written over the JSON-line transport with the standard library only
 ``session/new`` (first turn) or ``session/load`` (follow-ups), one
 ``session/prompt``, and the prompt response as the turn's terminal result. A
 per-agent profile (``acp_pi.PiProfile``) supplies the agent identity check,
-the session attestation, tool details and the post-turn verification; this
+the session attestation, tool output and details and the post-turn verification; this
 module names no agent. A turn result is not a consumption receipt.
 """
 from __future__ import annotations
@@ -28,11 +28,24 @@ MAX_REVIEW_BYTES = 32 * 1024
 MAX_REQUESTS = 128
 MAX_TOOLS = 256
 # A blocked tool's whole text is the guard's stderr (Pi agent-loop createErrorToolResult):
-# any warn lines policy-guard printed first, then policy-guard's or block-secrets.sh's
-# deny, or the Pi extension's own text when the guard printed nothing. Matched from
-# the start, so a failed tool that merely quotes a deny is not one.
-GUARD_DENY = re.compile(r"(?:WARNING by Asha policy \[[^\n]*\n)*(BLOCKED by Asha policy \[([A-Za-z0-9_.-]{1,64})\]"
-                        r"|BLOCKED: Secrets file access denied|Blocked by Asha policy\Z)")
+# any warn lines policy-guard printed first (a reason may span lines), then policy-guard's
+# or block-secrets.sh's deny, or the Pi extension's own text when the guard printed nothing.
+# A missed denial is worse than a false one, so in a failed tool's text a line that starts
+# with either deny, with or without a rule ID of any characters, or that is the extension's
+# text, is a denial wherever it falls (review finding 3). A failed command that prints such
+# a line itself therefore reads as denied too.
+GUARD_DENY = re.compile(r"(?:\A|(?<=[\n\r]))(?:BLOCKED by Asha policy(?: \[([^\]\n\r]*)\])?"
+                        r"|BLOCKED: Secrets file access denied|Blocked by Asha policy(?=[\n\r]|\Z))[^\n\r]*")
+MAX_DENY_LINE = 1000  # the reason a deny gives; real rules' lines reach 859 characters
+MAX_RULE = 200
+
+
+def guard_deny(text):
+    """The first line of ``text`` that is an Asha guard deny, as ``(line, rule or None)``, else None."""
+    found = GUARD_DENY.search(text)
+    if found is None:
+        return None
+    return found.group(0)[:MAX_DENY_LINE], found.group(1)[:MAX_RULE] if found.group(1) else None
 
 
 def _text(value, label, limit=512):
@@ -75,15 +88,15 @@ def selected(rpc_id, option_id=None):
     return {"jsonrpc": "2.0", "id": rpc_id, "result": {"outcome": outcome}}
 
 
-def _content_text(update, limit=4096):
-    """Text blocks of a tool update's content, bounded; other block types are ignored."""
+def _content_text(update):
+    """Text blocks of a tool update's content, whole as received; other block types are ignored."""
     parts = []
     content = update.get("content")
     for item in content if isinstance(content, list) else ():
         inner = item.get("content") if isinstance(item, dict) else None
         if isinstance(inner, dict) and inner.get("type") == "text" and isinstance(inner.get("text"), str):
-            parts.append(inner["text"][:limit])
-    return "\n".join(parts)[:limit]
+            parts.append(inner["text"])
+    return "\n".join(parts)
 
 
 class AcpProtocol:
@@ -315,15 +328,17 @@ class AcpProtocol:
         if self.cancelling:
             self.queue(selected(rid))
             return events
-        from .acp_native import describe, select_choices
+        from .acp_native import describe, select_choices, select_refusal
         if options_by_kind(params) is None and select_choices(payload) is None:
             # Neither a permission nor a select the profile recognises (a Pi select
-            # reaches the chair as a question, Keeper 2026-12-01): withdrawn, not guessed.
+            # reaches the chair as a question, Keeper 2026-12-01), or a select the
+            # dashboard could not answer exactly (review finding 5): withdrawn, not guessed.
             self.queue(selected(rid))
             title = params.get("toolCall", {}).get("title") if isinstance(params.get("toolCall"), dict) else None
+            why = select_refusal(payload) or ("neither a permission with one allow-once and one reject-once "
+                                              "option nor a select dialog")
             return events + [("progress", {"subtype": "acp-permission-unanswerable", "title": str(title or "")[:200],
-                                           "reason": "neither a permission with one allow-once and one reject-once "
-                                                     "option nor a select dialog; answered cancelled"})]
+                                           "reason": why + "; answered cancelled"})]
         if self.open_request is None:
             raise StoreError("ACP permission request has no durable handler")
         describe(json.loads(canonical))
@@ -399,15 +414,37 @@ class AcpProtocol:
             detail["title"] = known["title"]
         if update.get("status") in TOOL_STATUSES:
             detail["status"] = update["status"]
+        # Review finding 2: the deny check reads the text as received, before the profile
+        # cuts terminal output for storage or display.
+        self._scan(known, _content_text(update), self.profile.tool_output(update))
         detail.update(self.profile.tool_detail(update, known))
-        if update.get("status") == "failed":
-            # A bash call's text arrives only as terminal output, which the profile keeps whole or cut.
-            output = detail.get("output") if not detail.get("output_truncated") else None
-            denied = GUARD_DENY.match(_content_text(update)) or (
-                GUARD_DENY.match(output) if isinstance(output, str) else None)
-            if denied:
-                self.guard_deny = self.guard_deny or denied.group(1)
-                if denied.group(2):
-                    detail["guard_denied"] = denied.group(2)
-                    self.guard_denials.append(denied.group(2))
+        if update.get("status") in {"completed", "failed"}:
+            # Output's last line may arrive without a newline; it is checked once the tool ends.
+            denied = known.pop("deny", None) or guard_deny(known.get("carry", ""))
+            known.pop("carry", None)
+            if denied and update["status"] == "failed":
+                line, rule = denied
+                self.guard_deny = self.guard_deny or line
+                if rule:
+                    detail["guard_denied"] = rule
+                    self.guard_denials.append(rule)
         return detail
+
+    @staticmethod
+    def _scan(known, content, output):
+        """Check one update's text for a deny line and keep the first per tool.
+
+        Content is the tool's whole text each time. A bash call's text arrives only as
+        terminal output, in pieces, so the start of its unfinished last line is carried
+        into the next piece.
+        """
+        if "deny" in known:
+            return
+        found = guard_deny(content) if content else None
+        if found is None and output:
+            text = known.pop("carry", "") + output
+            end = max(text.rfind("\n"), text.rfind("\r")) + 1
+            found = guard_deny(text[:end])
+            known["carry"] = text[end:][:MAX_DENY_LINE]
+        if found:
+            known["deny"] = found

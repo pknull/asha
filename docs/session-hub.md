@@ -189,16 +189,24 @@ variables (`ASHA_SEAT`, coordinator, orchestration and verification markers).
   it is the Keeper's. Cancel, the decision deadline, a turn that ends and
   close answer a pending select cancelled exactly as a pending permission,
   and nothing is replayed. A dialog that is neither is answered cancelled at
-  once, and its `acp-permission-unanswerable` event says so. Questions from
+  once, and its `acp-permission-unanswerable` event says so. So is a select
+  the dashboard could not answer exactly, its event naming why: a label with
+  a control character, a label longer than the 4,000-character answer
+  prompt, or labels not distinct as the dashboard shows them. Questions from
   the model use `asha control session ask` from its shell, as for Claude.
-- **Guard denies.** A failed tool call whose text is an Asha guard deny (it
-  starts, after any `WARNING by Asha policy` lines, with `BLOCKED by Asha
-  policy [RULE]`, block-secrets' `BLOCKED: Secrets file access denied`, or is
-  the extension's bare `Blocked by Asha policy`; a bash call's text arrives as
-  terminal output) fails the turn, as a denied native permission fails a
+- **Guard denies.** A failed tool call whose text holds an Asha guard deny (a
+  line anywhere in it that starts with `BLOCKED by Asha policy`, with or
+  without a `[RULE]`, or with block-secrets' `BLOCKED: Secrets file access
+  denied`, or that is the extension's bare `Blocked by Asha policy`; a bash
+  call's text arrives as terminal output, checked as received, before it is
+  cut for display) fails the turn, as a denied native permission fails a
   structured Claude turn (Keeper, 2026-12-01): recovery `provider`, delivery
-  `terminal-failure`, the reason the first deny's marker, such as `BLOCKED by
-  Asha policy [memory-protection]`. The turn's work and final text stay on
+  `terminal-failure`, the reason the first deny line (up to 1,000
+  characters), such as `BLOCKED by Asha policy [memory-protection]: ...`.
+  The denial is recognised from the tool call's text, so a failed command
+  that prints the marker itself also fails the turn. This errs toward
+  failing, since a turn failed wrongly is visible and a denial read as
+  success is not. The turn's work and final text stay on
   the result, and named rules are listed (`guard_denied` on the tool event,
   `guard_denials` on the result). A warning does not fail the turn. A stop,
   deadline or cancel, a rejected prompt or another stop reason, and any

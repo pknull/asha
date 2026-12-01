@@ -1,5 +1,8 @@
 """Pi turn outcomes read from Pi's own session file: pi-acp reports failures as end_turn (R12)."""
 import json
+import os
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -193,6 +196,25 @@ class CodecOutcomeTests(unittest.TestCase):
 
 
 DENY = "BLOCKED by Asha policy [no-broad-home-scans]: Scope the search. (override: ASHA_ALLOW_HOME_SCAN=1)"
+ROOT = Path(__file__).resolve().parents[2]
+# The Pi extension's own text when the guard printed nothing (read from its source, so the two cannot drift).
+FALLBACK = re.search(r"result\.stderr\.trim\(\) \|\| '([^']+)'", (ROOT / "harnesses/pi-extension.ts").read_text()).group(1)
+
+
+def guard_text(test, rules, tool, tool_input):
+    """The text Pi's tool result carries when the real policy adapter blocks a call: the adapter's
+    stderr trimmed, or the extension's fallback (harnesses/pi-extension.ts tool_call)."""
+    home = tempfile.TemporaryDirectory()
+    test.addCleanup(home.cleanup)
+    Path(home.name, "policies.json").write_text(json.dumps({"rules": rules}))
+    result = subprocess.run([str(ROOT / "plugins/session/hooks/handlers/pi-policy-adapter.sh")],
+                            input=json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": home.name,
+                                              "session_id": "fixture"}),
+                            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home.name,
+                                 "ASHA_HOME": home.name, "LANG": "C.UTF-8"},
+                            capture_output=True, text=True, timeout=60)
+    test.assertEqual(result.returncode, 2, result.stderr)
+    return result.stderr.strip() or FALLBACK
 
 
 class GuardDenyOutcomeTests(unittest.TestCase):
@@ -223,6 +245,25 @@ class GuardDenyOutcomeTests(unittest.TestCase):
             "terminal_output": {"terminal_id": "b1", "data": text},
             "terminal_exit": {"terminal_id": "b1", "exit_code": 1, "signal": None}})
 
+    def bash_output(self, protocol, pieces, status="failed"):
+        """A bash call whose terminal output arrives in ``pieces``, the last with its exit."""
+        self.update(protocol, sessionUpdate="tool_call", toolCallId="b1", title="make", kind="execute",
+                    status="in_progress", content=[{"type": "terminal", "terminalId": "b1"}],
+                    _meta={"terminal_info": {"terminal_id": "b1", "cwd": CWD}})
+        for piece in pieces[:-1]:
+            self.update(protocol, sessionUpdate="tool_call_update", toolCallId="b1", status="in_progress",
+                        _meta={"terminal_output": {"terminal_id": "b1", "data": piece}})
+        return self.update(protocol, sessionUpdate="tool_call_update", toolCallId="b1", status=status, _meta={
+            "terminal_output": {"terminal_id": "b1", "data": pieces[-1]},
+            "terminal_exit": {"terminal_id": "b1", "exit_code": 1, "signal": None}})
+
+    def blocked_tool(self, protocol, text):
+        """pi-acp's frames for any other tool Pi's hook blocked: the reason is the failed update's content."""
+        self.update(protocol, sessionUpdate="tool_call", toolCallId="r1", title="read", kind="read",
+                    status="in_progress")
+        return self.update(protocol, sessionUpdate="tool_call_update", toolCallId="r1", status="failed",
+                           content=[{"type": "content", "content": {"type": "text", "text": text}}])
+
     def end(self, protocol, sessions, records):
         sessions.write(records)
         self.update(protocol, sessionUpdate="agent_message_chunk",
@@ -236,8 +277,72 @@ class GuardDenyOutcomeTests(unittest.TestCase):
         self.assertEqual(tool[-1][1]["guard_denied"], "no-broad-home-scans")
         events = self.end(protocol, sessions, [entry("user", content="go"), entry("assistant", stopReason="stop")])
         self.assertEqual([kind for kind, _ in events], ["failed"])
-        self.assertEqual(events[0][1]["reason"], "BLOCKED by Asha policy [no-broad-home-scans]")
+        self.assertEqual(events[0][1]["reason"], DENY)
         self.assertEqual(events[0][1]["summary"], "The listing was blocked.")
+
+    def test_a_denial_is_found_in_terminal_output_as_received_however_long(self):
+        # Review finding 2: output the profile keeps cut was skipped, and the cut drops the head.
+        deny = "BLOCKED by Asha policy [rule]: no"
+        for name, pieces, reason in (
+                ("deny then 16,000 characters", [deny + "z" * 16000], (deny + "z" * 16000)[:1000]),
+                ("deny last after 20,000 characters", ["x" * 20000 + "\n" + deny], deny),
+                ("deny first, then 20,000 characters", [deny + "\n" + "y" * 20000], deny),
+                ("deny split across pieces", ["x" * 20000 + "\nBLOCKED by As", "ha policy [rule]: no", "\n" + "y" * 20000],
+                 deny),
+                ("deny line split, last piece unended", ["x" * 20000 + "\n", "BLOCKED by Asha", " policy [rule]: no"], deny)):
+            with self.subTest(name):
+                sessions = Sessions(self)
+                protocol = self.prompt(sessions)
+                tool = self.bash_output(protocol, pieces)
+                self.assertEqual(tool[-1][1].get("guard_denied"), "rule")
+                self.assertTrue(tool[-1][1]["output_truncated"])  # what is kept for display stays cut
+                events = self.end(protocol, sessions, [entry("user", content="go"), entry("assistant", stopReason="stop")])
+                self.assertEqual(events[-1][0], "failed")
+                self.assertEqual(events[-1][1]["reason"], reason)
+                self.assertEqual(events[-1][1]["guard_denials"], ["rule"])
+
+    def test_every_wording_the_guard_handlers_emit_fails_the_turn(self):
+        # Review finding 3: run the real Pi adapter (policy-guard, then block-secrets) and feed what Pi's
+        # extension makes of its answer as a failed tool's content and as a bash call's terminal output.
+        probe = {"command": "echo zzq-guard-probe"}
+        deny = {"tool": "Bash", "command_regex": "zzq-guard-probe", "action": "deny"}
+        warn = {"id": "warn/one", "tool": "Bash|Read", "command_regex": "zzq-guard-probe",
+                "file_path_regex": "zzq-dir", "action": "warn", "reason": "first\nsecond"}
+        cases = {
+            "deny, any rule id, a reason over two lines, an override": (
+                [{**deny, "id": "custom/rule", "reason": "first\nsecond", "override_env": "ZZQ_GUARD_OK"}], "bash", probe,
+                "BLOCKED by Asha policy [custom/rule]: first", "custom/rule"),
+            "warnings over two lines, then a deny": (
+                [warn, {**deny, "id": "no-scan", "reason": "no"}], "bash", probe,
+                "BLOCKED by Asha policy [no-scan]: no", "no-scan"),
+            "an ask, which Pi degrades to a deny": (
+                [{**deny, "id": "ask rule", "action": "ask", "reason": "check"}], "bash", probe,
+                "BLOCKED by Asha policy [ask rule]: check", "ask rule"),
+            "an empty rule id and the default reason": (
+                [{**deny, "id": ""}], "bash", probe, "BLOCKED by Asha policy []: blocked by policy", None),
+            "no rule id": ([deny], "bash", probe, "BLOCKED by Asha policy [rule]: blocked by policy", "rule"),
+            "warnings, then block-secrets": (
+                [warn], "read", {"path": "/zzq-dir/.env"}, "BLOCKED: Secrets file access denied: /zzq-dir/.env", None),
+        }
+        for name, (rules, tool, tool_input, line, rule) in cases.items():
+            text = guard_text(self, rules, tool, tool_input)
+            for route in ("content", "terminal"):
+                with self.subTest(name, route=route):
+                    sessions = Sessions(self)
+                    protocol = self.prompt(sessions)
+                    events = (self.blocked_tool if route == "content" else self.blocked_bash)(protocol, text)
+                    self.assertEqual(events[-1][1].get("guard_denied"), rule)
+                    events = self.end(protocol, sessions, [entry("user", content="go"),
+                                                           entry("assistant", stopReason="stop")])
+                    self.assertEqual(events[-1][0], "failed")
+                    self.assertEqual(events[-1][1]["reason"], line)
+        for route in ("content", "terminal"):
+            with self.subTest("the extension's fallback", route=route):
+                sessions = Sessions(self)
+                protocol = self.prompt(sessions)
+                (self.blocked_tool if route == "content" else self.blocked_bash)(protocol, FALLBACK)
+                events = self.end(protocol, sessions, [entry("user", content="go"), entry("assistant", stopReason="stop")])
+                self.assertEqual((events[-1][0], events[-1][1]["reason"]), ("failed", "Blocked by Asha policy"))
 
     def test_bash_output_that_ran_is_not_a_denial(self):
         # Output is kept from its tail: a cut that happens to start at the marker is not a denial.
@@ -263,8 +368,12 @@ class GuardDenyOutcomeTests(unittest.TestCase):
             with self.subTest(name):
                 sessions = Sessions(self)
                 protocol = self.prompt(sessions)
-                self.blocked_bash(protocol)
+                tool = self.blocked_bash(protocol)
+                # Review finding 6: the denial was detected, so the verdict below outranks it, not misses it.
+                self.assertEqual(tool[-1][1].get("guard_denied"), "no-broad-home-scans")
+                self.assertEqual(protocol.guard_deny, DENY)
                 events = self.end(protocol, sessions, records)
+                self.assertEqual(events[-1][1]["guard_denials"], ["no-broad-home-scans"])
                 self.assertEqual(events[-1][0], "failed")
                 self.assertIn(reason, events[-1][1]["reason"])
                 self.assertNotIn("BLOCKED", events[-1][1]["reason"])

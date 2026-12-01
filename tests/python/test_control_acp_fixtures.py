@@ -23,6 +23,9 @@ class ReplayProfile:
     def config_update(self, update):
         pass
 
+    def tool_output(self, update):
+        return None
+
     def tool_detail(self, update, known):
         return {}
 
@@ -79,7 +82,9 @@ class FixtureReplayTests(unittest.TestCase):
         denied = [p for k, p in events if k == "tool" and p.get("guard_denied")]
         self.assertEqual(denied[0]["guard_denied"], "memory-protection")
         self.assertEqual(events[-1][0], "failed")
-        self.assertEqual(events[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]")
+        self.assertEqual(events[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]: Blocked direct edit to "
+                         "published Memory. Use the explicit save publisher or set ASHA_ALLOW_MEMORY_EDIT=1 for "
+                         "reviewed migration. (override: ASHA_ALLOW_MEMORY_EDIT=1)")
         self.assertEqual(events[-1][1]["guard_denials"], ["memory-protection"])
         answer = "".join(p["text"] for k, p in events if k == "text")
         self.assertIn("memory-protection", answer)  # the model read the block and reported it

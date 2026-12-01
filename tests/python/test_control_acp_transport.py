@@ -33,6 +33,9 @@ class Profile:
     def config_update(self, update):
         pass
 
+    def tool_output(self, update):
+        return None
+
     def tool_detail(self, update, known):
         return {}
 

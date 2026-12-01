@@ -26,6 +26,9 @@ from .tui_style import (
     BAD, DECORATION_PAIR, DECORATION_XTERM, GOOD, INERT, MACHINE, TIER_PAIR, TIER_XTERM, WAITING,
 )
 
+# The native question prompt's limit; acp_native offers no select label longer than this.
+ANSWER_LIMIT = 4000
+
 
 class SessionModel:
     """The session dashboard's modal state.
@@ -1193,7 +1196,7 @@ def _answer_session_request(stdscr, curses_module, model, config, env, request_i
                 context += "\n" + "\n".join(option["label"] + ": " + option["description"]
                                              for option in question["options"])
             answer = _prompt_line(stdscr, curses_module, model, "Answer: ",
-                title="Answer native question", maximum=4000,
+                title="Answer native question", maximum=ANSWER_LIMIT,
                 context=_safe_text(context))
             if answer is None or not answer.strip():
                 model.message = "answer cancelled"

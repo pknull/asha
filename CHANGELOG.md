@@ -32,7 +32,8 @@
   that option, refuses any other answer with nothing sent, and answers a
   pending select cancelled on cancel, deadline, turn end or close as it does
   a permission (Keeper, 2026-12-01). A dialog that is neither is still
-  answered cancelled, and its event says why. The dashboard's question picker
+  answered cancelled, and its event says why, as is a select whose labels the
+  dashboard could not take as exact answers. The dashboard's question picker
   reads both.
 - The usage-limit fallback relaunches on Pi pane-less (`--transport
   structured`, still no `--model`; Keeper, 2026-12-01), in the operate-control

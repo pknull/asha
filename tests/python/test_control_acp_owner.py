@@ -188,7 +188,7 @@ class PiOwnerTests(unittest.TestCase):
                 recovery = session["recovery"]
                 self.assertEqual((recovery["category"], recovery["delivery"], recovery["provider_observation"]),
                                  (claude["category"], claude["delivery"], claude["provider_observation"]))
-                self.assertEqual(recovery["reason"], f"BLOCKED by Asha policy [{rule}]")
+                self.assertEqual(recovery["reason"], f"BLOCKED by Asha policy [{rule}]: no.")
                 events = self.store.events(self.sid)["events"]
                 failed = [e["payload"] for e in events if e["kind"] == "failed"]
                 self.assertEqual((failed[-1]["summary"], failed[-1]["guard_denials"]), ("Started it.", [rule]))
@@ -328,6 +328,25 @@ class PiOwnerTests(unittest.TestCase):
             session_modals._answer_session_request(None, None, model, self.config, {}, request["request_id"])
         self.assertEqual(json.loads(native.get(request["request_id"])["answer"]),
                          {"answers": {qid: {"answers": ["block-like"]}}})
+
+    def test_the_dashboard_prompt_takes_the_longest_label_a_select_may_offer(self):
+        # Review finding 5: the answer prompt and the select check read one limit, so they cannot drift.
+        from lib.control import session_modals
+        from lib.control.acp_native import select_refusal
+        native, _turn, request, qid = self.open_select()
+        model = session_modals.SessionModel()
+        with mock.patch("lib.control.sessions.refuse_managed_operator"), \
+             mock.patch.object(session_modals, "_prompt_line", side_effect=["block-like"]) as prompt:
+            session_modals._answer_session_request(None, None, model, self.config, {}, request["request_id"])
+        limit = prompt.call_args.kwargs["maximum"]
+        self.assertEqual(limit, session_modals.ANSWER_LIMIT)
+        payload = native.get(request["request_id"])["payload"]["request"]
+
+        def offering(label):
+            options = [{**payload["params"]["options"][0], "name": label}, *payload["params"]["options"][1:]]
+            return {**payload, "params": {**payload["params"], "options": options}}
+        self.assertIsNone(select_refusal(offering("x" * limit)))
+        self.assertIn("answer", select_refusal(offering("x" * (limit + 1))))
 
     def test_a_closed_turn_withdraws_a_pending_select_and_never_replays_it(self):
         native, turn, request, qid = self.open_select()

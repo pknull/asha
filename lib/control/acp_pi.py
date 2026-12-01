@@ -211,15 +211,20 @@ class PiProfile:
         if "configOptions" in update:
             _local_model(update["configOptions"])
 
+    def tool_output(self, update):
+        """The piece of terminal output this update carries, whole as received, or None."""
+        meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
+        output = meta.get("terminal_output")
+        return output["data"] if isinstance(output, dict) and isinstance(output.get("data"), str) else None
+
     def tool_detail(self, update, known):
         """Execute output and exit status live only in Zed's terminal _meta keys (STAGE0 change 2)."""
         detail = {}
         tool_id = update.get("toolCallId")
         meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
-        output = meta.get("terminal_output")
-        if (isinstance(output, dict) and isinstance(output.get("data"), str)
-                and (tool_id in self.outputs or len(self.outputs) < 64)):
-            self.outputs[tool_id] = (self.outputs.get(tool_id, "") + output["data"])[-(MAX_OUTPUT + 1):]
+        output = self.tool_output(update)
+        if output is not None and (tool_id in self.outputs or len(self.outputs) < 64):
+            self.outputs[tool_id] = (self.outputs.get(tool_id, "") + output)[-(MAX_OUTPUT + 1):]
         exited = meta.get("terminal_exit")
         if isinstance(exited, dict) and type(exited.get("exit_code")) is int:
             detail["exit_code"] = exited["exit_code"]

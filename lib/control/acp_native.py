@@ -9,20 +9,42 @@ A select dialog a profile recognises (pi-acp's extension select, Keeper
 2026-12-01) is a native question, answered with ``session answer-native`` in
 the shape Codex questions use: ``{"answers": {ID: {"answers": [LABEL]}}}``,
 where ID is the dialog's tool call ID and LABEL one offered label. The reply
-selects that label's option.
+selects that label's option. A select whose labels the dashboard could not take
+as exact answers (review finding 5) is not offered; it is answered cancelled.
 """
 import json
+import unicodedata
 
 from .acp_protocol import MAX_REVIEW_BYTES, _text, options_by_kind, request_key, selected
 from .store import StoreError
 
 
+def _select(payload):
+    """``(choices, None)`` for a select offered as a question, ``(None, why)`` for one refused, else (None, None)."""
+    if payload.get("profile") != "pi":
+        return None, None
+    from .acp_pi import select_choices as pi_select
+    from .session_modals import ANSWER_LIMIT, _safe_text  # what the answer prompt shows and takes
+    choices = pi_select(payload.get("params"))
+    labels = [label for _, label in choices or ()]
+    if any(unicodedata.category(character) == "Cc" for label in labels for character in label):
+        return None, "a select label contains a control character"
+    if any(len(label) > ANSWER_LIMIT for label in labels):
+        return None, f"a select label is longer than the {ANSWER_LIMIT}-character answer prompt"
+    if len({_safe_text(label) for label in labels}) < len(labels):
+        return None, "select labels are not distinct as the dashboard shows them"
+    return choices, None
+
+
 def select_choices(payload):
-    """The request's ``[(optionId, label), ...]`` if its profile recognises it as a select, else None."""
-    if payload.get("profile") == "pi":
-        from .acp_pi import select_choices as pi_select
-        return pi_select(payload.get("params"))
-    return None
+    """The request's ``[(optionId, label), ...]`` if its profile recognises it as a select
+    the dashboard can answer exactly, else None."""
+    return _select(payload)[0]
+
+
+def select_refusal(payload):
+    """Why a select the profile recognises is not offered as a question, or None."""
+    return _select(payload)[1]
 
 
 def questions(payload):
@@ -76,7 +98,7 @@ def answer_option(payload, answers):
         raise StoreError('a select answer names exactly one option: {"answers": {"' + qid + '": {"answers": ["LABEL"]}}}')
     for option_id, label in choices:
         if label == labels[0]:
-            return option_id  # a repeated label: the first; pi-acp hands Pi the same label either way
+            return option_id  # labels are distinct as offered (select_choices)
     raise StoreError("the answer names no offered option; answer with one exact label")
 
 

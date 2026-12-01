@@ -28,6 +28,9 @@ class Profile:
         if update.get("refuse"):
             raise StoreError("refused config")
 
+    def tool_output(self, update):
+        return None
+
     def tool_detail(self, update, known):
         return {}
 
@@ -281,6 +284,13 @@ SELECT = {"toolCall": {"toolCallId": "pi-ui-2", "title": "Pick a tone", "kind": 
                       {"optionId": "choice-1", "name": "block-like", "kind": "allow_once"}]}
 
 
+def select_with(labels):
+    """SELECT offering ``labels`` in order."""
+    return {**SELECT, "toolCall": {**SELECT["toolCall"], "rawInput": {**SELECT["toolCall"]["rawInput"], "options": labels}},
+            "options": [{"optionId": f"choice-{index}", "name": label, "kind": "allow_once"}
+                        for index, label in enumerate(labels)]}
+
+
 class PiNamed(Profile):
     """Select dialogs are pi-acp's convention, recognised for the pi profile."""
     name = harness = "pi"
@@ -401,6 +411,33 @@ class RequestTests(unittest.TestCase):
                 self.assertIn("answered cancelled", unanswerable[0]["reason"])
                 self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "id": 1,
                                                       "result": {"outcome": {"outcome": "cancelled"}}}])
+
+    def test_a_select_the_dashboard_cannot_answer_exactly_is_answered_cancelled_and_says_why(self):
+        # Review finding 5: the answer prompt shows labels through its display normalisation,
+        # takes one line and at most 4,000 characters; such a select is not offered.
+        cases = {
+            "a tab, shown as the space of another label": (["Keep\tlocal", "Keep local"], "control character"),
+            "a newline": (["Keep\nlocal", "Drop"], "control character"),
+            "an escape": (["\x1b[31mred", "Drop"], "control character"),
+            "longer than the answer prompt": (["x" * 4001, "Drop"], "4000-character"),
+            "the same label twice": (["Keep", "Keep"], "not distinct"),
+            "distinct only before display": (["Keep\u00a0local", "Keep?local"], "not distinct"),
+        }
+        for name, (labels, why) in cases.items():
+            with self.subTest(name):
+                h = Harness(profile=PiNamed())
+                h.establish()
+                events = h.feed(permission(1, params=select_with(labels)))
+                self.assertEqual(h.opened, [])
+                unanswerable = [p for k, p in events if k == "progress" and p["subtype"] == "acp-permission-unanswerable"]
+                self.assertIn(why, unanswerable[0]["reason"])
+                self.assertIn("answered cancelled", unanswerable[0]["reason"])
+                self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "id": 1,
+                                                      "result": {"outcome": {"outcome": "cancelled"}}}])
+        h = Harness(profile=PiNamed())
+        h.establish()
+        h.feed(permission(1, params=select_with(["x" * 4000, "Keep local", "Keep?local"])))
+        self.assertEqual(len(h.opened), 1)
 
     def test_a_retained_request_whose_kind_no_longer_matches_is_never_answered(self):
         from lib.control.acp_native import frame
@@ -560,7 +597,7 @@ class ToolTests(unittest.TestCase):
         h.feed(update("s-1", "agent_message_chunk", content={"type": "text", "text": "The write was blocked."}))
         terminal = self.end(h)
         self.assertEqual(terminal[-1][0], "failed")
-        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]")
+        self.assertEqual(terminal[-1][1]["reason"], text)
         self.assertEqual(terminal[-1][1]["summary"], "The write was blocked.")
         self.assertEqual(terminal[-1][1]["guard_denials"], ["memory-protection"])
         self.assertEqual(terminal[-1][1]["native_id"], "s-1")
@@ -573,7 +610,7 @@ class ToolTests(unittest.TestCase):
                             "BLOCKED by Asha policy [no-broad-home-scans]: Scope the search.")
         terminal = self.end(h)
         self.assertEqual(terminal[-1][0], "failed")
-        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [no-broad-home-scans]")
+        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [no-broad-home-scans]: Scope the search.")
         self.assertEqual(terminal[-1][1]["guard_denials"], ["no-broad-home-scans"])
 
     def test_the_first_denial_names_the_reason_and_every_denial_is_listed(self):
@@ -582,14 +619,14 @@ class ToolTests(unittest.TestCase):
         self.failed_tool(h, "BLOCKED by Asha policy [memory-protection]: no.", tool_id="c2")
         self.failed_tool(h, "BLOCKED by Asha policy [no-broad-home-scans]: no.", tool_id="c3")
         terminal = self.end(h)
-        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]")
+        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]: no.")
         self.assertEqual(terminal[-1][1]["guard_denials"], ["memory-protection", "no-broad-home-scans"])
 
     def test_the_secrets_guard_and_the_extension_fallback_deny_without_a_rule(self):
         # block-secrets.sh names no rule; the Pi extension's own text when the guard printed nothing.
         for text, reason in (("BLOCKED: Secrets file access denied: /home/u/.asha/secrets.env\n"
                               "Pattern matched: secrets\\.env$\n\nTo override for this session:\n",
-                              "BLOCKED: Secrets file access denied"),
+                              "BLOCKED: Secrets file access denied: /home/u/.asha/secrets.env"),
                              ("Blocked by Asha policy", "Blocked by Asha policy")):
             with self.subTest(reason=reason):
                 h = Harness()
@@ -600,6 +637,49 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(terminal[-1][0], "failed")
                 self.assertEqual(terminal[-1][1]["reason"], reason)
                 self.assertNotIn("guard_denials", terminal[-1][1])
+
+    def test_a_deny_line_counts_wherever_it_falls_in_a_failed_tool(self):
+        # Review finding 3: text the guard handlers produce, which the first matcher missed.
+        # A missed denial is worse than a false one, so a deny line counts wherever it falls.
+        rule_200 = "r" * 200
+        for text, line, rule in (
+                ("WARNING by Asha policy [w]: first\nsecond\nBLOCKED by Asha policy [rule]: no",
+                 "BLOCKED by Asha policy [rule]: no", "rule"),
+                ("BLOCKED by Asha policy [custom/rule]: no", "BLOCKED by Asha policy [custom/rule]: no", "custom/rule"),
+                ("BLOCKED by Asha policy [a rule]: first\nsecond", "BLOCKED by Asha policy [a rule]: first", "a rule"),
+                ("BLOCKED by Asha policy []: blocked by policy", "BLOCKED by Asha policy []: blocked by policy", None),
+                ("BLOCKED by Asha policy [" + rule_200 + "x]: long", "BLOCKED by Asha policy [" + rule_200 + "x]: long",
+                 rule_200),
+                ("WARNING by Asha policy [w]: first\nsecond\nBLOCKED: Secrets file access denied: /p/.env\n"
+                 "Pattern matched: \\.env$", "BLOCKED: Secrets file access denied: /p/.env", None),
+                ("grep -rh found:\nBLOCKED by Asha policy [memory-protection]: quoted",
+                 "BLOCKED by Asha policy [memory-protection]: quoted", "memory-protection"),
+                ("out\r\nBLOCKED by Asha policy [r]: crlf\r\nmore", "BLOCKED by Asha policy [r]: crlf", "r"),
+                ("progress 10%\rBLOCKED by Asha policy [r]: cr", "BLOCKED by Asha policy [r]: cr", "r"),
+                ("BLOCKED by Asha policy [r]: " + "z" * 5000, ("BLOCKED by Asha policy [r]: " + "z" * 5000)[:1000], "r")):
+            with self.subTest(text=text[:60]):
+                h = Harness()
+                h.establish()
+                events = self.failed_tool(h, text)
+                self.assertEqual(events[0][1].get("guard_denied"), rule)
+                terminal = self.end(h)
+                self.assertEqual(terminal[-1][0], "failed")
+                self.assertEqual(terminal[-1][1]["reason"], line)
+                self.assertEqual(terminal[-1][1].get("guard_denials"), [rule] if rule else None)
+
+    def test_a_deny_after_long_text_in_a_failed_tool_is_found(self):
+        # Review finding 2: a tool's content was cut at 4,096 characters before it was checked.
+        warning = "WARNING by Asha policy [w]: " + "r" * 971 + "\n"
+        self.assertEqual(len(warning), 1000)
+        for text in (warning * 5 + "BLOCKED by Asha policy [rule]: no",
+                     "x" * 20000 + "\nBLOCKED by Asha policy [rule]: no"):
+            with self.subTest(length=len(text)):
+                h = Harness()
+                h.establish()
+                self.assertEqual(self.failed_tool(h, text)[0][1].get("guard_denied"), "rule")
+                terminal = self.end(h)
+                self.assertEqual(terminal[-1][0], "failed")
+                self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [rule]: no")
 
     def test_a_guard_warning_alone_does_not_fail_the_turn(self):
         for status in ("failed", "completed"):
@@ -615,8 +695,8 @@ class ToolTests(unittest.TestCase):
 
     def test_a_tool_that_failed_for_another_reason_is_not_a_denial(self):
         for status, text in (("failed", "Could not find the exact text in notes.md."),
-                             # A failed tool that quotes the marker is not a denial; neither is a completed one.
-                             ("failed", "grep -rh found:\nBLOCKED by Asha policy [memory-protection]: quoted"),
+                             # A marker inside a line is not a deny line; a completed tool is not denied.
+                             ("failed", "notes.md:3:BLOCKED by Asha policy [memory-protection]: quoted"),
                              ("failed", "Blocked by Asha policy, said the log"),
                              ("completed", "BLOCKED by Asha policy [memory-protection]: quoted")):
             with self.subTest(status=status, text=text):
