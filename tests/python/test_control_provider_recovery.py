@@ -394,3 +394,220 @@ class ProviderRecoveryTests(unittest.TestCase):
         self.store.observe(self.sid, self.generation, turn["turn_id"], "consumed", {"digest": digest(turn["body"])})
         with self.assertRaisesRegex(StoreError, "conflicts"):
             self.store.finish(self.sid, self.generation, turn["turn_id"], success=False, input_not_submitted=True)
+
+
+def snapshot(primary=None, secondary=None, **extra):
+    """An account/rateLimits/updated notification (Codex 0.172.0 RateLimitSnapshot)."""
+    window = lambda spec: None if spec is None else {"usedPercent": spec[0], "resetsAt": spec[1], "windowDurationMins": 300}
+    limits = {"limitId": "codex", "primary": window(primary), "secondary": window(secondary),
+              "rateLimitReachedType": "rate_limit_reached" if any(s and s[0] >= 100 for s in (primary, secondary)) else None,
+              "planType": "pro", "credits": None, **extra}
+    return {"method": "account/rateLimits/updated", "params": {"rateLimits": limits}}
+
+
+USAGE_ERROR = {"codexErrorInfo": "usageLimitExceeded", "message": "You've hit your usage limit."}
+
+
+class CodexQuotaResetTests(unittest.TestCase):
+    """Part A (Stage F1): Codex states a window's reset in account/rateLimits/updated.
+
+    Orderings R1-R12 of the actor/state table: the snapshot may arrive before or after
+    the failed turn/completed, and it never decides a failure by itself.
+    """
+    setUp = fixtures.SessionTests.setUp
+
+    def codex_turn(self):
+        from tests.python.test_control_codex_protocol import CodexProtocolTests
+        helper = CodexProtocolTests()
+        self.sid = self.store.create(cwd=self.tmp.name, prompt="Codex work", harness="codex")["session_id"]
+        self.generation = self.store.claim_owner(self.sid)["generation"]
+        turn = self.store.claim_turn(self.sid, self.generation)
+        protocol = helper.protocol()
+        helper.ready(protocol)
+        return helper, protocol, turn
+
+    def play(self, frames, *, success=None, transport_failure=None):
+        helper, protocol, turn = self.codex_turn()
+        outcome = None
+        for frame in frames:
+            if frame.get("method") in {"error", "turn/completed"}:
+                frame = {"method": frame["method"], "params": {"threadId": "thread-1", "turnId": "turn-1", **frame["params"]}}
+            for kind, payload in protocol.feed(frame):
+                self.store.observe(self.sid, self.generation, turn["turn_id"], kind, payload)
+                if kind in {"completed", "failed"}:
+                    outcome = kind == "completed"
+        if transport_failure:
+            self.store.finish(self.sid, self.generation, turn["turn_id"], success=False, reason=transport_failure)
+        else:
+            self.store.finish(self.sid, self.generation, turn["turn_id"], success=outcome if success is None else success)
+        return self.store.get(self.sid)
+
+    @staticmethod
+    def failed(error=USAGE_ERROR):
+        return {"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "failed", "error": error}}}
+
+    @staticmethod
+    def error(error=USAGE_ERROR):
+        return {"method": "error", "params": {"error": error, "willRetry": False}}
+
+    def test_r1_snapshot_before_failure_supplies_the_reset(self):
+        reset = int(time.time()) + 7200
+        session = self.play([snapshot(primary=(100, reset)), self.error(), self.failed()])
+        self.assertEqual(session["recovery"]["category"], "quota")
+        self.assertEqual(session["recovery"]["retry_not_before"], reset)
+        self.assertIn(session["recovery"]["provider_observation"]["source"], {"turn_error", "turn_status"})
+        sources = {item["source"] for item in session["recovery"]["provider_observations"]}
+        self.assertIn("rate_limits_updated", sources)
+
+    def test_r2_snapshot_after_the_terminal_event_still_supplies_the_reset(self):
+        reset = int(time.time()) + 7200
+        session = self.play([self.failed(), snapshot(primary=(100, reset))])
+        self.assertEqual(session["recovery"]["category"], "quota")
+        self.assertEqual(session["recovery"]["retry_not_before"], reset)
+
+    def test_r3_newest_snapshot_of_a_window_wins(self):
+        first, second = int(time.time()) + 600, int(time.time()) + 9000
+        session = self.play([snapshot(primary=(100, first)), snapshot(primary=(100, second)), self.failed()])
+        self.assertEqual(session["recovery"]["retry_not_before"], second)
+
+    def test_r4_latest_reset_of_the_exhausted_windows(self):
+        short, weekly = int(time.time()) + 600, int(time.time()) + 86400
+        session = self.play([snapshot(primary=(100, short), secondary=(100, weekly)), self.failed()])
+        self.assertEqual(session["recovery"]["retry_not_before"], weekly)
+
+    def test_r5_completed_turn_with_exhausted_snapshot_is_not_failed(self):
+        completed = {"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}}
+        session = self.play([completed, snapshot(primary=(100, int(time.time()) + 600))])
+        self.assertEqual(session["state"], "idle")
+        self.assertIsNone(session["recovery"])
+
+    def test_r6_snapshot_does_not_turn_another_failure_into_a_quota_gate(self):
+        session = self.play([snapshot(primary=(100, int(time.time()) + 600)),
+                             self.failed({"codexErrorInfo": "serverOverloaded"})])
+        self.assertNotEqual(session["recovery"]["category"], "quota")
+        self.assertIsNone(session["recovery"]["retry_not_before"])
+        self.assertNotIn("also confirm quota", session["recovery"]["retry_condition"])
+
+    def test_r7_window_not_exhausted_states_no_reset(self):
+        session = self.play([snapshot(primary=(40, int(time.time()) + 600)), self.failed()])
+        self.assertEqual(session["recovery"]["category"], "quota")
+        self.assertIsNone(session["recovery"]["retry_not_before"])
+
+    def test_r8_snapshot_after_a_typed_error_keeps_its_own_reset(self):
+        reset = int(time.time()) + 7200
+        session = self.play([self.error(), snapshot(primary=(100, reset)), self.failed()])
+        self.assertEqual(session["recovery"]["retry_not_before"], reset)
+        windows = {item["window"]: item["reset_at"] for item in session["recovery"]["provider_observations"]}
+        self.assertEqual(windows.get("codex-primary"), reset)
+        self.assertIsNone(windows.get(None))
+
+    def test_r9_snapshot_before_thread_identity_is_observed(self):
+        from tests.python.test_control_codex_protocol import CodexProtocolTests
+        protocol = CodexProtocolTests().protocol()
+        events = protocol.feed(snapshot(primary=(100, 2000000000)))
+        self.assertEqual([kind for kind, _ in events], ["provider-status"])
+        self.assertEqual(events[0][1]["source"], "rate_limits_updated")
+        self.assertEqual(events[0][1]["status"], "rejected")
+        self.assertEqual(events[0][1]["reset_at"], 2000000000)
+
+    def test_r10_malformed_snapshot_is_ignored_and_the_turn_continues(self):
+        from tests.python.test_control_codex_protocol import CodexProtocolTests
+        helper = CodexProtocolTests()
+        bad = ({}, {"rateLimits": None}, {"rateLimits": []}, {"rateLimits": {"primary": "full"}},
+               {"rateLimits": {"primary": {"usedPercent": "100", "resetsAt": 2000000000}}},
+               {"rateLimits": {"primary": {"usedPercent": 100, "resetsAt": "tomorrow"}}},
+               {"rateLimits": {"primary": {"usedPercent": 100, "resetsAt": -5}}},
+               {"rateLimits": {"primary": {"usedPercent": True, "resetsAt": 2000000000}}},
+               {"rateLimits": {"primary": {"usedPercent": 100, "resetsAt": 10 ** 20}}})
+        for params in bad:
+            with self.subTest(params=params):
+                protocol = helper.protocol()
+                helper.ready(protocol)
+                events = protocol.feed({"method": "account/rateLimits/updated", "params": params})
+                self.assertTrue(all(kind == "provider-status" for kind, _ in events))
+                for _, payload in events:
+                    from lib.control.provider_recovery import validate_status
+                    validate_status(payload)
+                self.assertFalse(protocol.terminal)
+
+    def test_r11_stream_without_terminal_keeps_the_stated_reset(self):
+        reset = int(time.time()) + 7200
+        session = self.play([snapshot(primary=(100, reset)), self.error()], transport_failure="EOF")
+        self.assertEqual(session["recovery"]["category"], "quota")
+        self.assertEqual(session["recovery"]["retry_not_before"], reset)
+        self.assertEqual(session["recovery"]["delivery"], "uncertain")
+
+    def test_r12_lost_owner_keeps_the_stated_reset(self):
+        reset = int(time.time()) + 7200
+        helper, protocol, turn = self.codex_turn()
+        for frame in (snapshot(primary=(100, reset)),
+                      {"method": "error", "params": {"threadId": "thread-1", "turnId": "turn-1",
+                                                     "error": USAGE_ERROR, "willRetry": False}}):
+            for kind, payload in protocol.feed(frame):
+                self.store.observe(self.sid, self.generation, turn["turn_id"], kind, payload)
+        with mock.patch("lib.control.session_store.process_live", return_value=False):
+            current = self.store.claim_owner(self.sid)
+        self.assertEqual(current["recovery"]["category"], "quota")
+        self.assertEqual(current["recovery"]["retry_not_before"], reset)
+
+    def test_snapshot_windows_are_codex_only_sources(self):
+        from lib.control.provider_recovery import validate_status
+        with self.assertRaises(StoreError):
+            validate_status({"contract": "asha.provider-status.v1", "provider": "claude", "source": "rate_limits_updated",
+                             "status": "rejected", "reason": "rate_limit", "reset_at": None, "window": "primary"})
+
+    def test_m1_snapshot_does_not_open_a_quota_override_for_another_failure(self):
+        session = self.play([snapshot(primary=(100, int(time.time()) + 600)),
+                             self.failed({"codexErrorInfo": "serverOverloaded"})])
+        self.assertFalse([item for item in session["recovery"]["provider_observations"]
+                          if item["source"] == "rate_limits_updated"])
+        with self.store.db.transaction(write=True) as c:
+            c.execute("UPDATE managed_sessions SET owner_pid=NULL,owner_identity=NULL WHERE session_id=?", (self.sid,))
+        with self.assertRaisesRegex(StoreError, "requires a retained quota condition"):
+            self.store.resume(self.sid, prompt="Continue", expected_digest=self.store.recovery_digest(session),
+                              quota_reset_override="Quota looked fine")
+
+    def test_m4_another_bucket_does_not_erase_this_buckets_reset(self):
+        reset = int(time.time()) + 7200
+        other = snapshot(primary=(10, int(time.time()) + 600))
+        other["params"]["rateLimits"]["limitId"] = "codex_other"
+        session = self.play([snapshot(primary=(100, reset)), other, self.failed()])
+        self.assertEqual(session["recovery"]["retry_not_before"], reset)
+
+    def test_m4_a_null_reset_in_a_later_update_keeps_the_stated_one(self):
+        reset = int(time.time()) + 7200
+        sparse = snapshot(primary=(100, None))
+        session = self.play([snapshot(primary=(100, reset)), sparse, self.failed()])
+        self.assertEqual(session["recovery"]["retry_not_before"], reset)
+
+    def test_m8_an_unchanged_window_is_not_recorded_again(self):
+        from tests.python.test_control_codex_protocol import CodexProtocolTests
+        helper = CodexProtocolTests()
+        protocol = helper.protocol()
+        helper.ready(protocol)
+        frame = snapshot(primary=(40, 2000000000), secondary=(10, 2000500000))
+        self.assertEqual(len(protocol.feed(frame)), 2)
+        self.assertEqual(protocol.feed(frame), [])
+        # usedPercent is not part of the fact; a new status or reset is.
+        self.assertEqual(protocol.feed(snapshot(primary=(41, 2000000000), secondary=(10, 2000500000))), [])
+        changed = snapshot(primary=(41, 2000003600), secondary=(10, 2000500000))
+        self.assertEqual([payload["window"] for _, payload in protocol.feed(changed)], ["codex-primary"])
+
+    def test_m4_bucket_count_is_bounded_and_never_fails_the_turn(self):
+        from tests.python.test_control_codex_protocol import CodexProtocolTests
+        helper = CodexProtocolTests()
+        protocol = helper.protocol()
+        helper.ready(protocol)
+        seen = 0
+        for index in range(200):
+            frame = snapshot(primary=(100, 2000000000))
+            frame["params"]["rateLimits"]["limitId"] = f"bucket_{index}"
+            seen += len(protocol.feed(frame))
+        self.assertLessEqual(seen, 32)
+        for bad in ("", "x" * 70, "has space", "a/b", 7):
+            frame = snapshot(primary=(100, 2000000000))
+            frame["params"]["rateLimits"]["limitId"] = bad
+            for _, payload in protocol.feed(frame):
+                from lib.control.provider_recovery import validate_status
+                validate_status(payload)
+        self.assertFalse(protocol.terminal)

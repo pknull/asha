@@ -67,6 +67,37 @@ def error_status(error, *, interrupted=False):
         "reset_at": None, "window": None}
 
 
+def rate_limit_status(params):
+    """Windows of an ``account/rateLimits/updated`` snapshot (0.172.0 RateLimitSnapshot).
+
+    Each window states its own ``resetsAt``; one at 100 percent used reads
+    rejected. A window is named by its bucket (``limitId``) when the bucket
+    name is a plain token. These observations only supply a reset to a typed
+    Codex usage failure in the same turn (provider_recovery.RESET_ONLY_SOURCES).
+    Metadata stays tolerant: a malformed snapshot or window is skipped, never fatal.
+    """
+    limits = params.get("rateLimits") if isinstance(params, dict) else None
+    bucket = limits.get("limitId") if isinstance(limits, dict) else None
+    prefix = bucket + "-" if (isinstance(bucket, str) and 0 < len(bucket) <= 64
+                              and all(c.isascii() and (c.isalnum() or c in "_-") for c in bucket)) else ""
+    observations = []
+    for window in ("primary", "secondary"):
+        value = limits.get(window) if isinstance(limits, dict) else None
+        used = value.get("usedPercent") if isinstance(value, dict) else None
+        reset = value.get("resetsAt") if isinstance(value, dict) else None
+        if (type(used) is not int or (reset is not None and type(reset) is not int)
+                or (reset is not None and not 0 <= reset <= 253402300799)):
+            continue
+        observations.append({"contract": "asha.provider-status.v1", "provider": "codex",
+            "source": "rate_limits_updated", "status": "rejected" if used >= 100 else "allowed",
+            "reason": "rate_limit", "reset_at": reset, "window": prefix + window})
+    return observations
+
+
+# Distinct snapshot windows retained per turn; further buckets are ignored, never fatal.
+MAX_LIMIT_WINDOWS = 32
+
+
 class CodexProtocol:
     def __init__(self, prompt, *, cwd, native_id=None, message_id=None,
                  open_request=None, cancel_request=None, poll_responses=None, submitted=None, actor=None,
@@ -93,6 +124,7 @@ class CodexProtocol:
         self.item_bytes = self.seen_bytes = 0
         self.outbound = deque()
         self.bytes_queued = 0
+        self.limit_windows = {}  # window -> last observation emitted this turn
         self.call("initialize", {"clientInfo": {"name": "asha", "title": "Asha", "version": "1"},
                                  "capabilities": {"experimentalApi": actor is not None}})
 
@@ -337,6 +369,20 @@ class CodexProtocol:
                 success=False)}, actor_key=key)
         return [('tool', {'tool_id': call_id, 'name': 'asha_control', 'status': 'inProgress'})]
 
+    def _rate_limits(self, params):
+        events = []
+        for status in rate_limit_status(params):
+            key, previous = status["window"], self.limit_windows.get(status["window"])
+            if previous is None and len(self.limit_windows) >= MAX_LIMIT_WINDOWS:
+                continue
+            if status["reset_at"] is None and previous is not None and previous["reset_at"] is not None:
+                # A sparse update does not clear a reset the provider already stated.
+                status = {**status, "reset_at": previous["reset_at"]}
+            if status != previous:
+                self.limit_windows[key] = status
+                events.append(("provider-status", status))
+        return events
+
     def _withdraw(self, key, *, allow_partial=False):
         if self.cancel_request is None:
             raise StoreError("Codex request resolution has no durable handler")
@@ -386,6 +432,9 @@ class CodexProtocol:
                                       "from_model": str(params.get("fromModel", ""))[:256],
                                       "reason": str(params.get("reason", ""))[:256]})]
             return []
+        if method == "account/rateLimits/updated":
+            # Account-level (no threadId); accepted before identity and after the terminal event.
+            return self._rate_limits(params)
         if method in METADATA_METHODS:
             if self.native_id is not None and "threadId" in params:
                 self._scope(params, turn=False)

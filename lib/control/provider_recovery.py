@@ -17,8 +17,12 @@ REASONS = {"rate_limit", "authentication_failed", "billing_error", "invalid_requ
            "server_error", "unknown", "native_budget", "cancelled"}
 SOURCES = {
     "claude": {"rate_limit_event", "assistant_error", "result_status", "result_reason"},
-    "codex": {"turn_status", "turn_error"},
+    "codex": {"turn_status", "turn_error", "rate_limits_updated"},
 }
+# Codex account/rateLimits/updated windows state a reset, never a failure: they
+# supply retry_not_before to a typed Codex rate_limit rejection in the same turn
+# and otherwise neither choose a recovery category nor block the next turn.
+RESET_ONLY_SOURCES = frozenset({"rate_limits_updated"})
 
 
 def _raw(value):
@@ -85,8 +89,8 @@ def observe_status(c, sid, turn, payload):
     previous = old["value"]["observation"] if old else None
     # Terminal assistant/result errors often omit metadata from an earlier
     # warning or rejection. A full event updates only its own limit window.
-    if (old and payload["source"] != "rate_limit_event" and payload["reason"] == "rate_limit"
-            and previous["reason"] == "rate_limit"):
+    if (old and payload["provider"] == "claude" and payload["source"] != "rate_limit_event"
+            and payload["reason"] == "rate_limit" and previous["reason"] == "rate_limit"):
         payload = {**payload, "reset_at": previous["reset_at"], "window": previous["window"]}
     after_terminal = RecordRegistry("session-terminal", scope=sid).read(c, turn) is not None
     observations = _observations(old)
@@ -126,10 +130,11 @@ def record_failure(c, sid, turn, generation, reason, *, input_not_submitted=Fals
     terminal = RecordRegistry("session-terminal", scope=sid).read(c, turn)
     rejected = [item["observation"] for item in _observations(observed)
                 if item["observation"]["status"] == "rejected"]
+    typed = [item for item in rejected if item["source"] not in RESET_ONLY_SOURCES]
     # Account/provider repairs remain actionable even while quota is exhausted.
     # Keep the time gate independent from the headline diagnosis.
-    quota_conditions = [item for item in rejected if item["reason"] == "rate_limit"]
-    repair_conditions = [item for item in rejected if item["reason"] != "rate_limit"]
+    quota_conditions = [item for item in typed if item["reason"] == "rate_limit"]
+    repair_conditions = [item for item in typed if item["reason"] != "rate_limit"]
     priority = ("authentication_failed", "billing_error", "native_budget", "cancelled",
                 "invalid_request", "server_error", "unknown")
     condition = (min(repair_conditions, key=lambda item: priority.index(item["reason"])) if repair_conditions
@@ -138,7 +143,9 @@ def record_failure(c, sid, turn, generation, reason, *, input_not_submitted=Fals
     category = {"rate_limit": "quota", "authentication_failed": "authentication", "billing_error": "billing",
                 "native_budget": "native-budget", "cancelled": "cancelled"}.get(
                     native_reason, "provider" if terminal and terminal["value"]["kind"] == "failed" else "transport")
-    resets = [item["reset_at"] for item in quota_conditions if item["reset_at"] is not None]
+    # A usage failure's own reset, plus the reset Codex stated for each exhausted window.
+    stated = [item for item in rejected if item["source"] in RESET_ONLY_SOURCES] if quota_conditions else []
+    resets = [item["reset_at"] for item in quota_conditions + stated if item["reset_at"] is not None]
     reset = max(resets) if resets else None
     guidance = {
         "quota": "Confirm provider quota is available, inspect retained work, then resume explicitly",
@@ -165,7 +172,8 @@ def record_failure(c, sid, turn, generation, reason, *, input_not_submitted=Fals
              "generation": generation, "state": "pending", "category": category,
              "reason": str(reason or native_reason or "turn failed")[:1000].encode("utf-8", "backslashreplace").decode(), "retry_not_before": reset,
              "retry_condition": guidance, "provider_observation": condition,
-             "provider_observations": rejected,
+             # Snapshot windows stay only where they stated this failure's reset (M1).
+             "provider_observations": typed + stated,
              "delivery": "terminal-" + ("failure" if terminal["value"]["kind"] == "failed" else "completed") if terminal else "not-submitted" if input_not_submitted else "uncertain",
              "recorded_at": time.time()}
     registry.put(c, sid, _raw(value), state="pending", expected_digest=old["digest"] if old else None)
@@ -175,6 +183,7 @@ def record_failure(c, sid, turn, generation, reason, *, input_not_submitted=Fals
 def blocks_next_turn(c, sid, turn):
     row = RecordRegistry("session-provider-status", scope=sid).read(c, turn)
     return any(item["after_terminal"] and item["observation"]["status"] == "rejected"
+               and item["observation"]["source"] not in RESET_ONLY_SOURCES
                for item in _observations(row))
 
 
