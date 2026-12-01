@@ -81,9 +81,9 @@ inspection; an error does not prove that no process ran.
 The Keeper's rule (2026-11-30): try, then fall back. Launch each assignment on
 the harness you would normally choose. When a Claude or Codex job fails on a
 usage limit, relaunch the assignment on the other of the two; if that one
-fails on a usage limit too, relaunch it on Pi (`--harness pi`, no `--model`,
-so Pi's local default applies). This is the only case in which you change a
-job's harness or model on your own.
+fails on a usage limit too, relaunch it on Pi as a structured job (`--harness
+pi --transport structured`, no `--model`, so Pi's local default applies). This
+is the only case in which you change a job's harness or model on your own.
 
 **Recognise the limit from a typed record, never from prose.**
 
@@ -143,7 +143,7 @@ failed one may have left partial edits. Leave the failed job as it is;
 resuming it before its reset (`--quota-reset-override`) is the Keeper's.
 
 ```bash
-asha control session launch --project PROJECT --prompt BRIEF --harness pi --json
+asha control session launch --project PROJECT --prompt BRIEF --harness pi --transport structured --json
 ```
 
 Pi's terms (Keeper, 2026-11-30): unattended Pi has the user's full
@@ -151,19 +151,35 @@ permissions, Asha's deny guards and no sandbox. Give it low-stakes tasks only.
 It works in a jj workspace, never the main working copy: the brief has it
 create one (`jj workspace add`) and edit only there; a project without jj gets
 no Pi fallback. The brief forbids installs, pushes and publishing. Review the
-diff before anything lands. A Pi worker runs in a pane with no turn deadline
-or budget, asks no permission questions, and launches with `--no-approve` so
-Pi's project-trust prompt cannot hold it. Never name or pass a hosted Pi
+diff before anything lands. The fallback Pi job has no pane (Keeper,
+2026-12-01): it has the turn deadline and turn budget of any structured job
+(`--turn-timeout`, default 1800 s; `--max-turns`, default 12); the deadline
+pauses while a request waits for you, and a request left 24 hours ends the
+turn. Pi's own tools ask nothing; an
+extension's yes-or-no confirm reaches you as a permission request, which
+`--basis own` cannot allow, and its pick-one select as a question you answer
+with `session answer-native`. A guard deny fails the turn. Pi runs there with
+no terminal, so its project-trust prompt cannot arise: a project Pi has no
+remembered trust for loads none of its `.pi` settings, MCP servers,
+extensions, skills, prompts or themes, `SYSTEM.md`, `APPEND_SYSTEM.md` or
+`.agents/skills`, while `AGENTS.md` and `CLAUDE.md` still load; a trust
+decision Pi already remembers for the folder or a parent
+(`~/.pi/agent/trust.json`), or a `defaultProjectTrust` of `always`, still
+applies. When the Keeper wants to watch, a terminal Pi worker remains
+available with `--transport terminal`: it runs in a pane with no turn deadline
+or budget and launches with `--no-approve`. Never name or pass a hosted Pi
 model; Pi's model choice is a later decision of the Keeper's.
 
 Tell the Keeper that a fallback happened, why (the failed job's ID and its
 `recovery` or `native_failure`), and which harness and model ran. When a reset
 is stated, say "Claude (or Codex) is out until T", with T from
-`retry_not_before`. A terminal Pi row cannot attest its model
-(`selection.model.provenance: "unknown"`): name the `defaultProvider` and
+`retry_not_before`. The structured Pi row reports the model Pi's session
+stated (`selection.model`, `provenance: "reported"`): name that model. A Pi
+job that hits a usage limit (HTTP 429 in Pi's own session record) reads
+`quota` like the others. Only a terminal Pi row cannot attest its model
+(`provenance: "unknown"`): for one, name the `defaultProvider` and
 `defaultModel` in `~/.pi/agent/settings.json` and say it is the configured
-default, not a reported one. A structured Pi row reports the model Pi's
-session stated (`provenance: "reported"`). Copilot is not an unattended fallback yet: it
+default, not a reported one. Copilot is not an unattended fallback yet: it
 waits at its own approval prompts. A chair running on Claude cannot apply this
 rule while Claude itself is out.
 

@@ -225,8 +225,9 @@ variables (`ASHA_SEAT`, coordinator, orchestration and verification markers).
 Control still picks no harness or model. The chair's operate-control skill
 carries the Keeper's rule (2026-11-30): when a Claude or Codex job fails on a
 usage limit, the chair relaunches the assignment on the other of the two, then
-on Pi with no `--model` (Pi's local default) if that one fails on a usage
-limit too, and tells the Keeper. The chair keeps no "out" state between
+on Pi as a structured job (`--transport structured`, no `--model`; Pi's local
+default; Keeper, 2026-12-01) if that one fails on a usage limit too, and tells
+the Keeper. The chair keeps no "out" state between
 assignments: each new one is tried on its usual harness first, except that a
 harness is skipped while the reset its provider stated is still ahead, that is
 while [`session availability`](#session-availability) shows a
@@ -275,15 +276,28 @@ display text:
 
 Copilot is not a fallback while it waits at its own approval prompts.
 
-A Pi worker launches with `--no-approve` (Pi 1.7.0), so Pi's startup
-project-trust prompt cannot hold an unattended pane. The run skips the
+The fallback Pi job is a [structured Pi](#structured-pi) job, with no pane: it
+has the turn deadline and turn budget of any structured job, its confirm
+dialogs reach the chair as permission requests and its select dialogs as
+questions, a guard deny fails the turn, a usage limit reads `quota` from Pi's
+own session record, and its row reports the model Pi's session stated
+(`provenance: "reported"`). pi-acp runs Pi in RPC mode, where Pi has no
+terminal for its project-trust prompt (Pi 1.7.0, `resolveProjectTrusted`): a
+project Pi has no remembered trust for is untrusted, so the run skips the
 project's `.pi` settings, MCP servers, extensions, skills, prompts, themes and
 `SYSTEM.md`/`APPEND_SYSTEM.md`, and `.agents/skills`; `AGENTS.md` and
-`CLAUDE.md` still load. Asha's Pi extension and skills are installed at user
-level (`~/.pi/agent`) and load either way. A Pi Room passes neither flag, so Pi
-asks in the pane when the project carries such files. `--approve` is not used:
-it would load and execute project extensions and install missing project
-packages.
+`CLAUDE.md` still load. A trust decision Pi remembers for the folder or a
+parent (`~/.pi/agent/trust.json`), or a `defaultProjectTrust` of `always`,
+still applies.
+
+A terminal Pi worker remains available with `--transport terminal` when the
+Keeper wants to watch. It launches with `--no-approve` (Pi 1.7.0), so Pi's
+startup project-trust prompt cannot hold an unattended pane, and it skips the
+same project files whatever Pi remembers. Asha's Pi extension and skills are
+installed at user level (`~/.pi/agent`) and load either way. A Pi Room passes
+neither flag, so Pi asks in the pane when the project carries such files.
+`--approve` is not used: it would load and execute project extensions and
+install missing project packages.
 
 ### Token use (#111)
 

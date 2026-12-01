@@ -34,6 +34,12 @@
   a permission (Keeper, 2026-12-01). A dialog that is neither is still
   answered cancelled, and its event says why. The dashboard's question picker
   reads both.
+- The usage-limit fallback relaunches on Pi pane-less (`--transport
+  structured`, still no `--model`; Keeper, 2026-12-01), in the operate-control
+  skill and docs/session-hub.md: the job gets a turn deadline and budget, its
+  dialogs reach the chair, a guard deny or a Pi usage limit fails it, and its
+  row reports the model. A terminal Pi worker stays available with
+  `--transport terminal`.
 - Stopping an ACP agent is graceful: a deadline, stop or permission deadline
   sends `session/cancel` and answers pending requests cancelled, waits a short
   grace, closes the agent's input, lets its process group exit, and sends
