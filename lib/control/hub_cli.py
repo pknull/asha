@@ -300,7 +300,7 @@ def dispatch(argv, *, env):
         except SessionsUninitialized:
             return False
     always = {'launch', 'attach', 'close', 'report', 'event', 'event-lost', 'messages', 'ack-message', 'list', 'read',
-              'handoff', 'wait'}
+              'handoff', 'wait', 'availability'}
     def is_legacy_room(sid):
         """A Room `list --all` shows that neither the hub nor the managed store owns."""
         try:
@@ -337,6 +337,9 @@ def dispatch(argv, *, env):
     elif verb == 'read':
         parser.add_argument('session_id', nargs='?', help='a session ID, or a unique prefix; omitted reads this session')
         parser.add_argument('--turns', type=int, default=3)
+    elif verb == 'availability':
+        parser.add_argument('--live', action='store_true',
+                            help='also read Codex account limits now (one app-server start, no thread, no model call)')
     elif verb in SESSION_ID_VERBS:
         parser.add_argument('session_id', help='a session ID, or a unique prefix of one as `list` shows it')
         if verb == 'attach':
@@ -481,6 +484,10 @@ def dispatch(argv, *, env):
             result = session_transcript.read(row['harness'], list(reversed(native_ids)), env=env, turns=args.turns)
             result.update({key: row[key] for key in ('session_id', 'project_name', 'name', 'profile', 'last_said')
                            if key in row})
+        elif verb == 'availability':
+            # Recorded limit facts with age and provenance; it never chooses a harness.
+            from . import provider_availability
+            result = provider_availability.read(config, env, live=args.live)
         elif verb == 'show':
             if hub.owns(args.session_id):
                 result = hub.show(args.session_id, refresh_usage=True)
