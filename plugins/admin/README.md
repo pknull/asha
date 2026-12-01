@@ -1,6 +1,6 @@
 # Admin Plugin
 
-**Version**: 0.5.0
+**Version**: 0.6.0
 
 Direct integrations for personal administration, grounded search, computation, and knowledge management.
 
@@ -32,7 +32,7 @@ remain available to natural-language routing.
 |---|---|---|
 | `bookstack` | Search and manage a BookStack instance through its REST API | `BOOKSTACK_BASE_URL`, `BOOKSTACK_API_TOKEN` |
 | `corkboard-create` | Write a Corkboard pin (a small page in one folder, with a manifest for who may read, who may write and what it stores), check it with Corkboard's own checker and preview it locally | `CORKBOARD_HOME` |
-| `corkboard-pin` | Pin, update or unpin a folder on a Corkboard board: check it, show what would be published, wait for the Keeper's word, place it, confirm it answers | `CORKBOARD_HOME`; optional `CORKBOARD_APPS`, `CORKBOARD_DATA`, `CORKBOARD_URL` |
+| `corkboard-pin` | Publish or update a pin on a Corkboard board: check it, show what would be published, wait for the Keeper's word, place it with Corkboard's `put` | `CORKBOARD_HOME`, `CORKBOARD_BOARD`; optional `CORKBOARD_URL` |
 | `gemini` | Single-shot Google-grounded search with citations | Gemini API credentials documented by the skill |
 | `homeassistant` | Query Home Assistant state, areas, history and logs through its REST API; device control only on the Keeper's word, verified by reading the state back | `HOMEASSISTANT_URL`, `HOMEASSISTANT_TOKEN` |
 | `keybase` | List, create, delete and gc Keybase encrypted git repos; Keybase vs GitHub | Keybase client logged in, service running |

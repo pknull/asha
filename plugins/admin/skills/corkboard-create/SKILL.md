@@ -1,6 +1,6 @@
 ---
 name: admin-corkboard-create
-description: Write a pin for a Corkboard board, a small self-contained web page in one folder, such as an information page, a sign-up sheet, a date poll or a short survey, with a manifest that says who may read it, who may add to it and what it stores. Checks the folder with Corkboard's own checker and previews it locally. Use when asked to make a pin, a small page to share, a sign-up or reservation page, a quick poll or survey, or a page for a board; publishing the folder to a board is admin-corkboard-pin.
+description: Write a pin for a Corkboard board, a small self-contained web page in one folder, such as a page of diagrams or findings to share, an information page, a sign-up sheet, a date poll or a short survey, with a manifest that says who may read it, who may add to it and what it stores. Checks the folder with Corkboard's own checker and previews it locally. Use when asked to make a pin, a small page to share, a sign-up or reservation page, a quick poll or survey, or a page for a board; publishing the folder to a board is admin-corkboard-pin.
 ---
 
 # Create a Corkboard pin
@@ -39,42 +39,56 @@ script from memory.
 
 ## Workflow
 
-1. **Settle four things from the request.** Who may read it (anyone, or people
-   given a code)? May visitors add anything (nobody, or signed-in people)? What
-   is stored, if anything? Is it listed on the board's index? If the request
-   leaves who may read unsaid and the content is not plainly public, ask that
-   one question. Leave `listed` false unless asked: listing shows the title
-   and description to everyone, even for a pin behind a code. Decide the rest
-   and state the choices in the report.
-2. **Choose where the folder lives.** Beside the project that owns it, never
+1. **Settle four things from the request.** Who may read it: anyone, people
+   given a code, or named accounts? May visitors add anything: nobody, any
+   signed-in person who can read it, or named accounts only? What is stored,
+   if anything? Is it listed on the board's index? Where the request leaves
+   who may read unsaid, make it named accounts (`"read": "people"`): the
+   board's owner then decides who sees it, one account at a time, and nobody
+   else does. Nobody adds entries without an account under any setting. Leave
+   `listed` false unless asked: listing shows the title and description to
+   everyone, whoever may read the pin. State the choices in the report.
+2. **Choose the kind of pin.**
+   - **A page to look at** (diagrams, a write-up, a table of findings): a
+     sandboxed pin, `"sandbox": true` with `"write": "none"` and no
+     collections. Write each page as **one self-contained file**: its script
+     and styles inside it, its images as `data:` addresses, nothing loaded
+     from any address, not even a file beside it. Pages may link to one
+     another. This is the kind to choose for anything that only shows.
+   - **A page that takes entries** (a sign-up, a poll, a survey): an ordinary
+     pin that uses the host's client script. The rules under "What goes wrong"
+     apply to this kind.
+3. **Choose where the folder lives.** Beside the project that owns it, never
    inside the Corkboard checkout. Name it for its address: 1 to 32 of `a-z`,
    `0-9` and `-`. A folder holding an access code must not be committed to a
    public repository; say so if it sits in one.
-3. **Write `app.json`.** Start from the closest example, but take nothing from
+4. **Write `app.json`.** Start from the closest example, but take nothing from
    it on trust: the examples are listed and share one well-known code. For a
-   code, generate a fresh one and never reuse or invent one:
-
-   ```sh
-   python3 -c "import secrets; print(secrets.token_urlsafe(16))"
-   ```
-
-   Where people will type the code by hand, four or more random dictionary
-   words joined by hyphens are kinder; any characters are accepted, 6 to 128.
-4. **Write `www/`.** `index.html`, and for a pin that shows or collects data a
-   script that imports `/_host/client.js` and draws from the state it is given.
-5. **Check it.** `python3 -m corkboard check <folder>`, run from
+   pin behind a code, write a stand-in such as `"code": "made-on-the-board"`
+   and never a real one: the board makes its own code when the pin is
+   published and keeps it there.
+5. **Write `www/`.** `index.html`. For a sandboxed pin, each page complete in
+   itself. For a pin that takes entries, a script that imports
+   `/_host/client.js` and draws from the state it is given; where the pin has
+   `"write": "people"`, show the form by `state.can_write`.
+6. **Check it.** `python3 -m corkboard check <folder>`, run from
    `$CORKBOARD_HOME`. It must end `ready to pin`. Fix every problem it prints;
-   read its `not served` notes, which name files the host will skip.
-6. **Preview it** (below) and use it before reporting. For a pin that stores
+   read its `not served` notes, which name files the host will skip. For a
+   sandboxed pin it also lists anything a page would try to load and fail to.
+7. **Preview it** (below) and use it before reporting. For a pin that stores
    data that means adding, changing and removing an entry through the page,
    not only seeing the empty page draw.
-7. **Report**: the folder's path, the checker's summary, the code if there is
-   one, and what was not verified.
+8. **Report**: the folder's path, the checker's summary and what was not
+   verified.
 
 ## What goes wrong
 
-The host sends a strict content policy, and a page that ignores it loads blank
-with no error on the page itself:
+A sandboxed pin fails in one way: a page asks for something by address (a
+script, a stylesheet, a font, an image, a file of data beside it) and gets
+nothing, with no error on the page. Put it in the page.
+
+An ordinary pin is sent a strict content policy, and a page that ignores it
+loads blank with no error on the page itself:
 
 - No inline script or style: no code inside `<script>`, no `onclick=`, no
   `style=` attribute, no `<style>` block. Use files in `www/`.
@@ -104,8 +118,9 @@ host_pid=$!
 ```
 
 Open `http://127.0.0.1:8790/<name>/` in a browser. A pin behind a code shows
-the host's code prompt first; enter the pin's code there, then the pin's own
-page appears. Confirm it draws: a blank page means a content-policy
+the host's code prompt first; in this scratch copy the stand-in code is the
+code, so enter that. A pin read by named people shows a sign-in page: follow
+"A pin with sign-in" below and sign in as the pretend admin. Confirm it draws: a blank page means a content-policy
 violation, and the browser's console names it. Stop the host with
 `kill "$host_pid"` when done.
 

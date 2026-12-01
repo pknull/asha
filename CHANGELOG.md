@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — admin 0.6.0: the Corkboard skills publish with `put`
+
+- `corkboard-pin` publishes or updates a pin with Corkboard's own `put`
+  command, which checks the folder, sends its `app.json` and `www/`, and
+  renames it into place on the board, keeping the version it replaces. It
+  needs `CORKBOARD_HOME` (a Corkboard checkout) and `CORKBOARD_BOARD` (where
+  the board is, as `put` takes it), with `CORKBOARD_URL` optional;
+  `CORKBOARD_APPS` and `CORKBOARD_DATA` are gone, and the skill never prints
+  the board's location. It no longer takes pins down: removing a folder is a
+  change on the board's own machine, which the Keeper makes or directs. A pin
+  behind a code keeps the code the board holds, and the skill never fetches
+  or asks for it.
+- `corkboard-create` makes a pin readable only by named accounts (`"read":
+  "people"`) where the request leaves who may read unsaid, and writes a page
+  that only shows something (diagrams, findings) as a sandboxed pin, each
+  page one self-contained file. A pin behind a code carries a stand-in: the
+  board makes the real code when the pin is first published, so the skill no
+  longer generates or reports one.
+- `secrets.example` documents `CORKBOARD_HOME`, `CORKBOARD_BOARD` and
+  `CORKBOARD_URL`.
+- Live: Corkboard's `put` placed a public pin on a real board over ssh on
+  2026-12-01 (UTC). The skills themselves have not run live.
+
 ## Unreleased — session 3.3.0: usage-limit facts for the chair (Stage F1)
 
 - Codex states a reset time per window in `account/rateLimits/updated`;

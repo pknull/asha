@@ -1,98 +1,93 @@
 ---
 name: admin-corkboard-pin
-description: Pin, update or unpin a folder on a Corkboard board, which publishes or removes a small web page. Checks the folder against Corkboard's rules and against records the pin already holds, shows exactly what would be published, waits for the Keeper's word, places the folder by whatever reaches that board, and confirms the page answers. Use when asked to pin, publish, deploy, update, take down or unpin a pin or a small page on a board; writing the folder in the first place is admin-corkboard-create.
+description: Publish or update a pin on a Corkboard board, which puts a small web page online. Checks the folder with Corkboard's own checker, shows what would be published, waits for the Keeper's word, places it with Corkboard's put command and reports what the board answered. Use when asked to pin, publish, put up or update a pin or a small page on a board, or to take one down; writing the folder in the first place is admin-corkboard-create. Requires CORKBOARD_HOME and CORKBOARD_BOARD from the Asha secrets wrapper.
 ---
 
-# Pin and unpin on a Corkboard board
+# Publish a pin on a Corkboard board
 
-A board serves every folder in its apps directory. Pinning is placing a folder
-there; unpinning is removing it. The host notices within a second and nothing
-restarts. There is no upload command, because a board may be on this machine
-or another and how to reach it is a fact about one setup.
+A board serves every folder in its apps directory. Publishing is placing a
+folder there, and Corkboard has one command for it, `put`: it checks the
+folder, sends its `app.json` and `www/`, and renames them into place whole,
+keeping the version it replaces. Nothing restarts.
 
-Pinning publishes. Unpinning takes something down. Both need the Keeper's word
-for this pin, this time, after seeing what will change. An earlier go-ahead
-for another pin, or for an earlier version of this one, does not carry over.
+Where the board is belongs to one person's setup, not to this skill or to any
+repository. It arrives as an environment variable, and this skill never needs
+to know its value.
+
+Publishing puts something online. It needs the Keeper's word for this pin,
+this time, after seeing what will be published. An earlier go-ahead for
+another pin, or for an earlier version of this one, does not carry over.
 
 ## Setup
 
 ```sh
 corkboard_home_status=${CORKBOARD_HOME:+present}
-corkboard_apps_status=${CORKBOARD_APPS:+present}
-corkboard_data_status=${CORKBOARD_DATA:+present}
+corkboard_board_status=${CORKBOARD_BOARD:+present}
 corkboard_url_status=${CORKBOARD_URL:+present}
 printf 'CORKBOARD_HOME: %s\n' "${corkboard_home_status:-missing}"
-printf 'CORKBOARD_APPS: %s\n' "${corkboard_apps_status:-missing}"
-printf 'CORKBOARD_DATA: %s\n' "${corkboard_data_status:-missing}"
+printf 'CORKBOARD_BOARD: %s\n' "${corkboard_board_status:-missing}"
 printf 'CORKBOARD_URL: %s\n' "${corkboard_url_status:-missing}"
 ```
 
-- `CORKBOARD_HOME`: a Corkboard checkout, for its checker. Required.
-- `CORKBOARD_APPS`: the board's apps directory. A local path, or a note of
-  where it is on another machine.
-- `CORKBOARD_DATA`: the board's data directory, where reachable from here.
-- `CORKBOARD_URL`: the board's public address, to confirm a pin answers.
+- `CORKBOARD_HOME`: a Corkboard checkout, for its commands. Required.
+- `CORKBOARD_BOARD`: where the board is, as `put` takes it. Required.
+- `CORKBOARD_URL`: the board's public address. Optional; lets the report give
+  the page's address.
 
-If the apps directory is not given, ask where the board is. Never search
-machines for a board, and never guess a host or path. Where the board is on
-another machine, its details live in the Keeper's private notes; do not write
-a host name, address or path into any tracked file.
+If a required one is missing, say which and stop: it is set in the Asha
+secrets file, and the session must have been started through `asha`. Do not
+ask for a host or a path to type in its place, do not search machines for a
+board, and do not print, log or write down the value of `CORKBOARD_BOARD`.
 
-## Pin or update
+## Publish or update
 
 1. **Check the folder.** From `$CORKBOARD_HOME`:
-   `python3 -m corkboard check <folder>`, adding `--data "$CORKBOARD_DATA"`
-   when that directory is readable from here. It must end `ready to pin`. A
-   problem stops the work; report it and do not pin. When the data directory
-   is on the board's machine, run the same check there, where both the folder
-   and the data can be read.
-2. **For an update, compare with what is pinned.** Say what changes: the
-   title, who may read, who may write, the code, the listing, the collections.
-   Two changes need naming outright:
-   - A changed `code` ends every visitor's access until they are given the new
-     one, and that cannot be undone by changing it back.
-   - A tightened rule under existing records: the checker reports it. Those
-     records stay visible but cannot be saved again.
-3. **Show the Keeper what will be published** and wait: the checker's summary
-   (name and address, title, who may read, who may write, whether it is listed
-   on the index, expiry, files), where it will be placed, and for an update
-   the changes from step 2. Do not proceed on silence.
-4. **Place the folder** as `<apps>/<name>/`, complete, replacing any earlier
-   version as a whole so no stale file stays behind.
-   - Board on this machine: copy the folder in. Move a replaced version to the
-     trash, not to permanent deletion.
-   - Board on another machine: this is a change to a server. Use
-     `devops-change` and its gated pattern: check first, keep the replaced
-     version beside the new one under a dated name, verify, and be able to put
-     it back.
-5. **Confirm it answers.** Request `<board address>/<name>/`. A public pin
-   returns its page; a pin behind a code returns the code prompt, which is
-   success. A 503 means the host could not load the folder, and the reason is
-   in the host's log; a 404 means the folder is not where the host looks. Do
-   not report a pin as live on the strength of the copy alone.
-6. **Report**: the address, who may read and write, and what was verified. For
-   a pin behind a code, give the Keeper the code to hand out himself. Do not
-   post, send or store the code anywhere else.
+   `python3 -B -m corkboard check <folder>`. It must end `ready to pin`. A
+   problem stops the work; report it and do not publish.
+2. **Show the Keeper what will be published** and wait: the checker's summary
+   (name, title, who may read, who may write, whether it is sandboxed, whether
+   it is listed on the index, expiry, files). Do not proceed on silence.
+3. **Place it.**
 
-## Unpin
+   ```sh
+   (cd "$CORKBOARD_HOME" && python3 -B -m corkboard put "<folder>")
+   ```
 
-1. Say what will go: the pin's address, and how many records it holds if the
-   data directory is readable.
-2. Wait for the Keeper's word.
-3. Remove `<apps>/<name>/`: to the trash on this machine, or through
-   `devops-change` to a dated holding folder on another.
-4. Leave the pin's records alone. They live in `<data>/<name>/app.db`, not in
-   the folder, and removing them is a separate request that needs its own
-   word. Offer to save them first: `<board address>/<name>/api/state` returns
-   them as JSON while the pin is still up.
-5. Confirm the address now returns 404.
+   `put` reads the board from `CORKBOARD_BOARD`. Do not pass `--to`. It prints
+   `placed <name>` and, for an update, where the replaced version was kept.
+   Anything else, or a non-zero exit, means the pin was not placed: report
+   the message as it stands and stop. Do not work around a refusal by copying
+   files some other way.
+4. **Report**: the pin's name and, where `CORKBOARD_URL` is set, its address
+   (`$CORKBOARD_URL/<name>/`); who may read and write; and that the board
+   placed it. Then say what is the Keeper's to do:
+   - A pin read by named people (`read: people`) is seen by nobody but the
+     board's admins until he gives accounts access on the board's People page.
+     Each person signs in once first.
+   - A pin behind a code has its code on the board, made there on first
+     publication and kept on every later one. It is never shown. Do not fetch
+     it, and do not ask for it.
+   - A pin with `write: people` takes entries only from accounts he lets
+     write, on the same page.
+
+`--new-code` gives a pin behind a code a fresh one, which turns away every
+browser holding the old one. Use it only when the Keeper asks for a new code.
+
+## Take a pin down
+
+`put` does not remove pins. Taking one down means removing its folder from the
+board's apps directory, which is a change on the board's own machine and the
+Keeper's to make or to direct. Say so, and say that the pin's records and its
+list of people stay until they are cleared separately.
 
 ## Boundaries
 
-- Do not change a board's configuration, sign-in providers or admins from
-  this skill.
-- Do not edit a pin's records in the data directory.
-- Do not enter an access code into a board's prompt on someone's behalf, and
-  do not sign in to a board.
+- Do not write a board's host name, address or path into any file, message or
+  commit, and do not copy them out of the environment.
+- Do not change who may read or write a pin on the board. The People page is
+  the Keeper's.
+- Do not sign in to a board, and do not enter an access code on anyone's
+  behalf.
+- Do not change a board's configuration, sign-in providers or admins.
 - A pin's folder is published as it stands. If it needs changing first, that
   is `admin-corkboard-create`.
