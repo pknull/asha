@@ -55,6 +55,10 @@ script from memory.
      and styles inside it, its images as `data:` addresses, nothing loaded
      from any address, not even a file beside it. Pages may link to one
      another. This is the kind to choose for anything that only shows.
+     A sandboxed page cannot load the board's theme, so it carries a copy:
+     put the contents of `$CORKBOARD_HOME/corkboard/assets/theme.css` in a
+     `<style>` element before the page's own styles. The copy does not follow
+     a later change to the theme; say so in the report.
    - **A page that takes entries** (a sign-up, a poll, a survey): an ordinary
      pin that uses the host's client script. The rules under "What goes wrong"
      apply to this kind.
@@ -71,10 +75,21 @@ script from memory.
    itself. For a pin that takes entries, a script that imports
    `/_host/client.js` and draws from the state it is given; where the pin has
    `"write": "people"`, show the form by `state.can_write`.
+   **Take the board's theme** unless asked for a different look: in an
+   ordinary pin, `<link rel="stylesheet" href="/_host/theme.css">` in the
+   `<head>`, before any stylesheet of the pin's own. The pin's own
+   `style.css` is then for layout only; give any colour, size or font through
+   the theme's `--cb-*` variables, never as a value, so the page follows the
+   visitor's light or dark setting. Corkboard's `docs/writing-a-pin.md`, "The
+   look", lists the variables and the few class names. A checkout with no
+   `corkboard/assets/theme.css` predates the theme: say so and stop styling
+   by hand around it.
 6. **Check it.** `python3 -m corkboard check <folder>`, run from
    `$CORKBOARD_HOME`. It must end `ready to pin`. Fix every problem it prints;
    read its `not served` notes, which name files the host will skip. For a
    sandboxed pin it also lists anything a page would try to load and fail to.
+   It says whether the pin takes the board's theme; a pin that does not is a
+   choice to state in the report, not a default.
 7. **Preview it** (below) and use it before reporting. For a pin that stores
    data that means adding, changing and removing an entry through the page,
    not only seeing the empty page draw.

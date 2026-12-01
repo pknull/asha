@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — admin 0.6.1: a new pin takes the board's theme
+
+- `corkboard-create` tells the writer to take the theme Corkboard now serves:
+  an ordinary pin links `/_host/theme.css` before its own stylesheet and keeps
+  that stylesheet to layout, with colours, sizes and fonts given through the
+  theme's `--cb-*` variables; a sandboxed page, which cannot load the board's
+  stylesheet, carries a copy of `theme.css` in a `<style>` element, and the
+  report says the copy does not follow later theme changes. The checker's
+  theme line is read, and an unthemed pin is reported as a choice. A Corkboard
+  checkout without `corkboard/assets/theme.css` predates the theme.
+
 ## Unreleased — session: the worker contract forbids ending a turn with a background command running
 
 - Every worker's contract, terminal and structured, now says "Do not end your
