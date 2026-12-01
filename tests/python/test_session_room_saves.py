@@ -80,6 +80,45 @@ class RoomContractTests(RoomSaveFixture):
         self.assertIn('report completion and end the turn', brief)
         self.assertIn('--state finished', brief)
 
+    def structured_prompts(self):
+        """What a structured worker's provider is sent on its opening turn."""
+        from pathlib import Path
+        from lib.control.session_store import SessionStore
+        from lib.control.sessions import run_turn
+        sid = self.launch(transport='structured')['session_id']
+        sent = []
+
+        class Provider:
+            input_not_submitted = False
+
+            def __init__(self, _argv, **_kwargs):
+                pass
+
+            def events(self, prompt, cancelled):
+                sent.append(prompt)
+                yield 'completed', {'summary': 'Trimmed'}
+        with mock.patch('lib.control.session_ipc.SessionRequestServer'), SessionStore(self.config) as sessions:
+            owner = sessions.claim_owner(sid)
+            turn = sessions.claim_turn(sid, owner['generation'])
+            run_turn(sessions, sessions.get(sid), turn, env=self.env,
+                     root=Path(__file__).resolve().parents[2], transport_factory=Provider)
+        return sent
+
+    def test_every_worker_is_told_not_to_end_its_turn_with_a_background_command_running(self):
+        # Panel 2026-12-01--insights-review: a structured worker that ends its
+        # turn while its own background command runs is recorded failed and its
+        # report is never read. The panel cut "run long commands in the
+        # foreground": a full suite exceeds the foreground limit.
+        from lib.control.session_completion import WORKER_INSTRUCTION
+        sentence = 'Do not end your turn while a command you started in the background is still running.'
+        terminal, = self.briefs('worker')
+        structured, = self.structured_prompts()
+        for name, sent in (('terminal', terminal), ('structured', structured)):
+            with self.subTest(worker=name):
+                self.assertIn(WORKER_INSTRUCTION, sent)
+                self.assertIn(sentence, sent)
+                self.assertNotIn('in the foreground', sent)
+
 
 class RoomSavePresentationTests(RoomSaveFixture):
     def assert_open_and_saved(self, row):

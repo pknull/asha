@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — session: the worker contract forbids ending a turn with a background command running
+
+- Every worker's contract, terminal and structured, now says "Do not end your
+  turn while a command you started in the background is still running." A
+  structured Claude worker that ended its turn that way was recorded failed
+  (provider emitted work after its terminal result) and its report was never
+  read. The Room contract is unchanged (Keeper's ruling on the 2026-12-01
+  insights-review panel).
+
 ## Unreleased — session 3.4.0: structured Pi over the Agent Client Protocol (Stage 2)
 
 - `asha control session launch --harness pi --transport structured` runs a Pi
