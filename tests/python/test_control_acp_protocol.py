@@ -1,0 +1,446 @@
+"""ACP v1 client codec contracts, driven frame by frame with a minimal profile."""
+import json
+import unittest
+
+from lib.control.store import StoreError
+
+
+class Profile:
+    """The smallest agent profile: no attestation, no post-turn check."""
+    name = harness = "fake"
+    startup = None
+
+    def __init__(self, failure=None, statuses=()):
+        self.failure, self.statuses = failure, list(statuses)
+        self.prompted = 0
+
+    def check_agent(self, result):
+        if (result.get("agentInfo") or {}).get("name") != "fake-agent":
+            raise StoreError("wrong agent")
+
+    def session_ready(self, result):
+        return {"model": "local/model"}
+
+    def startup_text(self, text):
+        return text == self.startup
+
+    def config_update(self, update):
+        if update.get("refuse"):
+            raise StoreError("refused config")
+
+    def tool_detail(self, update, known):
+        return {}
+
+    def before_prompt(self, protocol):
+        self.prompted += 1
+
+    def verify_turn(self, protocol):
+        return self.statuses, self.failure
+
+
+def drain(protocol):
+    """Write every queued frame, as the transport would, and return them parsed."""
+    written = []
+    while protocol.outbound:
+        raw = b""
+        while protocol.outbound and not raw.endswith(b"\n"):
+            piece = protocol.chunk()
+            protocol.advance(len(piece))
+            raw += piece
+        written.append(json.loads(raw))
+    return written
+
+
+def update(sid, which, **fields):
+    return {"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": sid, "update": {"sessionUpdate": which, **fields}}}
+
+
+AGENT = {"protocolVersion": 1, "agentInfo": {"name": "fake-agent", "version": "1.0"},
+         "agentCapabilities": {"loadSession": True}}
+
+
+class Harness:
+    def __init__(self, native_id=None, profile=None):
+        from lib.control.acp_protocol import AcpProtocol
+        self.opened, self.cancelled, self.submitted, self.replies = [], [], [], []
+        self.profile = profile or Profile()
+        self.protocol = AcpProtocol(
+            "/allow-all please do the work", profile=self.profile, cwd="/work", native_id=native_id,
+            message_id="message-1", open_request=lambda key, payload: self.opened.append((key, payload)),
+            cancel_request=lambda key, **evidence: self.cancelled.append((key, evidence)),
+            poll_responses=lambda: [self.replies.pop(0)] if self.replies else [],
+            submitted=self.submitted.append)
+
+    def feed(self, frame):
+        return self.protocol.feed(frame)
+
+    def establish(self, sid="s-1"):
+        init = drain(self.protocol)
+        self.feed({"jsonrpc": "2.0", "id": init[0]["id"], "result": AGENT})
+        session = drain(self.protocol)
+        events = self.feed({"jsonrpc": "2.0", "id": session[0]["id"], "result": {"sessionId": sid}})
+        prompt = drain(self.protocol)
+        return init, session, events, prompt
+
+
+class HandshakeTests(unittest.TestCase):
+    def test_new_session_handshake_attests_and_prefixes_the_prompt(self):
+        h = Harness()
+        init, session, events, prompt = h.establish()
+        self.assertEqual(init[0]["method"], "initialize")
+        self.assertEqual(init[0]["params"]["protocolVersion"], 1)
+        self.assertEqual(init[0]["params"]["clientCapabilities"],
+                         {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False})
+        self.assertEqual(session[0]["method"], "session/new")
+        self.assertEqual(session[0]["params"], {"cwd": "/work", "mcpServers": []})
+        self.assertIn(("initialized", {"native_id": "s-1", "model": "local/model"}), events)
+        text = prompt[0]["params"]["prompt"][0]["text"]
+        self.assertEqual(prompt[0]["method"], "session/prompt")
+        # K10: a fixed first line; the assignment never starts the prompt.
+        self.assertFalse(text.startswith("/"))
+        self.assertTrue(text.endswith("/allow-all please do the work"))
+        self.assertFalse(h.protocol.input_not_submitted)
+        self.assertEqual(h.profile.prompted, 1)
+
+    def test_input_is_not_submitted_until_a_prompt_byte_is_written(self):
+        h = Harness()
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s-1"}})
+        self.assertTrue(h.protocol.input_not_submitted)
+        drain(h.protocol)
+        self.assertFalse(h.protocol.input_not_submitted)
+
+    def test_unsupported_protocol_version_or_agent_is_refused(self):
+        for result in ({**AGENT, "protocolVersion": 2}, {**AGENT, "agentInfo": {"name": "other"}}):
+            h = Harness()
+            drain(h.protocol)
+            with self.assertRaises(StoreError):
+                h.feed({"jsonrpc": "2.0", "id": 1, "result": result})
+
+    def test_session_error_fails_before_input(self):
+        h = Harness()
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(h.protocol)
+        with self.assertRaisesRegex(StoreError, "-32000"):
+            h.feed({"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": "auth_required"}})
+        self.assertTrue(h.protocol.input_not_submitted)
+
+    def test_load_replays_are_suppressed_and_bounded(self):
+        h = Harness(native_id="s-1")
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        load = drain(h.protocol)
+        self.assertEqual(load[0]["method"], "session/load")
+        self.assertEqual(load[0]["params"], {"sessionId": "s-1", "cwd": "/work", "mcpServers": []})
+        for kind in ("user_message_chunk", "tool_call", "agent_message_chunk"):
+            self.assertEqual(h.feed(update("s-1", kind, toolCallId="t", content={"type": "text", "text": "old"})), [])
+        events = h.feed({"jsonrpc": "2.0", "id": 2, "result": {}})
+        self.assertIn(("initialized", {"native_id": "s-1", "model": "local/model"}), events)
+        big = Harness(native_id="s-1")
+        drain(big.protocol)
+        big.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(big.protocol)
+        with self.assertRaisesRegex(StoreError, "replay"):
+            for _ in range(100):
+                big.feed(update("s-1", "agent_message_chunk", content={"type": "text", "text": "x" * 65536}))
+
+    def test_load_requires_the_agent_capability(self):
+        h = Harness(native_id="s-1")
+        drain(h.protocol)
+        with self.assertRaisesRegex(StoreError, "load"):
+            h.feed({"jsonrpc": "2.0", "id": 1, "result": {**AGENT, "agentCapabilities": {}}})
+
+
+class OrderingTests(unittest.TestCase):
+    def test_metadata_before_the_session_response_is_held_and_checked(self):
+        h = Harness()
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(h.protocol)
+        self.assertEqual(h.feed(update("s-1", "available_commands_update", availableCommands=[])), [])
+        with self.assertRaisesRegex(StoreError, "another session"):
+            h.feed({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s-2"}})
+
+    def test_work_before_the_session_response_fails_closed(self):
+        h = Harness()
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(h.protocol)
+        with self.assertRaisesRegex(StoreError, "before"):
+            h.feed(update("s-1", "tool_call", toolCallId="t"))
+
+    def test_text_before_the_prompt_fails_closed_unless_it_is_the_startup_text(self):
+        h = Harness()
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s-1"}})
+        chunk = update("s-1", "agent_message_chunk", content={"type": "text", "text": "pi 1.7.0 startup"})
+        with self.assertRaisesRegex(StoreError, "before the prompt"):
+            h.feed(chunk)
+        lenient = Profile()
+        lenient.startup = "pi 1.7.0 startup"
+        h = Harness(profile=lenient)
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s-1"}})
+        self.assertEqual(h.feed(chunk), [])
+        self.assertEqual(h.feed(update("s-1", "usage_update", used=1, size=2)), [])
+
+    def test_startup_text_after_the_prompt_is_written_is_still_not_an_answer(self):
+        # The transport writes the prompt as soon as the session answers;
+        # pi-acp's startup chunk follows its response by 0.3 ms (STAGE0 0h).
+        lenient = Profile()
+        lenient.startup = "pi 1.7.0 startup"
+        h = Harness(profile=lenient)
+        h.establish()
+        self.assertTrue(h.protocol.input_written)
+        self.assertEqual(h.feed(update("s-1", "agent_message_chunk",
+                                       content={"type": "text", "text": "pi 1.7.0 startup"})), [])
+        events = h.feed(update("s-1", "agent_message_chunk", content={"type": "text", "text": "Answer"}))
+        self.assertEqual(events[-1], ("text", {"text": "Answer"}))
+        terminal = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual(terminal[-1][1]["summary"], "Answer")
+
+    def test_frames_for_another_session_fail_closed(self):
+        h = Harness()
+        h.establish()
+        with self.assertRaisesRegex(StoreError, "another session"):
+            h.feed(update("s-2", "agent_message_chunk", content={"type": "text", "text": "x"}))
+
+    def test_turn_text_is_acknowledged_once_and_completes_with_a_summary(self):
+        h = Harness()
+        h.establish()
+        events = h.feed(update("s-1", "agent_thought_chunk", content={"type": "text", "text": "hmm"}))
+        self.assertEqual(events, [("progress", {"subtype": "native-input-acknowledged", "message_id": "message-1"})])
+        events = h.feed(update("s-1", "agent_message_chunk", content={"type": "text", "text": "Done."}))
+        self.assertEqual(events, [("text", {"text": "Done."})])
+        terminal = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual(terminal[-1][0], "completed")
+        self.assertEqual(terminal[-1][1]["summary"], "Done.")
+        self.assertEqual(terminal[-1][1]["native_id"], "s-1")
+        self.assertTrue(h.protocol.terminal)
+
+    def test_metadata_after_the_prompt_is_not_an_acknowledgement(self):
+        h = Harness()
+        h.establish()
+        self.assertEqual(h.feed(update("s-1", "available_commands_update", availableCommands=[])), [])
+        terminal = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual([k for k, _ in terminal], ["progress", "completed"])
+
+    def test_verification_failure_turns_end_turn_into_a_failure(self):
+        status = {"contract": "asha.provider-status.v1", "provider": "fake"}
+        h = Harness(profile=Profile(failure="provider error", statuses=[status]))
+        h.establish()
+        events = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual([k for k, _ in events[-2:]], ["provider-status", "failed"])
+        self.assertEqual(events[-1][1]["reason"], "provider error")
+
+    def test_stop_reasons_other_than_end_turn_fail(self):
+        for stop in ("cancelled", "refusal", "max_turn_requests", "surprise"):
+            h = Harness()
+            h.establish()
+            events = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": stop}})
+            self.assertEqual(events[-1][0], "failed", stop)
+
+    def test_prompt_error_is_a_terminal_failure(self):
+        h = Harness()
+        h.establish()
+        events = h.feed({"jsonrpc": "2.0", "id": 3, "error": {"code": -32603, "message": "Internal error"}})
+        self.assertEqual(events[-1][0], "failed")
+        self.assertIn("-32603", events[-1][1]["reason"])
+
+    def test_config_update_is_reattested(self):
+        h = Harness()
+        h.establish()
+        with self.assertRaisesRegex(StoreError, "refused config"):
+            h.feed(update("s-1", "config_option_update", refuse=True))
+
+    def test_late_updates_after_the_terminal_result_are_ignored(self):
+        h = Harness()
+        h.establish()
+        h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual(h.feed(update("s-1", "usage_update", used=1, size=2)), [])
+
+
+PERMISSION = {"toolCall": {"toolCallId": "pi-ui-1", "title": "Confirm", "kind": "other", "status": "pending",
+                           "rawInput": {"method": "confirm", "title": "Confirm", "message": "Proceed?"}},
+              "options": [{"optionId": "yes", "name": "Yes", "kind": "allow_once"},
+                          {"optionId": "no", "name": "No", "kind": "reject_once"}]}
+
+
+def permission(rid, sid="s-1", params=PERMISSION):
+    return {"jsonrpc": "2.0", "id": rid, "method": "session/request_permission",
+            "params": {"sessionId": sid, **params}}
+
+
+class RequestTests(unittest.TestCase):
+    def test_request_id_zero_is_a_real_id(self):
+        h = Harness()
+        h.establish()
+        h.feed(permission(0))
+        self.assertEqual(h.opened[0][0], "acp:0")
+        self.assertEqual(h.opened[0][1]["rpc_id"], 0)
+        h.replies.append({"request_id": "durable-1", "frame": {
+            "jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "yes"}}}})
+        h.protocol.poll()
+        reply = drain(h.protocol)
+        self.assertEqual(reply[0]["id"], 0)
+        self.assertEqual(h.submitted, ["durable-1"])
+        self.assertEqual(h.protocol.requests, {})
+
+    def test_a_reply_must_choose_the_exact_option_for_allow_or_deny(self):
+        h = Harness()
+        h.establish()
+        h.feed(permission(4))
+        h.replies.append({"request_id": "d", "frame": {
+            "jsonrpc": "2.0", "id": 4, "result": {"outcome": {"outcome": "selected", "optionId": "always"}}}})
+        with self.assertRaises(StoreError):
+            h.protocol.poll()
+
+    def test_allow_never_selects_allow_always(self):
+        from lib.control.acp_protocol import options_by_kind
+        copilot_like = {"options": [{"optionId": "allow_always", "kind": "allow_always"},
+                                    {"optionId": "allow_once", "kind": "allow_once"},
+                                    {"optionId": "reject_once", "kind": "reject_once"}]}
+        self.assertEqual(options_by_kind(copilot_like), ("allow_once", "reject_once"))
+        only_always = {"options": [{"optionId": "a", "kind": "allow_always"}, {"optionId": "r", "kind": "reject_once"}]}
+        self.assertIsNone(options_by_kind(only_always))
+
+    def test_reissued_request_is_idempotent_but_a_changed_one_fails(self):
+        h = Harness()
+        h.establish()
+        h.feed(permission(4))
+        self.assertEqual(h.feed(permission(4)), [])
+        changed = {**PERMISSION, "toolCall": {**PERMISSION["toolCall"], "title": "Other"}}
+        with self.assertRaisesRegex(StoreError, "reused or changed"):
+            h.feed(permission(4, params=changed))
+
+    def test_prompt_response_withdraws_pending_requests_before_the_terminal_event(self):
+        h = Harness()
+        h.establish()
+        h.feed(permission(0))
+        events = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual(h.cancelled, [("acp:0", {"response_not_submitted": True})])
+        self.assertEqual(events[-1][0], "completed")
+        # A chair answer that arrives later is never written.
+        h.replies.append({"request_id": "late", "frame": {"jsonrpc": "2.0", "id": 0, "result": {}}})
+        h.protocol.poll()
+        self.assertEqual(drain(h.protocol), [])
+
+    def test_undecidable_options_are_answered_cancelled_without_the_chair(self):
+        select = {"toolCall": {"toolCallId": "pi-ui-2", "title": "Pick", "kind": "other",
+                               "rawInput": {"method": "select", "options": ["a", "b"]}},
+                  "options": [{"optionId": "choice-0", "name": "a", "kind": "allow_once"},
+                              {"optionId": "choice-1", "name": "b", "kind": "allow_once"}]}
+        h = Harness()
+        h.establish()
+        events = h.feed(permission(1, params=select))
+        self.assertEqual(h.opened, [])
+        self.assertIn("unanswerable", json.dumps(events))
+        self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}}])
+
+    def test_unknown_agent_request_is_refused_then_fails_the_turn(self):
+        h = Harness()
+        h.establish()
+        events = h.feed({"jsonrpc": "2.0", "id": 0, "method": "fs/read_text_file", "params": {"sessionId": "s-1"}})
+        self.assertEqual(events[-1][0], "failed")
+        self.assertIn("fs/read_text_file", events[-1][1]["reason"])
+        self.assertEqual(drain(h.protocol), [{"jsonrpc": "2.0", "id": 0,
+                                              "error": {"code": -32601, "message": "Method not found"}}])
+        self.assertTrue(h.protocol.terminal)
+
+    def test_permission_for_another_session_fails_closed(self):
+        h = Harness()
+        h.establish()
+        with self.assertRaises(StoreError):
+            h.feed(permission(0, sid="s-2"))
+
+
+class CancelTests(unittest.TestCase):
+    def test_cancel_sends_session_cancel_then_answers_pending_requests_cancelled(self):
+        h = Harness()
+        h.establish()
+        h.feed(permission(0))
+        self.assertTrue(h.protocol.begin_cancel())
+        frames = drain(h.protocol)
+        self.assertEqual(frames[0], {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}})
+        self.assertEqual(frames[1], {"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "cancelled"}}})
+        self.assertEqual(h.cancelled, [("acp:0", {"response_not_submitted": True})])
+        self.assertFalse(h.protocol.cancel_settled)
+        # The cancelled prompt response settles the cancel and emits no outcome:
+        # the transport reports the stop itself.
+        self.assertEqual(h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "cancelled"}}), [])
+        self.assertTrue(h.protocol.cancel_settled)
+        self.assertTrue(h.protocol.terminal)
+
+    def test_a_reply_already_queued_is_kept_rather_than_corrupted(self):
+        h = Harness()
+        h.establish()
+        h.feed(permission(0))
+        h.replies.append({"request_id": "d", "frame": {
+            "jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "no"}}}})
+        h.protocol.poll()
+        piece = h.protocol.chunk()
+        h.protocol.advance(5)  # partially written
+        h.protocol.begin_cancel()
+        rest = b"".join(iter(lambda: _take(h.protocol), b""))
+        frames = [json.loads(line) for line in (piece[:5] + rest).splitlines()]
+        self.assertEqual(frames[0]["result"]["outcome"]["optionId"], "no")
+        self.assertEqual(frames[1]["method"], "session/cancel")
+        self.assertEqual(h.cancelled, [])
+
+    def test_cancel_before_the_session_is_established_sends_nothing(self):
+        h = Harness()
+        drain(h.protocol)
+        self.assertFalse(h.protocol.begin_cancel())
+        self.assertTrue(h.protocol.cancel_settled)
+        self.assertEqual(drain(h.protocol), [])
+
+    def test_cancel_after_session_but_before_the_prompt_is_written_drops_the_prompt(self):
+        h = Harness()
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 1, "result": AGENT})
+        drain(h.protocol)
+        h.feed({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s-1"}})
+        self.assertFalse(h.protocol.begin_cancel())
+        self.assertEqual(drain(h.protocol), [])
+        self.assertTrue(h.protocol.input_not_submitted)
+
+
+def _take(protocol):
+    if not protocol.outbound:
+        return b""
+    piece = protocol.chunk()
+    protocol.advance(len(piece))
+    return piece
+
+
+class ToolTests(unittest.TestCase):
+    def test_tool_updates_keep_identity_kind_and_status(self):
+        h = Harness()
+        h.establish()
+        h.feed(update("s-1", "tool_call", toolCallId="c1", title="bash ls", kind="execute", status="pending"))
+        events = h.feed(update("s-1", "tool_call_update", toolCallId="c1", status="completed"))
+        self.assertEqual(events, [("tool", {"tool_id": "c1", "name": "execute", "title": "bash ls", "status": "completed"})])
+
+    def test_asha_guard_deny_is_recognised_and_reported_on_the_result(self):
+        h = Harness()
+        h.establish()
+        h.feed(update("s-1", "tool_call", toolCallId="c2", title="write", kind="edit", status="pending"))
+        text = "BLOCKED by Asha policy [memory-protection]: Blocked direct edit to published Memory."
+        events = h.feed(update("s-1", "tool_call_update", toolCallId="c2", status="failed",
+                               content=[{"type": "content", "content": {"type": "text", "text": text}}]))
+        self.assertEqual(events[0][1]["guard_denied"], "memory-protection")
+        terminal = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+        self.assertEqual(terminal[-1][0], "completed")
+        self.assertEqual(terminal[-1][1]["guard_denials"], ["memory-protection"])
+
+
+if __name__ == "__main__":
+    unittest.main()
