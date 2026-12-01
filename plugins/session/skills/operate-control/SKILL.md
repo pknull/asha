@@ -40,17 +40,37 @@ each answer and the close each use one. Launch with `--max-turns N` (up to
 and cannot save Memory at close until `session resume ID --max-turns N` raises
 it.
 
-Add `--model MODEL` and/or `--effort LEVEL` only when the Keeper or the task
-calls for a tier; omitted means the harness default. One standing exception: a
-**mechanical lookup** may launch on a cheaper model (for example
-`--harness claude --model sonnet`). A mechanical lookup locates files, reads
-logs or records, or lists and counts, and you check its output against the
-source before using it. Anything that draws conclusions does not qualify:
-investigation, review, design and fixes stay on the default. Otherwise never
-pick, escalate or retry with another model on your own, except under the
-usage-limit fallback below. `show` reports the
-requested and effective values with their provenance (docs/session-hub.md,
-"Model and effort").
+Choose the model for each launch from the Keeper's table (ruled 2026-12-01)
+and pass it with `--model` and `--effort`. The table came from a two-vendor
+panel over independent benchmarks. Its Sonnet rows are unproven on the Keeper's
+own work; the cross-vendor review is what catches a cheaper model's mistakes.
+
+| Work | Harness, model, effort |
+| --- | --- |
+| Lookup or live probe whose answer you check against the source | claude `claude-haiku-5-5` medium |
+| One-line administrative job | claude `claude-haiku-5-5` low |
+| Personal or life Room | claude `claude-sonnet-5-5` high |
+| Development Room, scope clear | claude `claude-sonnet-5-5` high |
+| Development Room, still exploring | claude `claude-opus-5-5` high |
+| Bounded build with a failing test | claude `claude-sonnet-5-5` high |
+| Open-ended or cross-cutting build | claude `claude-opus-5-5` xhigh |
+| Build sent to Codex | codex `gpt-6.2-sol` high |
+| Plan, research or panel | claude `claude-opus-5-5` xhigh |
+| Review of a Claude build | codex `gpt-6-astra` xhigh, fresh session |
+| Review of a Codex build | claude `claude-opus-5-5` xhigh, fresh session |
+| Fiction, weighted or continuity-sensitive | claude `claude-opus-5-5` |
+| Fiction, routine and revisable | claude `claude-sonnet-5-5` |
+| High consequence: auth or secrets, guards or permissions, Memory publication, money, a push, a delete, a history rewrite | claude `claude-opus-5-5` xhigh |
+
+Between two rows, take the stronger. A review is always a separate session on
+the other vendor. Never use a Fable model unless the Keeper names it, Copilot's
+`auto` for a build, a Haiku or Luna model for anything that writes or judges,
+or a builder (or its subagent) to review its own work. A model the Keeper
+names for a job overrides the table. If a named model is refused or retired,
+launch on the harness default and tell him; do not substitute another. Name
+the model that ran when you report a job. `show` reports the requested and
+effective values with their provenance (docs/session-hub.md, "Model and
+effort").
 
 The default **worker** omits Asha's persona, operational injection and automatic
 memory work, preserving native permissions, project instructions and installed
@@ -83,7 +103,12 @@ the harness you would normally choose. When a Claude or Codex job fails on a
 usage limit, relaunch the assignment on the other of the two; if that one
 fails on a usage limit too, relaunch it on Pi as a structured job (`--harness
 pi --transport structured`, no `--model`, so Pi's local default applies). This
-is the only case in which you change a job's harness or model on your own.
+is the only case in which you move a job to another harness on your own. On
+the other harness keep to the table: with Claude out, a build goes to codex
+`gpt-6.2-sol` and a review stays on `gpt-6-astra`; with Codex out, a build goes
+to claude `claude-sonnet-5-5` and a review to a fresh `claude-opus-5-5` session,
+reported as reduced assurance because builder and reviewer share a vendor.
+High-consequence work waits for the Keeper when both are out.
 
 **Recognise the limit from a typed record, never from prose.**
 

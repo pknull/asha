@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — session: the chair chooses a model per launch from the Keeper's table
+
+- The operate-control skill replaces "never pick a model, except for a
+  mechanical lookup" with a table the Keeper ruled on 2026-12-01: Haiku 5.5
+  for lookups and one-line jobs; Sonnet 5.5 for personal Rooms, development
+  Rooms with a clear scope and bounded builds with a failing test; Opus 5.5 for
+  exploratory Rooms, open-ended builds, plans, panels and high-consequence
+  work; GPT-6.2 Sol for builds sent to Codex; and a review always in a fresh
+  session on the other vendor (GPT-6 Astra for Claude builds, Opus 5.5 for
+  Codex builds). Fable models need the Keeper's word. The table came from a
+  panel with a Claude seat and an OpenAI seat over independent benchmarks;
+  its Sonnet rows are unproven on his own work. The usage-limit fallback keeps
+  to the table on the other harness. Control itself still picks nothing.
+
 ## Unreleased — admin 0.6.1: a new pin takes the board's theme
 
 - `corkboard-create` tells the writer to take the theme Corkboard now serves:

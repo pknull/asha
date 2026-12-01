@@ -96,7 +96,7 @@ then work at once. No more than six managed turns can be alive at once.
 
 `--model MODEL` and `--effort LEVEL` choose the native model and reasoning effort
 for one session at launch (the dashboard's `n`/`o` launch form has optional Model
-and Effort fields; blank means the harness default). Asha never picks, routes or escalates a model itself; omitted
+and Effort fields; blank means the harness default). Control never picks, routes or escalates a model itself; the chair chooses one per launch from the Keeper's table in the operate-control skill (2026-12-01); omitted
 values pass nothing, so argv and app-server parameters stay exactly as before.
 Values are validated before any record, pane or process exists: a model is one
 printable argument without whitespace or a leading `-` (at most 256 bytes;
