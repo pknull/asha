@@ -60,7 +60,10 @@ only when you pass `--harness pi --transport structured` (pi-acp, the local
 default model only, no `--model` or `--effort`; docs/session-hub.md,
 "Structured Pi"); the backend owner exits between turns, and a finished
 structured job leaves the default list. Its result remains available with
-`list --all` and `show ID`.
+`list --all` and `show ID`. A structured Pi turn in which Asha's guard denied a
+tool call ends failed, as a Claude turn with a denied permission does:
+`recovery.category` is `provider`, not a usage limit, and the reason names the
+rule (`BLOCKED by Asha policy [RULE]`).
 
 Worker launch, resume and send automatically select compatible active learnings
 when no `--learning` is supplied: project scope, harness scope, source-session

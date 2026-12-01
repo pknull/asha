@@ -179,9 +179,19 @@ variables (`ASHA_SEAT`, coordinator, orchestration and verification markers).
   the owner's decision (`--basis own` refuses). A dialog without exactly one
   of each (Pi's `select`) is answered cancelled at once and recorded. Questions
   use `asha control session ask` from the model's shell, as for Claude.
-- **Guard denies.** A failed tool call whose text starts `BLOCKED by Asha
-  policy [RULE]` is recorded on the tool event (`guard_denied`) and listed on
-  the turn result (`guard_denials`). It does not fail the turn.
+- **Guard denies.** A failed tool call whose text is an Asha guard deny (it
+  starts, after any `WARNING by Asha policy` lines, with `BLOCKED by Asha
+  policy [RULE]`, block-secrets' `BLOCKED: Secrets file access denied`, or is
+  the extension's bare `Blocked by Asha policy`; a bash call's text arrives as
+  terminal output) fails the turn, as a denied native permission fails a
+  structured Claude turn (Keeper, 2026-12-01): recovery `provider`, delivery
+  `terminal-failure`, the reason the first deny's marker, such as `BLOCKED by
+  Asha policy [memory-protection]`. The turn's work and final text stay on
+  the result, and named rules are listed (`guard_denied` on the tool event,
+  `guard_denials` on the result). A warning does not fail the turn. A stop,
+  deadline or cancel, a rejected prompt or another stop reason, and any
+  failure read from Pi's session record (a non-local model, a provider error,
+  an aborted or unverified turn) outrank the deny.
 - **Stop.** A deadline, stop or permission deadline sends `session/cancel`,
   answers pending requests cancelled (a chair decision not yet begun on the
   wire is withdrawn, never sent), waits up to 5 seconds for the cancelled

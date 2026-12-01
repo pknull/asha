@@ -72,13 +72,18 @@ class FixtureReplayTests(unittest.TestCase):
         self.assertEqual(events[-1][0], "completed")
         self.assertIn("heron-42", events[-1][1]["summary"])
 
-    def test_guard_deny_is_reported_on_the_completed_turn(self):
+    def test_recorded_guard_deny_fails_the_turn_naming_the_rule_and_keeps_the_answer(self):
+        # Keeper, 2026-12-01: the recorded end_turn over a guard deny is a failed turn.
         protocol, *_ = codec()
         events, _ = replay(protocol, load("guard-deny.jsonl"))
         denied = [p for k, p in events if k == "tool" and p.get("guard_denied")]
         self.assertEqual(denied[0]["guard_denied"], "memory-protection")
-        self.assertEqual(events[-1][0], "completed")
+        self.assertEqual(events[-1][0], "failed")
+        self.assertEqual(events[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]")
         self.assertEqual(events[-1][1]["guard_denials"], ["memory-protection"])
+        answer = "".join(p["text"] for k, p in events if k == "text")
+        self.assertIn("memory-protection", answer)  # the model read the block and reported it
+        self.assertEqual(events[-1][1]["summary"], answer)
 
     def test_extension_dialogs_open_id_zero_and_withdraw_the_undecidable_select(self):
         protocol, opened, _, replies = codec()

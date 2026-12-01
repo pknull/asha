@@ -16,7 +16,11 @@ received and its ASHA_HARNESS, ASHA_ROOT and ASHA_HOME. FAKE_ACP_CANCEL: obey (d
 aborts the shell and answers cancelled), exit (aborts the shell and exits without answering) or ignore. FAKE_ACP_EOF: exit (default;
 SIGTERM the Pi child and exit at once, as pi-acp's dispose does) or ignore.
 FAKE_ACP_RECORD: stop (default) or error429: what the Pi session file under
-$HOME/.pi/agent/sessions records for the turn. FAKE_ACP_LOG: a file receiving
+$HOME/.pi/agent/sessions records for the turn. FAKE_ACP_BLOCKED: a JSON
+object {"route": "terminal" or "content", "text": ...}: before the turn ends,
+a tool call fails with that text as a blocked Pi tool reaches pi-acp's client
+(a bash call's text only in _meta.terminal_output, any other tool's in its
+content; pi-acp index.js tool_execution_end). FAKE_ACP_LOG: a file receiving
 one JSON object per event.
 """
 import json
@@ -76,6 +80,18 @@ def adapter():
     pi, prompt_id, sid, cwd = None, None, "fake-session", None
 
     def finish(text):
+        blocked = json.loads(os.environ.get("FAKE_ACP_BLOCKED", "null"))
+        if blocked is not None and blocked["route"] == "terminal":
+            update("tool_call", toolCallId="call-2", title="ls -R ~", kind="execute", status="in_progress",
+                   content=[{"type": "terminal", "terminalId": "call-2"}],
+                   _meta={"terminal_info": {"terminal_id": "call-2", "cwd": cwd}})
+            update("tool_call_update", toolCallId="call-2", status="failed", _meta={
+                "terminal_output": {"terminal_id": "call-2", "data": blocked["text"]},
+                "terminal_exit": {"terminal_id": "call-2", "exit_code": 1, "signal": None}})
+        elif blocked is not None:
+            update("tool_call", toolCallId="call-2", title="write", kind="edit", status="in_progress")
+            update("tool_call_update", toolCallId="call-2", status="failed",
+                   content=[{"type": "content", "content": {"type": "text", "text": blocked["text"]}}])
         update("agent_message_chunk", content={"type": "text", "text": text})
         if os.environ.get("FAKE_ACP_RECORD", "stop") == "error429":
             record(cwd, sid, ("assistant", {"stopReason": "error", "errorMessage": '429: {"message":"rate limit"}'}))

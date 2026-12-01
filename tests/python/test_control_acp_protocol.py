@@ -444,17 +444,122 @@ class ToolTests(unittest.TestCase):
         events = h.feed(update("s-1", "tool_call_update", toolCallId="c1", status="completed"))
         self.assertEqual(events, [("tool", {"tool_id": "c1", "name": "execute", "title": "bash ls", "status": "completed"})])
 
-    def test_asha_guard_deny_is_recognised_and_reported_on_the_result(self):
+    def failed_tool(self, h, text, tool_id="c2", status="failed"):
+        h.feed(update("s-1", "tool_call", toolCallId=tool_id, title="write", kind="edit", status="pending"))
+        return h.feed(update("s-1", "tool_call_update", toolCallId=tool_id, status=status,
+                             content=[{"type": "content", "content": {"type": "text", "text": text}}]))
+
+    def end(self, h, stop="end_turn"):
+        return h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": stop}})
+
+    def test_asha_guard_deny_fails_the_turn_keeping_its_work_and_text(self):
+        # Keeper, 2026-12-01: a guard deny fails a structured Pi turn, as a denied
+        # native permission fails a structured Claude turn.
         h = Harness()
         h.establish()
-        h.feed(update("s-1", "tool_call", toolCallId="c2", title="write", kind="edit", status="pending"))
         text = "BLOCKED by Asha policy [memory-protection]: Blocked direct edit to published Memory."
-        events = h.feed(update("s-1", "tool_call_update", toolCallId="c2", status="failed",
-                               content=[{"type": "content", "content": {"type": "text", "text": text}}]))
+        events = self.failed_tool(h, text)
         self.assertEqual(events[0][1]["guard_denied"], "memory-protection")
-        terminal = h.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
-        self.assertEqual(terminal[-1][0], "completed")
+        h.feed(update("s-1", "agent_message_chunk", content={"type": "text", "text": "The write was blocked."}))
+        terminal = self.end(h)
+        self.assertEqual(terminal[-1][0], "failed")
+        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]")
+        self.assertEqual(terminal[-1][1]["summary"], "The write was blocked.")
         self.assertEqual(terminal[-1][1]["guard_denials"], ["memory-protection"])
+        self.assertEqual(terminal[-1][1]["native_id"], "s-1")
+
+    def test_warning_lines_before_the_deny_still_deny_naming_the_denying_rule(self):
+        # policy-guard prints each warn rule and goes on; a later rule may deny.
+        h = Harness()
+        h.establish()
+        self.failed_tool(h, "WARNING by Asha policy [vault-structure]: Check the layout.\n"
+                            "BLOCKED by Asha policy [no-broad-home-scans]: Scope the search.")
+        terminal = self.end(h)
+        self.assertEqual(terminal[-1][0], "failed")
+        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [no-broad-home-scans]")
+        self.assertEqual(terminal[-1][1]["guard_denials"], ["no-broad-home-scans"])
+
+    def test_the_first_denial_names_the_reason_and_every_denial_is_listed(self):
+        h = Harness()
+        h.establish()
+        self.failed_tool(h, "BLOCKED by Asha policy [memory-protection]: no.", tool_id="c2")
+        self.failed_tool(h, "BLOCKED by Asha policy [no-broad-home-scans]: no.", tool_id="c3")
+        terminal = self.end(h)
+        self.assertEqual(terminal[-1][1]["reason"], "BLOCKED by Asha policy [memory-protection]")
+        self.assertEqual(terminal[-1][1]["guard_denials"], ["memory-protection", "no-broad-home-scans"])
+
+    def test_the_secrets_guard_and_the_extension_fallback_deny_without_a_rule(self):
+        # block-secrets.sh names no rule; the Pi extension's own text when the guard printed nothing.
+        for text, reason in (("BLOCKED: Secrets file access denied: /home/u/.asha/secrets.env\n"
+                              "Pattern matched: secrets\\.env$\n\nTo override for this session:\n",
+                              "BLOCKED: Secrets file access denied"),
+                             ("Blocked by Asha policy", "Blocked by Asha policy")):
+            with self.subTest(reason=reason):
+                h = Harness()
+                h.establish()
+                events = self.failed_tool(h, text)
+                self.assertNotIn("guard_denied", events[0][1])
+                terminal = self.end(h)
+                self.assertEqual(terminal[-1][0], "failed")
+                self.assertEqual(terminal[-1][1]["reason"], reason)
+                self.assertNotIn("guard_denials", terminal[-1][1])
+
+    def test_a_guard_warning_alone_does_not_fail_the_turn(self):
+        for status in ("failed", "completed"):
+            with self.subTest(status=status):
+                h = Harness()
+                h.establish()
+                events = self.failed_tool(h, "WARNING by Asha policy [vault-structure]: Check the layout.",
+                                          status=status)
+                self.assertNotIn("guard_denied", events[0][1])
+                terminal = self.end(h)
+                self.assertEqual(terminal[-1][0], "completed")
+                self.assertNotIn("guard_denials", terminal[-1][1])
+
+    def test_a_tool_that_failed_for_another_reason_is_not_a_denial(self):
+        for status, text in (("failed", "Could not find the exact text in notes.md."),
+                             # A failed tool that quotes the marker is not a denial; neither is a completed one.
+                             ("failed", "grep -rh found:\nBLOCKED by Asha policy [memory-protection]: quoted"),
+                             ("failed", "Blocked by Asha policy, said the log"),
+                             ("completed", "BLOCKED by Asha policy [memory-protection]: quoted")):
+            with self.subTest(status=status, text=text):
+                h = Harness()
+                h.establish()
+                events = self.failed_tool(h, text, status=status)
+                self.assertNotIn("guard_denied", events[0][1])
+                terminal = self.end(h)
+                self.assertEqual(terminal[-1][0], "completed")
+                self.assertNotIn("guard_denials", terminal[-1][1])
+
+    def test_a_failed_verification_another_stop_or_a_rejected_prompt_outranks_a_denial(self):
+        deny = "BLOCKED by Asha policy [memory-protection]: no."
+        status = {"contract": "asha.provider-status.v1", "provider": "fake"}
+        h = Harness(profile=Profile(failure="Pi recorded a provider error (HTTP 429)", statuses=[status]))
+        h.establish()
+        self.failed_tool(h, deny)
+        terminal = self.end(h)
+        self.assertEqual([k for k, _ in terminal[-2:]], ["provider-status", "failed"])
+        self.assertEqual(terminal[-1][1]["reason"], "Pi recorded a provider error (HTTP 429)")
+        for stop in ("cancelled", "refusal"):
+            with self.subTest(stop=stop):
+                h = Harness()
+                h.establish()
+                self.failed_tool(h, deny)
+                self.assertEqual(self.end(h, stop)[-1][1]["reason"], stop)
+        h = Harness()
+        h.establish()
+        self.failed_tool(h, deny)
+        events = h.feed({"jsonrpc": "2.0", "id": 3, "error": {"code": -32603, "message": "Internal error"}})
+        self.assertEqual(events[-1][1]["reason"], "agent rejected the prompt (-32603)")
+
+    def test_a_cancel_or_deadline_outranks_a_denial(self):
+        # The transport reports its own stop; the codec reports no outcome of its own.
+        h = Harness()
+        h.establish()
+        self.failed_tool(h, "BLOCKED by Asha policy [memory-protection]: no.")
+        self.assertTrue(h.protocol.begin_cancel())
+        self.assertEqual(self.end(h, "cancelled"), [])
+        self.assertTrue(h.protocol.cancel_settled)
 
 
 if __name__ == "__main__":

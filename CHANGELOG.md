@@ -20,7 +20,10 @@
   to the existing `quota` recovery category (with a reset only where the
   error body states one), an aborted turn reads cancelled, and a record that
   cannot confirm the turn fails it as unverified. An Asha guard deny in a
-  failed tool call is reported on the result.
+  failed tool call (a bash call's included, which arrives as terminal output)
+  fails the turn as a denied native permission fails a structured Claude turn,
+  with a reason naming the rule; a warning does not, and any failure Pi
+  recorded, a cancel or a deadline outranks it (Keeper, 2026-12-01).
 - Extension `confirm` dialogs reach the chair as native permission requests
   and answers return to Pi (allow once or reject once, never allow always,
   never on the chair's own basis); `select` dialogs are answered cancelled and

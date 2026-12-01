@@ -161,6 +161,45 @@ class PiOwnerTests(unittest.TestCase):
         self.assertEqual(recovery["provider_observation"]["provider"], "pi")
         self.assertEqual(recovery["delivery"], "terminal-failure")
 
+    def claude_denied_recovery(self):
+        """The recovery a structured Claude turn records when a native permission was denied."""
+        from lib.control.session_harness import decode_claude
+        sid = self.store.create(cwd=str(self.project), prompt="Do the work", harness="claude")["session_id"]
+        generation = self.store.claim_owner(sid)["generation"]
+        turn = self.store.claim_turn(sid, generation)["turn_id"]
+        for kind, payload in decode_claude({"type": "result", "subtype": "success", "result": "Blocked.",
+                                            "session_id": "c-1", "permission_denials": [{"tool_name": "Write"}]}):
+            self.store.observe(sid, generation, turn, kind, payload)
+        self.store.finish(sid, generation, turn, success=False, reason=payload["reason"])
+        return self.store.get(sid)["recovery"]
+
+    def test_a_guard_deny_fails_the_turn_as_a_denied_native_permission_fails_claude(self):
+        # Keeper, 2026-12-01. A bash call's block reaches the client as terminal output,
+        # any other tool's as content (pi-acp index.js tool_execution_end).
+        claude = self.claude_denied_recovery()
+        self.assertEqual((claude["category"], claude["delivery"]), ("provider", "terminal-failure"))
+        for route, rule in (("terminal", "no-broad-home-scans"), ("content", "memory-protection")):
+            with self.subTest(route=route):
+                self.sid = self.store.create(cwd=str(self.project), prompt="Do the work", harness="pi")["session_id"]
+                self.generation = self.store.claim_owner(self.sid)["generation"]
+                self.turn(blocked=json.dumps({"route": route, "text": f"BLOCKED by Asha policy [{rule}]: no."}))
+                session = self.store.get(self.sid)
+                self.assertEqual(session["state"], "failed")
+                recovery = session["recovery"]
+                self.assertEqual((recovery["category"], recovery["delivery"], recovery["provider_observation"]),
+                                 (claude["category"], claude["delivery"], claude["provider_observation"]))
+                self.assertEqual(recovery["reason"], f"BLOCKED by Asha policy [{rule}]")
+                events = self.store.events(self.sid)["events"]
+                failed = [e["payload"] for e in events if e["kind"] == "failed"]
+                self.assertEqual((failed[-1]["summary"], failed[-1]["guard_denials"]), ("Started it.", [rule]))
+                tools = [e["payload"] for e in events if e["kind"] == "tool"]
+                self.assertEqual([t["tool_id"] for t in tools], ["call-1", "call-2", "call-2"])  # the work stays
+
+    def test_a_recorded_429_outranks_a_guard_deny(self):
+        self.turn(record="error429", blocked=json.dumps({"route": "terminal", "text": "BLOCKED by Asha policy [x]: no."}))
+        recovery = self.store.get(self.sid)["recovery"]
+        self.assertEqual((recovery["category"], recovery["reason"]), ("quota", "Pi recorded a provider error (HTTP 429)"))
+
     def test_a_question_from_the_model_shell_reaches_the_chair(self):
         self.turn(mode="ask")
         self.assertEqual([e.get("ask") for e in self.entries() if "ask" in e], [0])

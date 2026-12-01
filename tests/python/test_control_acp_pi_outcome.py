@@ -192,6 +192,84 @@ class CodecOutcomeTests(unittest.TestCase):
         self.assertEqual(events[1][1]["summary"], "Retry finished, resuming.")
 
 
+DENY = "BLOCKED by Asha policy [no-broad-home-scans]: Scope the search. (override: ASHA_ALLOW_HOME_SCAN=1)"
+
+
+class GuardDenyOutcomeTests(unittest.TestCase):
+    """A guard deny fails the turn (Keeper, 2026-12-01) unless a stronger outcome stands."""
+    def prompt(self, sessions):
+        from lib.control.acp_protocol import AcpProtocol
+        from tests.python.acp_replay import written
+        protocol = AcpProtocol("List my home", profile=sessions.profile(), cwd=CWD, message_id="m")
+        written(protocol)
+        protocol.feed({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentInfo": {"name": "pi-acp"}}})
+        written(protocol)
+        protocol.feed({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SID, "configOptions": [
+            {"id": "model", "currentValue": "ollama/gemma4:12b-opencode-128k"}]}})
+        written(protocol)
+        return protocol
+
+    def update(self, protocol, **fields):
+        return protocol.feed({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": SID,
+                                                                                    "update": fields}})
+
+    def blocked_bash(self, protocol, text=DENY):
+        """pi-acp's frames for a bash call Pi's tool_call hook blocked (index.js emitBashToolCall,
+        emitBashOutputUpdate): the reason reaches the client only as terminal output."""
+        self.update(protocol, sessionUpdate="tool_call", toolCallId="b1", title="ls -R ~", kind="execute",
+                    status="in_progress", content=[{"type": "terminal", "terminalId": "b1"}],
+                    _meta={"terminal_info": {"terminal_id": "b1", "cwd": CWD}})
+        return self.update(protocol, sessionUpdate="tool_call_update", toolCallId="b1", status="failed", _meta={
+            "terminal_output": {"terminal_id": "b1", "data": text},
+            "terminal_exit": {"terminal_id": "b1", "exit_code": 1, "signal": None}})
+
+    def end(self, protocol, sessions, records):
+        sessions.write(records)
+        self.update(protocol, sessionUpdate="agent_message_chunk",
+                    content={"type": "text", "text": "The listing was blocked."})
+        return protocol.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+
+    def test_a_blocked_bash_call_reaches_the_client_as_terminal_output_and_fails_the_turn(self):
+        sessions = Sessions(self)
+        protocol = self.prompt(sessions)
+        tool = self.blocked_bash(protocol)
+        self.assertEqual(tool[-1][1]["guard_denied"], "no-broad-home-scans")
+        events = self.end(protocol, sessions, [entry("user", content="go"), entry("assistant", stopReason="stop")])
+        self.assertEqual([kind for kind, _ in events], ["failed"])
+        self.assertEqual(events[0][1]["reason"], "BLOCKED by Asha policy [no-broad-home-scans]")
+        self.assertEqual(events[0][1]["summary"], "The listing was blocked.")
+
+    def test_bash_output_that_ran_is_not_a_denial(self):
+        # Output is kept from its tail: a cut that happens to start at the marker is not a denial.
+        cut = "x" * 100 + (DENY + "y" * 16000)[:16000]
+        self.assertTrue(cut[-16000:].startswith(DENY))
+        for text in ("ls: cannot open directory '/root': Permission denied", "notes.md:3:" + DENY, cut):
+            with self.subTest(text=text[:40]):
+                sessions = Sessions(self)
+                protocol = self.prompt(sessions)
+                tool = self.blocked_bash(protocol, text)
+                self.assertNotIn("guard_denied", tool[-1][1])
+                events = self.end(protocol, sessions, [entry("user", content="go"),
+                                                       entry("assistant", stopReason="stop")])
+                self.assertEqual(events[-1][0], "completed")
+
+    def test_pi_records_outrank_a_denial(self):
+        hosted = entry("assistant", stopReason="stop", provider="google", model="gemini-2.5-pro")
+        for name, records, reason in (
+                ("429", recorded_429(), "Pi recorded a provider error (HTTP 429)"),
+                ("non-local model", [entry("user", content="go"), hosted], "non-local model ran"),
+                ("aborted", [entry("user", content="go"), entry("assistant", stopReason="aborted")], "cancelled"),
+                ("unverified", [entry("user", content="go")], "outcome unverified")):
+            with self.subTest(name):
+                sessions = Sessions(self)
+                protocol = self.prompt(sessions)
+                self.blocked_bash(protocol)
+                events = self.end(protocol, sessions, records)
+                self.assertEqual(events[-1][0], "failed")
+                self.assertIn(reason, events[-1][1]["reason"])
+                self.assertNotIn("BLOCKED", events[-1][1]["reason"])
+
+
 class StatusTests(unittest.TestCase):
     def status(self, message, timestamp=None):
         from lib.control.acp_pi import provider_status

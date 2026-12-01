@@ -27,7 +27,12 @@ MAX_REPLAY_BYTES = 4 * 1024 * 1024  # a session/load replay (STAGE0: 3.4 KB for 
 MAX_REVIEW_BYTES = 32 * 1024
 MAX_REQUESTS = 128
 MAX_TOOLS = 256
-GUARD_DENY = re.compile(r"BLOCKED by Asha policy \[([A-Za-z0-9_.-]{1,64})\]")
+# A blocked tool's whole text is the guard's stderr (Pi agent-loop createErrorToolResult):
+# any warn lines policy-guard printed first, then policy-guard's or block-secrets.sh's
+# deny, or the Pi extension's own text when the guard printed nothing. Matched from
+# the start, so a failed tool that merely quotes a deny is not one.
+GUARD_DENY = re.compile(r"(?:WARNING by Asha policy \[[^\n]*\n)*(BLOCKED by Asha policy \[([A-Za-z0-9_.-]{1,64})\]"
+                        r"|BLOCKED: Secrets file access denied|Blocked by Asha policy\Z)")
 
 
 def _text(value, label, limit=512):
@@ -104,7 +109,7 @@ class AcpProtocol:
         self.tools = {}
         self.replay_bytes = 0
         self.answer = ""
-        self.guard_denials = []
+        self.guard_denials, self.guard_deny = [], None
         self.outbound, self.bytes_queued = deque(), 0
         self.call("initialize", {"protocolVersion": PROTOCOL_VERSION, "clientCapabilities": {
             "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
@@ -272,6 +277,9 @@ class AcpProtocol:
         if rejected is None and stop in {"end_turn", "max_tokens"}:
             statuses, failure = self.profile.verify_turn(self)
             events += [("provider-status", status) for status in statuses]
+            # Keeper, 2026-12-01: an Asha guard deny fails the turn, as a denied native
+            # permission fails a Claude turn; the profile's own verdict is stated first.
+            failure = self.guard_deny if failure is None else failure
             if failure is None:
                 return events + [("completed", terminal)]
             terminal["reason"] = str(failure)[:1000]
@@ -389,8 +397,13 @@ class AcpProtocol:
             detail["status"] = update["status"]
         detail.update(self.profile.tool_detail(update, known))
         if update.get("status") == "failed":
-            denied = GUARD_DENY.search(_content_text(update))
+            # A bash call's text arrives only as terminal output, which the profile keeps whole or cut.
+            output = detail.get("output") if not detail.get("output_truncated") else None
+            denied = GUARD_DENY.match(_content_text(update)) or (
+                GUARD_DENY.match(output) if isinstance(output, str) else None)
             if denied:
-                detail["guard_denied"] = denied.group(1)
-                self.guard_denials.append(denied.group(1))
+                self.guard_deny = self.guard_deny or denied.group(1)
+                if denied.group(2):
+                    detail["guard_denied"] = denied.group(2)
+                    self.guard_denials.append(denied.group(2))
         return detail
