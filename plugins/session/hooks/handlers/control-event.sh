@@ -5,8 +5,9 @@
 # event`. Session identity and generation are inherited environment. Event name, the hook's start time,
 # optional native session ID and the native cwd are forwarded, plus a clipped
 # one-line request summary on PermissionRequest, the whole last assistant
-# message on Stop and the payload source on SessionStart. Stop text travels on
-# standard input; the hub redacts before taking an excerpt.
+# message on Stop and StopFailure, StopFailure's typed error and the payload
+# source on SessionStart. That text travels on standard input; the hub redacts
+# before taking an excerpt.
 # No prompt, tool input or tool output is retained beyond the permission summary. The
 # bridge is bounded (under a second on keystroke-facing events, a few seconds
 # at the session-start, Stop and session-end lifecycle boundaries), and the
@@ -37,6 +38,9 @@ case "${1:-}" in
   PostToolUseFailure) CONTROL_EVENT="tool-completed" ;;
   PermissionRequest) CONTROL_EVENT="permission-requested" ;;
   Stop)              CONTROL_EVENT="turn-stopped" ;;
+  # Claude ends a turn that an API error stopped (a usage limit among them)
+  # with StopFailure instead of Stop (2.1.333, Stage F1 0p).
+  StopFailure)       CONTROL_EVENT="turn-failed" ;;
   SessionEnd)        CONTROL_EVENT="session-ended" ;;
   *) echo '{}'; exit 0 ;;
 esac
@@ -65,7 +69,7 @@ HUB_CONTROLLER_SECONDS=0.6
 # lost; its close request is re-emitted at the next Stop.
 HUB_LIFECYCLE_SECONDS=3
 case "$CONTROL_EVENT" in
-  session-start|turn-stopped|session-ended) HUB_CONTROLLER_SECONDS="$HUB_LIFECYCLE_SECONDS" ;;
+  session-start|turn-stopped|turn-failed|session-ended) HUB_CONTROLLER_SECONDS="$HUB_LIFECYCLE_SECONDS" ;;
 esac
 
 # Forward only the clipped permission summary and the whole Stop message,
@@ -75,7 +79,7 @@ esac
 # for those events so ordinary output does not hide boundary identity. Oversized
 # or failed callbacks remain unverified until a new turn after observed idle.
 HUB_READ_CHARS=4096
-if [[ -n "$HUB_SESSION" && ( "$CONTROL_EVENT" == "turn-stopped" || "$CONTROL_EVENT" == "tool-started" || "$CONTROL_EVENT" == "tool-completed" || "$CONTROL_EVENT" == "permission-requested" ) ]]; then
+if [[ -n "$HUB_SESSION" && ( "$CONTROL_EVENT" == "turn-stopped" || "$CONTROL_EVENT" == "turn-failed" || "$CONTROL_EVENT" == "tool-started" || "$CONTROL_EVENT" == "tool-completed" || "$CONTROL_EVENT" == "permission-requested" ) ]]; then
   HUB_READ_CHARS=262144
 fi
 INPUT=""
@@ -120,10 +124,11 @@ if command -v jq >/dev/null 2>&1 && [[ -n "$INPUT" ]]; then
   # hub session to its new conversation, a nested `claude -p` ("startup") may not (F6).
   [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "session-start" && "$HOOK_SOURCE" =~ ^[a-z]{1,16}$ ]] || HOOK_SOURCE=""
 fi
-# Stop alone supplies display text from exactly one whole JSON object. A NUL
-# delimiter preserves trailing newlines without adding any bytes to the message.
-# Bash cannot hold NULs; removing them agrees with the shared redaction rule.
-if [[ "$CONTROL_EVENT" == "turn-stopped" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
+# Stop and StopFailure alone supply display text from exactly one whole JSON
+# object. A NUL delimiter preserves trailing newlines without adding any bytes
+# to the message. Bash cannot hold NULs; removing them agrees with the shared
+# redaction rule.
+if [[ ( "$CONTROL_EVENT" == "turn-stopped" || "$CONTROL_EVENT" == "turn-failed" ) && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
     && command -v jq >/dev/null 2>&1; then
   IFS= read -r -d '' HOOK_SAID < <(printf '%s' "$INPUT" | jq -j -s '
     select(length == 1) | .[0] | select(type == "object")
@@ -145,6 +150,14 @@ if [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "permission-requested" && -z "$IN
                      // .tool_input.description // .tool_input) | if type == "string" then . else tojson end)
           else "" end))
     | .[0:300] | gsub("[\u0000-\u001f\u007f]"; " ")' 2>/dev/null || true)"
+fi
+# StopFailure's typed error (rate_limit, model_not_found, ...): one lowercase
+# token from a whole payload, else nothing; the hub records the turn as failed
+# either way. Display text never stands in for it.
+FAILURE_ERROR=""
+if [[ "$CONTROL_EVENT" == "turn-failed" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] && command -v jq >/dev/null 2>&1; then
+  FAILURE_ERROR="$(printf '%s' "$INPUT" | jq -r 'select(type == "object") | .error | select(type == "string")' 2>/dev/null || true)"
+  [[ "$FAILURE_ERROR" =~ ^[a-z][a-z0-9_]{0,39}$ ]] || FAILURE_ERROR=""
 fi
 # The harness's own guard against chained Stop blocks. Only a payload that was
 # read whole and parsed as an object can prove the guard is off; an absent,
@@ -206,6 +219,7 @@ if [[ -n "$HUB_SESSION" ]]; then
     [[ -z "$PERMISSION_TEXT" ]] || HUB_ARGS+=(--text "$PERMISSION_TEXT")
     [[ -z "$STOP_HOOK_ACTIVE" ]] || HUB_ARGS+=(--stop-hook-active)
     [[ -z "$BACKGROUND_TASKS" ]] || HUB_ARGS+=(--background-tasks "$BACKGROUND_TASKS")
+    [[ -z "$FAILURE_ERROR" ]] || HUB_ARGS+=(--error "$FAILURE_ERROR")
     HUB_RC=0
     if [[ "$HOOK_SAID_STDIN" == 1 ]]; then
       HUB_RESPONSE="$(

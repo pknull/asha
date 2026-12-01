@@ -999,6 +999,10 @@ EOF
 jq -e '.hooks.PostToolUseFailure[] | select(._asha_harnesses == ["claude"])
     | any(.hooks[]?; (.command // "") | endswith("control-event.sh PostToolUseFailure"))' "$HOOKS" >/dev/null 2>&1 \
   || CONTROL_REACHABLE=0
+# Stage F1: Claude ends an API-failed turn with StopFailure instead of Stop.
+jq -e '.hooks.StopFailure[] | select(._asha_harnesses == ["claude"])
+    | any(.hooks[]?; (.command // "") | endswith("control-event.sh StopFailure"))' "$HOOKS" >/dev/null 2>&1 \
+  || CONTROL_REACHABLE=0
 [[ $CONTROL_REACHABLE -eq 1 ]] \
   && ok "Control event handler is reachable from every registered native event" \
   || fail "Control event handler is reachable from every registered native event"

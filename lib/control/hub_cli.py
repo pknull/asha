@@ -381,6 +381,7 @@ def dispatch(argv, *, env):
                                 help='background tasks the native Stop reported still running, WebSocket '
                                      'monitors left out (#99, #151)')
             parser.add_argument('--source', help='native SessionStart payload source; clear may rebind the session (F6)')
+            parser.add_argument('--error', help="Claude StopFailure's typed error, such as rate_limit (turn-failed only)")
             # Accepted and ignored for one release (D11): hooks in live Rooms still pass them.
             for obsolete in ('--tool-kind', '--tool-token', '--sequence', '--sequence-pane', '--order', '--attempts'):
                 parser.add_argument(obsolete, help=argparse.SUPPRESS)
@@ -550,7 +551,7 @@ def dispatch(argv, *, env):
                 result = hub.report(state=args.state, body=args.text, native_id=args.native_id)
             else:
                 said = None
-                if args.event == 'turn-stopped' and env.get('ASHA_HOOK_SAID_STDIN') == '1':
+                if args.event in {'turn-stopped', 'turn-failed'} and env.get('ASHA_HOOK_SAID_STDIN') == '1':
                     chunks, remaining = [], 262144
                     while remaining:
                         chunk = sys.stdin.buffer.read(remaining)
@@ -561,7 +562,7 @@ def dispatch(argv, *, env):
                     said = b''.join(chunks).decode('utf-8', errors='replace')
                 result = hub.observe(args.event, body=args.text, native_id=args.native_id, cwd=args.cwd,
                                      background_tasks=args.background_tasks, emitted_at=args.emitted_at,
-                                     source=args.source, said=said)
+                                     source=args.source, said=said, error=args.error)
                 if result.get('observation') == 'ignored':
                     from .session_hub import record_loss
                     record_loss(config, env, event=args.event, reason='stale-skip', native_id=args.native_id,

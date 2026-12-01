@@ -142,6 +142,17 @@
           }
         ]
       }
+    ],
+    "StopFailure": [
+      {
+        "_asha_harnesses": ["claude"],
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/handlers/control-event.sh StopFailure"
+          }
+        ]
+      }
     ]
   }
 }

@@ -6,6 +6,7 @@ observations and messages; missing observations never gate harness execution.
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 import uuid
@@ -33,7 +34,9 @@ SCHEMA = (
 )
 EVENTS = {'session-start': 'idle', 'prompt-submitted': 'working', 'tool-started': 'working',
           'tool-completed': 'working', 'permission-requested': 'needs-input',
-          'turn-stopped': 'idle', 'session-ended': 'exited'}
+          'turn-stopped': 'idle', 'turn-failed': 'idle', 'session-ended': 'exited'}
+# Claude StopFailure's typed error (Stage F1): one lowercase token, never display text.
+FAILURE_ERROR = re.compile(r'[a-z][a-z0-9_]{0,39}')
 # Upper bound on the background task count a Stop may report (#99). A Stop
 # that listed outstanding background work proved a wake-up is owed, so the
 # five-minute staleness rules (dashboard demotion, close "needs attach") wait
@@ -148,8 +151,20 @@ def _observed(row, now):
     native = row.get('native_activity')
     if native == 'working' and now - stamp > closure.STALE_OBSERVATION_SECONDS and not waiting_on_background(row):
         return 'unknown', 'unknown', 'No recent observation; the harness may still be working'
+    failure = current_failure(row)
+    if native == 'idle' and failure:
+        # The pane is idle at its prompt (close still treats it so); the turn itself failed.
+        return 'waiting', 'failed', f"Turn failed: {failure['error']}"
     observed = OBSERVED.get(native, 'unknown')
     return observed, native if observed != 'unknown' else 'unknown', row.get('reason')
+
+
+def current_failure(row):
+    """The StopFailure that ended this generation's latest turn, or None once any later hook event applied."""
+    failure = row.get('native_failure') or {}
+    if failure.get('generation') != row.get('generation') or row.get('native_observed_at') is None:
+        return None
+    return failure if failure.get('at', 0) >= row['native_observed_at'] else None
 
 
 def _present_axes(row):
@@ -173,6 +188,9 @@ def _present_axes(row):
     if asking or state == 'needs-input':
         row['question'] = (row.get('asks') if asking else None) or report.get('text')
         row.update(activity='needs-input', reason=row['question'] or row.get('reason') or 'Input requested')
+    elif state == 'finished' and row['activity'] == 'failed' and current_failure(row):
+        # The turn after (or ending) the report failed: show the failure, never a running worker.
+        row['reported_activity'] = 'finished'
     elif state == 'finished':
         row['reason'] = report.get('text') or 'Reported finished'
         if row['observed'] == 'working' or (row['observed'] == 'waiting' and not settled(row)):
@@ -1367,15 +1385,15 @@ class Hub:
         return row
 
     def observe(self, event, *, native_id=None, state=None, body=None, cwd=None, background_tasks=None,
-                emitted_at=None, source=None, said=None):
+                emitted_at=None, source=None, said=None, error=None):
         """A native hook event (the observed axis), or with no event a worker report (the report axis)."""
         if not event:
             if emitted_at is not None:
                 raise StoreError('emitted-at is hook evidence; worker reports do not carry it')
             if said is not None:
                 raise StoreError('said is hook evidence; worker reports do not carry it')
-            if cwd is not None or background_tasks is not None or source is not None:
-                raise StoreError('cwd, background tasks and source are hook evidence; worker reports do not carry them')
+            if cwd is not None or background_tasks is not None or source is not None or error is not None:
+                raise StoreError('cwd, background tasks, source and error are hook evidence; worker reports do not carry them')
             return self._report(self.bound_actor(), state, body, native_id=native_id)
         actor = self.actor()
         with self._observation_lock(actor['session_id']):
@@ -1383,7 +1401,8 @@ class Hub:
             if row['generation'] != actor['generation'] or row['lifecycle'] not in ACTIVE_LIFECYCLES:
                 raise StoreError('stale or inactive session reporter')
             return self._observe(row, event, native_id=native_id, body=body, cwd=cwd,
-                                 background_tasks=background_tasks, emitted_at=emitted_at, source=source, said=said)
+                                 background_tasks=background_tasks, emitted_at=emitted_at, source=source, said=said,
+                                 error=error)
 
     @staticmethod
     def _skipped(row, emitted_at):
@@ -1397,7 +1416,7 @@ class Hub:
         return emitted_at is not None and stored is not None and 0 < stored - emitted_at <= STALE_REPORT_SECONDS
 
     def _observe(self, row, event, *, native_id, body=None, cwd=None, background_tasks=None, emitted_at=None,
-                 source=None, said=None):
+                 source=None, said=None, error=None):
         """Apply one hook event to the observed axis; it never writes the report axis.
 
         Only a native prompt touches the report: it clears a needs-input report
@@ -1415,6 +1434,10 @@ class Hub:
         if source is not None and (event != 'session-start' or type(source) is not str
                                    or not source.isascii() or not source.isalpha() or len(source) > 16):
             raise StoreError('invalid session-start source')
+        if error is not None and (event != 'turn-failed' or type(error) is not str or not FAILURE_ERROR.fullmatch(error)):
+            raise StoreError('invalid turn failure error')
+        if event == 'turn-failed' and row['harness'] != 'claude':
+            raise StoreError('turn-failed comes only from a Claude StopFailure hook')
         rebinding = None
         if native_id:
             native_id = _native_id(native_id)
@@ -1439,9 +1462,12 @@ class Hub:
                        if event == 'turn-stopped' and not outstanding else None,
                        # A native permission request names what it asks for (#101).
                        asks=text(body, 'permission request', 16000) if event == 'permission-requested' and body else None)
-        if event == 'turn-stopped':
+        if event in {'turn-stopped', 'turn-failed'}:
             excerpt = _said_text(said)
             changes['last_said'] = dict(text=excerpt, at=now) if excerpt else None
+        if event == 'turn-failed':
+            # Stage F1: kept as history; current only until the next hook event (current_failure).
+            changes['native_failure'] = dict(error=error or 'unknown', at=now, generation=row['generation'])
         if emitted_at is not None:
             changes['native_emitted_at'] = emitted_at
         if event == 'prompt-submitted':

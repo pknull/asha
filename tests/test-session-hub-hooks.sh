@@ -774,6 +774,54 @@ else
   fail "without stdbuf the fallback read still keeps a held-open Stop payload ($(captured) -> ${OUT:0:40})"
 fi
 
+echo "--- StopFailure: a turn ended by an API error (Stage F1) ---"
+# Claude 2.1.333 fires StopFailure, not Stop, when an API error ends a turn
+# (0p, 2026-12-01). Its typed error is forwarded; its message rides standard input.
+FAIL_PAYLOAD='{"session_id":"native-fail","hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"You have hit your limit, resets 3pm"}'
+OUT="$(run_control StopFailure "$FAIL_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" ASHA_HUB_GENERATION=1 \
+  CONTROL_STUB_OUTPUT='{"decision":"block","reason":"close request: save Memory"}')"
+if [[ "$(captured)" == "control session event --event turn-failed --native-id native-fail --error rate_limit" ]]; then
+  ok "StopFailure reaches Control as turn-failed with its typed error"
+else
+  fail "StopFailure reaches Control as turn-failed with its typed error ($(captured))"
+fi
+assert_frozen_argv 'control session event --event turn-failed --native-id native-fail --error rate_limit'
+if [[ "$(cat "$CAPTURE.flag")" == 'set:1' && "$(cat "$CAPTURE.stdin")" == 'You have hit your limit, resets 3pm' ]]; then
+  ok "StopFailure carries the last message on standard input, never argv"
+else
+  fail "StopFailure carries the last message on standard input, never argv ($(cat "$CAPTURE.flag"))"
+fi
+if [[ "$OUT" == '{}' ]]; then
+  ok "StopFailure never relays a block decision"
+else
+  fail "StopFailure never relays a block decision ($OUT)"
+fi
+BAD_ERRORS=""
+for payload in '{"session_id":"native-fail","error":"Rate Limit"}' '{"session_id":"native-fail","error":["rate_limit"]}' \
+               '{"session_id":"native-fail","error":"rate_limit\nx"}' '{"session_id":"native-fail"}' 'not json'; do
+  run_control StopFailure "$payload" ASHA_HUB_SESSION_ID="$HUB_ID" ASHA_HUB_GENERATION=1 >/dev/null
+  [[ "$(captured)" == "control session event --event turn-failed"* && "$(captured)" != *--error* ]] \
+    || BAD_ERRORS="$BAD_ERRORS [$payload -> $(captured)]"
+done
+if [[ -z "$BAD_ERRORS" ]]; then
+  ok "a missing or malformed StopFailure error is not forwarded, and the turn still ends failed"
+else
+  fail "a missing or malformed StopFailure error is not forwarded, and the turn still ends failed ($BAD_ERRORS)"
+fi
+run_control StopFailure '{"session_id":"native-fail","error":"rate_limit_v2"}' ASHA_HUB_SESSION_ID="$HUB_ID" ASHA_HUB_GENERATION=1 >/dev/null
+if [[ "$(captured)" == "control session event --event turn-failed --native-id native-fail --error rate_limit_v2" ]]; then
+  ok "a StopFailure error token may carry digits"
+else
+  fail "a StopFailure error token may carry digits ($(captured))"
+fi
+run_control Stop '{"session_id":"native-x","error":"rate_limit","stop_hook_active":false}' \
+  ASHA_HUB_SESSION_ID="$HUB_ID" ASHA_HUB_GENERATION=1 >/dev/null
+if [[ "$(captured)" != *--error* ]]; then
+  ok "only StopFailure forwards an error"
+else
+  fail "only StopFailure forwards an error ($(captured))"
+fi
+
 echo "--- the retired managed-task consumer reaches nothing ---"
 
 # `asha control event` left with the task substrate (L-b): a managed-task

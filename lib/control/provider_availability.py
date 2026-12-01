@@ -17,7 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .database import DATABASE_NAME
+from .database import ControlDatabase, DATABASE_NAME
 from .record_registry import RecordRegistry
 from .store import StoreError
 
@@ -34,13 +34,13 @@ def read(config, env, *, live=False, now=None, timeout=LIVE_TIMEOUT):
     now = time.time() if now is None else now
     harnesses = {harness: {"quota_failure": None, "stated_reset_ahead": None, "warning": None} for harness in HARNESSES}
     if (config.tasks_dir.parent / DATABASE_NAME).exists():
-        from .session_store import SessionStore, SessionsUninitialized
-        try:
-            with SessionStore(config) as sessions, sessions.db.transaction() as c:
+        with ControlDatabase(config, busy_timeout=2) as db, db.transaction() as c:
+            tables = {row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if {"managed_sessions", "session_events", "records"} <= tables:
                 _quota_failures(c, harnesses, now)
                 _warnings(c, harnesses, now)
-        except SessionsUninitialized:
-            pass
+            if "hub_sessions" in tables:
+                _terminal_failures(c, harnesses, now)
     if live:
         harnesses["codex"]["live"] = codex_live(env, timeout=timeout)
     return {"contract": CONTRACT, "read_at": now, "harnesses": harnesses}
@@ -83,6 +83,29 @@ def _quota_failures(c, harnesses, now):
                 and (ahead is None or reset > ahead["retry_not_before"])):
             harnesses[harness]["stated_reset_ahead"] = {key: fact[key] for key in (
                 "session_id", "turn_id", "recorded_at", "age_seconds", "retry_not_before", "reset_source", "provenance")}
+
+
+def _terminal_failures(c, harnesses, now):
+    """Claude terminal rows: a StopFailure whose typed error is rate_limit. It states no reset;
+    ``current`` says whether any later hook event has applied in that pane since."""
+    from .session_hub import current_failure
+    for harness in HARNESSES:
+        row = c.execute("""SELECT session_id, payload FROM hub_sessions
+                           WHERE json_extract(payload,'$.harness')=? AND json_extract(payload,'$.transport')='terminal'
+                           AND json_extract(payload,'$.native_failure.error')='rate_limit'
+                           ORDER BY json_extract(payload,'$.native_failure.at') DESC LIMIT 1""", (harness,)).fetchone()
+        if row is None:
+            continue
+        payload = json.loads(row[1])
+        at = payload["native_failure"]["at"]
+        current = harnesses[harness]["quota_failure"]
+        if current is not None and (current["recorded_at"] or 0) >= at:
+            continue
+        harnesses[harness]["quota_failure"] = {
+            "session_id": row[0], "turn_id": None, "recorded_at": at, "age_seconds": round(now - at),
+            "reason": "rate_limit", "retry_not_before": None, **_reset_facts(None, now), "reset_source": None,
+            "recovery_state": None, "current": bool(current_failure(payload)),
+            "provenance": "terminal StopFailure hook"}
 
 
 def _warnings(c, harnesses, now):
