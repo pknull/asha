@@ -18,6 +18,8 @@ REASONS = {"rate_limit", "authentication_failed", "billing_error", "invalid_requ
 SOURCES = {
     "claude": {"rate_limit_event", "assistant_error", "result_status", "result_reason"},
     "codex": {"turn_status", "turn_error", "rate_limits_updated"},
+    # pi-acp reports every Pi turn end_turn; Pi's own session file records failures (R12).
+    "pi": {"session_record"},
 }
 # Codex account/rateLimits/updated windows state a reset, never a failure: they
 # supply retry_not_before to a typed Codex rate_limit rejection in the same turn
