@@ -23,7 +23,8 @@ class PiControlTests(unittest.TestCase):
         selection = normalize('pi', 'terminal', 'ollama/model:12b', 'low')
         self.assertEqual(room_launch_argv(ROOT, 'pi', '-literal prompt', selection=selection, resume_id='native-id'),
                          [str(ROOT/'bin/asha'), 'pi', '--model', 'ollama/model:12b', '--thinking', 'low', '--session', 'native-id', '--', '-literal prompt'])
-        self.assertFalse(CAPABILITIES['pi']['managed'])
+        # Structured Pi is opt-in over ACP (Stage 2); the default stays a terminal pane.
+        self.assertEqual((CAPABILITIES['pi']['managed'], CAPABILITIES['pi']['transport']), (True, 'acp-stdio'))
         with self.assertRaises(StoreError): normalize('pi', 'terminal', effort='unknown')
 
     def test_unattended_worker_skips_the_project_trust_prompt(self):

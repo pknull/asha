@@ -41,7 +41,10 @@ CAPABILITIES = {
               "transport": "app-server-stdio", "actor_tools": True},
     "copilot": {"managed": False, "reason": "no verified managed adapter"},
     "opencode": {"managed": False, "reason": "no verified managed adapter"},
-    "pi": {"managed": False, "reason": "Pi supports terminal sessions only; RPC adapter not implemented"},
+    # Opt-in structured Pi through pi-acp (ACP v1) on the local model; terminal by default.
+    "pi": {"managed": True, "events": True, "resume": True, "tested_version": "pi-acp 0.0.35, pi 1.7.0",
+           "steer": False, "native_approval_response": True, "consumption_receipt": False,
+           "transport": "acp-stdio"},
 }
 
 
@@ -113,11 +116,46 @@ def decode_claude(value):
         yield "progress", {"subtype": str(value.get("subtype", "unknown"))[:200]}
 
 
+def _group_members(pgid):
+    """Live processes of a process group other than its leader, from /proc."""
+    from .harness import HarnessError, _process_stat_fields
+    members = []
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit() or int(entry.name) == pgid:
+            continue
+        try:
+            fields = _process_stat_fields(int(entry.name))
+        except HarnessError:
+            continue
+        if fields is not None and fields[0] not in {b"Z", b"X"} and fields[2] == str(pgid).encode():
+            members.append(int(entry.name))
+    return members
+
+
+def _signal_member(pid, pgid, signum):
+    """Signal ``pid`` only while it is still in ``pgid``; the pidfd pins it against reuse."""
+    from .harness import HarnessError, _process_stat_fields
+    try:
+        handle = os.pidfd_open(pid)
+    except (ProcessLookupError, OSError):
+        return
+    try:
+        fields = _process_stat_fields(pid)
+        if fields is not None and fields[2] == str(pgid).encode():
+            signal.pidfd_send_signal(handle, signum)
+    except (HarnessError, ProcessLookupError):
+        pass
+    finally:
+        os.close(handle)
+
+
 class JsonLineTransport:
     """Drain input, output and stderr concurrently, with bounded memory and lifetime."""
     def __init__(self, argv, *, cwd, env, timeout=1800, structured=None, permission_timeout=86400):
         self.argv, self.cwd, self.env, self.timeout = argv, cwd, env, timeout
         self.permission_timeout = permission_timeout
+        # Graceful protocols only: the wait for a cancelled response, then for the group to exit.
+        self.cancel_grace, self.settle_grace = 5.0, 3.0
         self.on_spawn = lambda pid: None
         self.structured = "--input-format" in argv if structured is None else structured
         self.native_id = None
@@ -149,6 +187,7 @@ class JsonLineTransport:
         permission_wait = 0.0
         terminal = False
         exited_at = None
+        stopping = None  # (reason, grace end) once a graceful protocol is asked to stop
         try:
             self.on_spawn(process.pid)
             os.write(release_fd, b"1")
@@ -161,15 +200,26 @@ class JsonLineTransport:
                 selector.register(stream, flag, name)
             while selector.get_map():
                 now = time.monotonic()
-                if protocol and protocol.requests:
-                    elapsed = now - previous_tick
-                    deadline += elapsed
-                    permission_wait += elapsed
-                    if permission_wait >= self.permission_timeout:
-                        raise StoreError("native permission decision deadline exceeded")
-                previous_tick = now
-                if cancelled() or now >= deadline:
-                    raise StoreError("session cancelled or turn deadline exceeded")
+                reason = None
+                if stopping is None:
+                    if protocol and protocol.requests:
+                        elapsed = now - previous_tick
+                        deadline += elapsed
+                        permission_wait += elapsed
+                        if permission_wait >= self.permission_timeout:
+                            reason = "native permission decision deadline exceeded"
+                    previous_tick = now
+                    if reason is None and (cancelled() or now >= deadline):
+                        reason = "session cancelled or turn deadline exceeded"
+                if reason is not None:
+                    # STAGE0 change 5: ask the agent to stop its own work (Pi
+                    # stops its detached shells) before any signal.
+                    if (not getattr(protocol, "graceful_stop", False) or process.stdin.closed
+                            or not protocol.begin_cancel()):
+                        raise StoreError(reason)
+                    stopping = (reason, now + self.cancel_grace)
+                if stopping is not None and (protocol.cancel_settled or now >= stopping[1]):
+                    raise StoreError(stopping[0])
                 if protocol and not process.stdin.closed:
                     protocol.poll()
                     registered = process.stdin in [key.fileobj for key in selector.get_map().values()]
@@ -240,6 +290,8 @@ class JsonLineTransport:
             # retain the leader until the owned process group has been stopped.
             if protocol and not process.stdin.closed:
                 process.stdin.close()
+            if stopping is not None:
+                raise StoreError(stopping[0])  # the agent exited during its cancel grace
             if not terminal:
                 # The status alone is safe to retain (stderr may hold
                 # credentials); 127 is the launcher's missing executable.
@@ -257,6 +309,8 @@ class JsonLineTransport:
                 if cancelled() or time.monotonic() >= deadline:
                     raise StoreError("session cancelled or turn deadline exceeded")
                 time.sleep(0.05)
+            if getattr(protocol, "graceful_stop", False):
+                self._settle_safely(process)  # STAGE0 U: Pi may still be stopping its shells
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -272,6 +326,8 @@ class JsonLineTransport:
                 os.close(release_fd)
             selector.close()
             if process.returncode is None:
+                if getattr(protocol, "graceful_stop", False):
+                    self._settle_safely(process)
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
                     until = time.monotonic() + 3
@@ -286,6 +342,40 @@ class JsonLineTransport:
             for stream in (process.stdin, process.stdout, process.stderr):
                 if not stream.closed:
                     stream.close()
+
+    def _settle_safely(self, process):
+        # Best effort: the group kill that follows must run whatever happens here.
+        try:
+            self._settle(process)
+        except Exception:
+            pass
+
+    def _settle(self, process):
+        """Let the agent's process group exit on its own, then SIGTERM its members one by one.
+
+        A group SIGTERM also reaches session_child, which answers it with an
+        immediate group SIGKILL, so an agent's own SIGTERM cleanup (Pi stopping
+        its detached shells) could never run. Members are signalled through
+        pidfds and never include the leader; the caller's group kill follows.
+        """
+        if not process.stdin.closed:
+            process.stdin.close()  # pi-acp stops Pi and exits on end of input
+        for attempt in range(2):
+            until = time.monotonic() + self.settle_grace
+            while time.monotonic() < until:
+                for stream in (process.stdout, process.stderr):
+                    if not stream.closed:
+                        try:
+                            os.read(stream.fileno(), 65536)  # never let a full pipe hold the agent
+                        except (BlockingIOError, OSError):
+                            pass
+                if (os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                        and not _group_members(process.pid)):
+                    return
+                time.sleep(0.05)
+            if attempt == 0:
+                for pid in _group_members(process.pid):
+                    _signal_member(pid, process.pid, signal.SIGTERM)
 
     @property
     def input_not_submitted(self):
@@ -326,6 +416,21 @@ class CodexTransport(JsonLineTransport):
         return CodexProtocol(prompt, cwd=str(self.cwd), actor=getattr(self, 'actor', None),
                              native_settings=getattr(self, 'native_settings', False),
                              model=selection.get('model'), effort=selection.get('effort'), **self.protocol_options())
+
+
+class AcpTransport(JsonLineTransport):
+    """An Agent Client Protocol agent over stdio; ``profile`` names the agent (acp_pi.PiProfile)."""
+    def __init__(self, argv, **kwargs):
+        if kwargs.get("structured") is False:
+            raise StoreError("ACP agents require the structured transport")
+        super().__init__(argv, **{**kwargs, "structured": True})
+        self.profile = None
+
+    def make_protocol(self, prompt):
+        from .acp_protocol import AcpProtocol
+        if self.profile is None:
+            raise StoreError("ACP transport has no agent profile")
+        return AcpProtocol(prompt, profile=self.profile, cwd=str(self.cwd), **self.protocol_options())
 
 
 def codex_argv(root: Path, *, native_settings=False):

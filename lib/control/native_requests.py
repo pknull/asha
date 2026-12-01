@@ -203,8 +203,12 @@ class NativeRequests:
         from .session_store import text
         text(provider_request_id, "provider request ID", 512)
         codex = isinstance(payload, dict) and payload.get("protocol") == "codex-app-server-v2"
+        acp = isinstance(payload, dict) and payload.get("protocol") == "acp-v1"
         if codex:
             from .codex_native import describe
+            kind, question = describe(payload)
+        elif acp:
+            from .acp_native import describe
             kind, question = describe(payload)
         else:
             if not isinstance(payload, dict) or payload.get("subtype") != "can_use_tool" or not isinstance(payload.get("input"), dict):
@@ -235,8 +239,13 @@ class NativeRequests:
             session = self._active(c, sid, generation, turn)
             if not session["native_id"]:
                 raise StoreError("native session identity is not established")
-            if session["harness"] != ("codex" if codex else "claude"):
+            if session["harness"] != ("codex" if codex else payload["profile"] if acp else "claude"):
                 raise StoreError("native request belongs to another provider")
+            if acp:
+                from .acp_protocol import request_key
+                if (payload["params"]["sessionId"] != session["native_id"]
+                        or provider_request_id != request_key(payload["rpc_id"])):
+                    raise StoreError("ACP native request belongs to another provider or session")
             if codex:
                 from .codex_protocol import request_key
                 if (session["harness"] != "codex" or payload["params"]["threadId"] != session["native_id"]
@@ -344,6 +353,9 @@ class NativeRequests:
                 if request["payload"]["request"].get("protocol") == "codex-app-server-v2":
                     from .codex_native import frame as codex_frame
                     frame = codex_frame(request)
+                elif request["payload"]["request"].get("protocol") == "acp-v1":
+                    from .acp_native import frame as acp_frame
+                    frame = acp_frame(request)
                 else:
                     decision = {"behavior": request["answer"]}
                     if request["answer"] == "allow":

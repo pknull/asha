@@ -474,8 +474,11 @@ class Hub:
             raise StoreError('profile must be worker or room')
         from .harness import validate_harness
         validate_harness(harness)
-        if transport not in {'terminal', 'structured'} or (transport == 'structured' and harness not in {'claude', 'codex'}):
-            raise StoreError('structured execution is supported only for Claude and Codex')
+        if transport not in {'terminal', 'structured'} or (transport == 'structured' and harness not in {'claude', 'codex', 'pi'}):
+            raise StoreError('structured execution is supported only for Claude, Codex and Pi')
+        if transport == 'structured' and harness == 'pi' and (model is not None or effort is not None):
+            # Keeper, 2026-12-01: structured Pi runs the local Ollama default model only.
+            raise StoreError('structured Pi runs the local default model; omit --model and --effort')
         if transport == 'structured' and profile != 'worker':
             raise StoreError('Rooms use interactive terminal sessions')
         from .session_selection import normalize

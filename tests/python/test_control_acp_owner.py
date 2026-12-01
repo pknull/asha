@@ -1,0 +1,235 @@
+"""Structured Pi wired into Control: the launch gate, owner turns, chair requests and recovery.
+
+The owner runs real turns against tests/fixtures/fake_acp_agent.py, installed
+as `pi-acp` on PATH, through the real transport, process group and request
+custody. The fake keeps a Pi-format session file under its scratch HOME.
+"""
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from lib.control.config import load_config
+from lib.control.session_store import SessionStore
+from lib.control.store import StoreError
+from tests.python.test_control_launch_defaults import LaunchFixture
+
+ROOT = Path(__file__).resolve().parents[2]
+AGENT = ROOT / "tests" / "fixtures" / "fake_acp_agent.py"
+
+
+class PiLaunchGateTests(LaunchFixture):
+    def test_structured_pi_is_opt_in_and_creates_a_managed_pi_session(self):
+        row = self.hub.launch(project=str(self.project), prompt='Sort the pebbles', harness='pi',
+                              transport='structured')
+        self.assertEqual(row['transport'], 'structured')
+        with SessionStore(self.config) as sessions:
+            self.assertEqual(sessions.get(row['session_id'])['harness'], 'pi')
+        self.assertEqual(self.tmux.created, [])
+        self.owner_start.assert_called_once()
+
+    def test_a_pi_launch_without_a_transport_stays_a_terminal_pane(self):
+        code, out, err = self.launch_cli('--harness', 'pi')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out)['transport'], 'terminal')
+        self.assertEqual(len(self.tmux.created), 1)
+        self.owner_start.assert_not_called()
+
+    def test_structured_pi_selects_no_model_or_effort(self):
+        for options in ({'model': 'google/gemini-2.5-pro'}, {'model': 'ollama/gemma4:12b-opencode-128k'},
+                        {'effort': 'high'}):
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(StoreError, 'local default model'):
+                    self.hub.launch(project=str(self.project), prompt='Sort the pebbles', harness='pi',
+                                    transport='structured', **options)
+                self.assert_nothing_created()
+
+    def test_copilot_and_opencode_have_no_structured_adapter(self):
+        for harness in ('copilot', 'opencode'):
+            with self.subTest(harness=harness):
+                with self.assertRaisesRegex(StoreError, 'supported only for Claude, Codex and Pi'):
+                    self.hub.launch(project=str(self.project), prompt='Sort the pebbles', harness=harness,
+                                    transport='structured')
+                self.assert_nothing_created()
+
+
+class PiOwnerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        home, self.project, binaries = root / "home", root / "project", root / "bin"
+        for directory in (home, self.project, binaries):
+            directory.mkdir()
+        for name, body in (("pi-acp", f'exec "{sys.executable}" "{AGENT}" "$@"\n'), ("pi", "exit 0\n")):
+            path = binaries / name
+            path.write_text("#!/bin/sh\n" + body)
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        self.log = root / "agent.log"
+        self.env = {"HOME": str(home), "ASHA_HOME": str(root / "asha"), "ASHA_CONFIG": str(root / "config.json"),
+                    "XDG_RUNTIME_DIR": str(root), "PATH": f"{binaries}:{os.environ['PATH']}",
+                    "PYTHONPATH": str(ROOT), "FAKE_ACP_LOG": str(self.log), "FAKE_ACP_ROOT": str(ROOT)}
+        self.config = load_config(self.env)
+        self.store = SessionStore(self.config, create=True)
+        self.addCleanup(self.store.close)
+        self.sid = self.store.create(cwd=str(self.project), prompt="Do the work", harness="pi")["session_id"]
+        self.generation = self.store.claim_owner(self.sid)["generation"]
+        self.addCleanup(self.kill_shells)
+
+    def entries(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def kill_shells(self):
+        import signal
+        for entry in self.entries():
+            if "shell" in entry and isinstance(entry["shell"], int):
+                try:
+                    os.killpg(entry["shell"], signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
+    def turn(self, store=None, factory=None, **fake):
+        from lib.control.sessions import run_turn
+        store = store or self.store
+        message = store.claim_turn(self.sid, self.generation)
+        env = {**self.env, **{"FAKE_ACP_" + key.upper(): value for key, value in fake.items()}}
+        run_turn(store, store.get(self.sid), message, env=env, root=ROOT, transport_factory=factory)
+
+    def received(self):
+        return [e["received"] for e in self.entries() if e.get("role") == "adapter" and "received" in e]
+
+    def test_first_turn_then_a_follow_up_in_a_fresh_process_loads_the_session(self):
+        self.turn()
+        session = self.store.get(self.sid)
+        self.assertEqual((session["state"], session["native_id"]), ("idle", "fake-session"))
+        self.assertEqual(self.received()[:3], ["initialize", "session/new", "session/prompt"])
+        from lib.control.acp_protocol import PROMPT_PREFIX
+        prompt = next(e["prompt"] for e in self.entries() if "prompt" in e)
+        self.assertTrue(prompt.startswith(PROMPT_PREFIX))
+        self.store.enqueue(self.sid, "Now the follow-up", key="follow-up")
+        self.turn()
+        self.assertEqual(self.received()[3:6], ["initialize", "session/load", "session/prompt"])
+        session = self.store.get(self.sid)
+        self.assertEqual((session["state"], session["turns"]), ("idle", 2))
+        events = self.store.events(self.sid)["events"]
+        model = [e["payload"].get("model") for e in events if e["kind"] == "initialized"]
+        self.assertEqual(model, ["ollama/fake", "ollama/fake"])
+
+    def test_a_recorded_429_fails_the_turn_into_quota_recovery(self):
+        self.turn(record="error429")
+        session = self.store.get(self.sid)
+        self.assertEqual(session["state"], "failed")
+        recovery = session["recovery"]
+        self.assertEqual((recovery["category"], recovery["retry_not_before"]), ("quota", None))
+        self.assertEqual(recovery["provider_observation"]["provider"], "pi")
+        self.assertEqual(recovery["delivery"], "terminal-failure")
+
+    def test_a_question_from_the_model_shell_reaches_the_chair(self):
+        self.turn(mode="ask")
+        self.assertEqual([e.get("ask") for e in self.entries() if "ask" in e], [0])
+        requests = self.store.snapshot(self.sid)["requests"]
+        self.assertEqual([(r["kind"], r["question"]) for r in requests], [("clarification", "Which chapter?")])
+        self.assertEqual(self.store.get(self.sid)["state"], "waiting-input")
+
+    def start_owner(self):
+        """Run a permission turn in an owner thread; return once the request is pending."""
+        from lib.control.native_requests import NativeRequests
+        self.failures = []
+
+        def owner():
+            try:
+                with SessionStore(self.config) as store:
+                    self.turn(store=store, mode="permission")
+            except Exception as exc:  # surfaced by finish_owner
+                self.failures.append(exc)
+        self.thread = threading.Thread(target=owner)
+        self.thread.start()
+        until, request = time.monotonic() + 20, None
+        while request is None and time.monotonic() < until and self.thread.is_alive():
+            pending = [r for r in self.store.snapshot(self.sid)["requests"] if r["kind"] == "native-permission"]
+            request = pending[0] if pending else None
+            time.sleep(0.05)
+        self.assertIsNotNone(request, f"the permission request never reached Control: {self.failures}")
+        self.assertIn("Allow this exact pi request", request["question"])
+        return NativeRequests(self.store), request
+
+    def finish_owner(self):
+        self.thread.join(30)
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual(self.failures, [])
+
+    def test_a_permission_request_is_answered_with_the_chair_decision(self):
+        native, request = self.start_owner()
+        native.decide(request["request_id"], "deny", expected_digest=request["digest"])
+        self.finish_owner()
+        replies = [e["result"] for e in self.entries() if e.get("received") == "reply"]
+        self.assertEqual(replies, [{"outcome": {"outcome": "selected", "optionId": "no"}}])
+        self.assertEqual(native.get(request["request_id"])["response_state"], "submitted")
+        self.assertEqual(self.store.get(self.sid)["state"], "idle")
+
+    def test_the_chair_cannot_allow_an_acp_request_on_its_own_basis(self):
+        native, request = self.start_owner()
+        try:
+            with self.assertRaisesRegex(StoreError, "owner's decision"):
+                native.decide(request["request_id"], "allow", expected_digest=request["digest"], basis="own",
+                              reason="inside the project", profile="chair", harness="claude",
+                              session_id="00000000-0000-4000-8000-000000000000")
+        finally:
+            native.decide(request["request_id"], "allow", expected_digest=request["digest"])
+            self.finish_owner()
+        replies = [e["result"] for e in self.entries() if e.get("received") == "reply"]
+        self.assertEqual(replies, [{"outcome": {"outcome": "selected", "optionId": "yes"}}])
+
+    def test_a_turn_deadline_cancels_through_the_owner(self):
+        from lib.control.session_harness import AcpTransport
+
+        def short(argv, **kwargs):
+            transport = AcpTransport(argv, **{**kwargs, "timeout": 1.5})
+            transport.cancel_grace = transport.settle_grace = 1.0
+            return transport
+        with self.assertRaisesRegex(StoreError, "deadline"):
+            self.turn(factory=short, mode="hang")
+        self.assertIn("session/cancel", self.received())
+        session = self.store.get(self.sid)
+        self.assertEqual(session["state"], "failed")
+        self.assertEqual(session["recovery"]["delivery"], "uncertain")
+
+    def test_control_refuses_an_acp_request_for_another_session_id_or_agent(self):
+        from lib.control.native_requests import NativeRequests
+        turn = self.store.claim_turn(self.sid, self.generation)
+        self.store.observe(self.sid, self.generation, turn["turn_id"], "initialized", {"native_id": "s-1"})
+        params = {"sessionId": "s-1", "toolCall": {"toolCallId": "pi-ui-1", "title": "Confirm"},
+                  "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}
+        native = NativeRequests(self.store)
+        for key, payload, error in (
+                ("acp:0", {"protocol": "acp-v1", "profile": "pi", "rpc_id": 0,
+                           "params": {**params, "sessionId": "s-2"}}, "another provider or session"),
+                ("acp:1", {"protocol": "acp-v1", "profile": "pi", "rpc_id": 0, "params": params},
+                 "another provider or session"),
+                ("acp:0", {"protocol": "acp-v1", "profile": "copilot", "rpc_id": 0, "params": params},
+                 "another provider")):
+            with self.subTest(key=key, error=error):
+                with self.assertRaisesRegex(StoreError, error):
+                    native.open(self.sid, self.generation, turn["turn_id"], key, payload)
+        opened = native.open(self.sid, self.generation, turn["turn_id"], "acp:0",
+                             {"protocol": "acp-v1", "profile": "pi", "rpc_id": 0, "params": params})
+        self.assertEqual(opened["kind"], "native-permission")
+
+    def test_a_lost_owner_leaves_the_pi_turn_uncertain_not_replayed(self):
+        turn = self.store.claim_turn(self.sid, self.generation)
+        with mock.patch("lib.control.session_store.verify_process", return_value=False):
+            adopted = self.store.claim_owner(self.sid)
+        self.assertEqual(adopted["state"], "uncertain")
+        self.assertIsNone(self.store.claim_turn(self.sid, adopted["generation"]))
+        self.assertEqual(adopted["recovery"]["turn_id"], turn["turn_id"])
+        self.assertEqual(adopted["recovery"]["delivery"], "uncertain")
+
+
+if __name__ == "__main__":
+    unittest.main()

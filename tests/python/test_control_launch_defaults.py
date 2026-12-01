@@ -77,7 +77,7 @@ class DefaultTransportTests(LaunchFixture):
                 if expected is None:
                     self.assertEqual(code, 2)
                     self.assertEqual(out, '')
-                    self.assertEqual(err, 'asha control session: structured execution is supported only for Claude and Codex\n')
+                    self.assertEqual(err, 'asha control session: structured execution is supported only for Claude, Codex and Pi\n')
                     self.assertEqual(len(self.tmux.created), panes)
                     self.assertEqual(self.owner_start.call_count, owners)
                 else:
@@ -235,9 +235,8 @@ class LaunchBudgetTests(LaunchFixture):
             ({'harness': 'copilot'}, 'a terminal session has no turn budget'),
             ({'harness': 'opencode'}, 'a terminal session has no turn budget'),
             ({'transport': 'structured', 'profile': 'room'}, 'Rooms use interactive terminal sessions'),
-            ({'transport': 'structured', 'harness': 'pi'}, 'structured execution is supported only for Claude and Codex'),
-            ({'transport': 'structured', 'harness': 'copilot'}, 'structured execution is supported only for Claude and Codex'),
-            ({'transport': 'structured', 'harness': 'opencode'}, 'structured execution is supported only for Claude and Codex'),
+            ({'transport': 'structured', 'harness': 'copilot'}, 'structured execution is supported only for Claude, Codex and Pi'),
+            ({'transport': 'structured', 'harness': 'opencode'}, 'structured execution is supported only for Claude, Codex and Pi'),
         )
         for options, error in cases:
             with self.subTest(options=options):

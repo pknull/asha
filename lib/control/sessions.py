@@ -13,7 +13,7 @@ from pathlib import Path
 from .config import load_config
 from .database import DatabaseBusyError
 from .harness import SANDBOXED_HARNESSES
-from .session_harness import CAPABILITIES, ClaudeTransport, CodexTransport, claude_argv, codex_argv
+from .session_harness import CAPABILITIES, AcpTransport, ClaudeTransport, CodexTransport, claude_argv, codex_argv
 from .session_store import SessionStore, SessionsUninitialized, process_live
 from .store import StoreError, _directory_fd, _managed_start
 
@@ -153,11 +153,19 @@ def run_turn(store, session, message, *, env, root, transport_factory=None,
                                                              selection=selection)
             elif session["harness"] == "codex":
                 factory, argv = CodexTransport, codex_argv(root, native_settings=True)
+            elif session["harness"] == "pi":
+                from .acp_pi import launch
+                argv, additions = launch(child_env)
+                factory = AcpTransport
+                child_env.update(additions)
             else:
                 raise StoreError("harness has no supported managed adapter")
             transport = (transport_factory or factory)(argv, cwd=session["cwd"], env=child_env, timeout=turn_timeout)
             transport.native_settings = True
             transport.selection = selection
+            if session["harness"] == "pi":
+                from .acp_pi import PiProfile
+                transport.profile = PiProfile(cwd=session["cwd"], env=child_env)
             if session['harness'] == 'codex':
                 from .codex_actor import CodexActor
                 transport.actor = stack.enter_context(CodexActor(store.db.config, sid, generation, turn, env=child_env))
