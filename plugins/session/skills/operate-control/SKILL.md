@@ -79,24 +79,54 @@ fails on a usage limit too, relaunch it on Pi (`--harness pi`, no `--model`,
 so Pi's local default applies). This is the only case in which you change a
 job's harness or model on your own.
 
-**Recognise the limit on the row, never from prose.** Only a structured row
-records one: `session wait` returns `failed` and `session show ID --json`
-carries `recovery.category: "quota"`. Control writes that category only from a
-typed rejection with reason `rate_limit` (`lib/control/provider_recovery.py`):
-from Claude a rejected `rate_limit_event`, an assistant `rate_limit` error or
-API status 429; from Codex `usageLimitExceeded`, `rateLimitExceeded` or HTTP
-429. `recovery.provider_observation` names the provider and reason;
-`recovery.retry_not_before` is the reset time when Claude sent one, and is
-always `null` for Codex. Any other category (`billing`, `authentication`,
-`native-budget`, `provider`, `transport`, `cancelled`) is not a usage limit,
-and a terminal row records none, since no terminal hook carries a provider
-status: tell the Keeper instead of falling back.
+**Recognise the limit from a typed record, never from prose.**
+
+- A structured row: `session wait` returns `failed` and `session show ID
+  --json` carries `recovery.category: "quota"`. Control writes that category
+  only from a typed rejection with reason `rate_limit`
+  (`lib/control/provider_recovery.py`): from Claude a rejected
+  `rate_limit_event`, an assistant `rate_limit` error or API status 429; from
+  Codex `usageLimitExceeded`, `rateLimitExceeded` or HTTP 429.
+  `recovery.retry_not_before` is the reset the provider stated: Claude's
+  `rate_limit_event`, or for Codex the latest reset of an
+  `account/rateLimits/updated` window that was fully used in that turn. It is
+  `null` when neither arrived.
+- A terminal Claude row: `activity` reads `failed` and
+  `native_failure.error` is `rate_limit` (Claude's `StopFailure` hook, live
+  once the Keeper reinstalls Claude). It states no reset time.
+- Any other category or error (`billing`, `authentication`,
+  `native-budget`, `provider`, `transport`, `cancelled`; a terminal
+  `model_not_found`, `overloaded` or `server_error`) is not a usage limit: tell
+  the Keeper instead of falling back. Codex, Copilot, OpenCode and Pi terminal
+  rows record no provider status.
+
+**Read who is out before you launch.**
+
+```bash
+asha control session availability --json
+asha control session availability --live --json
+```
+
+Per harness (Claude, Codex) it gives `quota_failure`, the newest recorded
+usage-limit failure (`retry_not_before`, `reset_source`, age, session; a
+terminal fact also says whether it is still `current`); `stated_reset_ahead`,
+the latest reset a provider stated that is still ahead, even when a newer
+failure stated none; and `warning`, the newest standing usage warning.
+`--live` adds one Codex account read (`ordinary_usage_allowed` and each
+window's reset, no model call). These are facts with their age and
+provenance; it never says which harness to use. A row's `provider_warning` is
+Claude's "approaching the limit" with its reset: a warning is not a failure
+and never a reason to skip a harness.
 
 Keep no "out" state between assignments. An earlier usage-limit failure does
 not stop you trying that harness for the next assignment: try it, and fall
 back only if that launch fails on a usage limit itself. The one exception is a
-reset time the provider stated: while the newest Claude quota failure's
-`retry_not_before` is still in the future, skip Claude and start with Codex.
+reset time the provider stated: while `availability` shows a
+`stated_reset_ahead` for a harness, skip that harness, Claude or Codex, until
+its `retry_not_before`, and start with the other. A failure that stated no
+reset, which includes every terminal `StopFailure`, skips nothing. A live
+Codex read does not skip Codex by itself; use it to tell the Keeper where
+Codex stands.
 
 Relaunch with the whole assignment restated, never "continue": no
 conversation moves between harnesses. Include the failed job's `result` and
@@ -119,7 +149,9 @@ Pi's project-trust prompt cannot hold it. Never name or pass a hosted Pi
 model; Pi's model choice is a later decision of the Keeper's.
 
 Tell the Keeper that a fallback happened, why (the failed job's ID and its
-`recovery`), and which harness and model ran. A Pi row cannot attest its model
+`recovery` or `native_failure`), and which harness and model ran. When a reset
+is stated, say "Claude (or Codex) is out until T", with T from
+`retry_not_before`. A Pi row cannot attest its model
 (`selection.model.provenance: "unknown"`): name the `defaultProvider` and
 `defaultModel` in `~/.pi/agent/settings.json` and say it is the configured
 default, not a reported one. Copilot is not an unattended fallback yet: it

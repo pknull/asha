@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.2.0
+**Version**: 3.3.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -105,6 +105,10 @@ the request and path checks and the limits of shell-command review.
 | `SessionEnd` | Seal timestamp and prune only |
 | `PreToolUse` | Independent secret and policy guardrails |
 
+On Claude and Codex, `control-event.sh` also reports native events to Control
+for hub sessions. On Claude that includes `StopFailure`, which ends a turn an
+API error stopped (a usage limit among them) in place of `Stop`.
+
 Copilot receives one generated `asha-recovery.json`. OpenCode's generated
 plugin calls the same four recovery handlers and seals on `dispose`; it never
 starts a save. Codex renders the shared native hooks into an owned `hooks.json`.
@@ -148,6 +152,12 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.3.0
+
+Usage-limit facts for the chair (Stage F1): Codex's stated reset in
+`retry_not_before`, Claude's `provider_warning`, `session availability`, and
+the Claude `StopFailure` bridge for terminal rows (reinstall Claude).
 
 ### 3.1.0
 

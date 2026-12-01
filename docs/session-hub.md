@@ -26,6 +26,7 @@ asha control session list --json
 asha control session show SESSION_ID --json
 asha control session read SESSION_ID --json
 asha control session wait SESSION_ID --until needs-input,finished --timeout 600 --json
+asha control session availability --json
 asha control session attach SESSION_ID
 ```
 
@@ -128,16 +129,53 @@ carries the Keeper's rule (2026-11-30): when a Claude or Codex job fails on a
 usage limit, the chair relaunches the assignment on the other of the two, then
 on Pi with no `--model` (Pi's local default) if that one fails on a usage
 limit too, and tells the Keeper. The chair keeps no "out" state between
-assignments: each new one is tried on its usual harness first, except that
-Claude is skipped while a stated `retry_not_before` is still ahead. Only a
-structured row shows a usage limit:
-`recovery.category` is `quota`, which `provider_recovery.record_failure` writes
-only from a typed rejection with reason `rate_limit` (Claude
-`rate_limit_event`, assistant error or API status 429; Codex
-`usageLimitExceeded`, `rateLimitExceeded` or HTTP 429). `retry_not_before`
-holds Claude's reset time when one arrived and is always `null` for Codex. No
-terminal hook carries a provider status, so a terminal row shows none. Copilot
-is not a fallback while it waits at its own approval prompts.
+assignments: each new one is tried on its usual harness first, except that a
+harness is skipped while the reset its provider stated is still ahead, that is
+while [`session availability`](#session-availability) shows a
+`stated_reset_ahead` for it. A failure with no stated reset skips nothing, and
+neither a warning nor a live read skips a harness by itself.
+
+Control records a usage limit from typed provider fields only, never from
+display text:
+
+- **Structured rows.** `recovery.category` is `quota`, which
+  `provider_recovery.record_failure` writes only from a typed rejection with
+  reason `rate_limit` (Claude `rate_limit_event`, assistant error or API
+  status 429; Codex `usageLimitExceeded`, `rateLimitExceeded` or HTTP 429).
+  `retry_not_before` holds the reset the provider stated: Claude's
+  `rate_limit_event`, or Codex's `account/rateLimits/updated` (below); `null`
+  when neither arrived.
+- **Codex snapshots.** Codex sends `account/rateLimits/updated` with one
+  bucket's (`limitId`) `primary` and `secondary` window, each with
+  `usedPercent` and `resetsAt`. Each well-formed window becomes a
+  provider-status observation (source `rate_limits_updated`, window such as
+  `codex-primary`), `rejected` only at 100 percent used. A window repeated
+  unchanged is not recorded again, a later update with a null reset keeps
+  the reset already stated, and a turn keeps at most 32 windows. These are
+  reset-only: they supply `retry_not_before` (the latest reset among the
+  fully used windows) when the same turn has a typed Codex `rate_limit`
+  rejection, whether the snapshot arrives before or after the failed
+  `turn/completed`, and only then stay in the recovery's
+  `provider_observations`. They never fail a completed turn, choose the
+  recovery category, gate another failure or open a quota reset override. A
+  malformed snapshot is skipped. Which bucket a usage failure hit is not
+  stated; when several buckets are fully used, the latest reset applies.
+- **Claude warnings.** A `rate_limit_event` with status `allowed_warning`
+  ("approaching the limit") appears as `provider_warning` on a structured row
+  in `show` and `list` (window, `reset_at`, turn, the turn's time). It stands
+  while that window's newest status across the session's recent turns is
+  still `allowed_warning`: a later `allowed` or `rejected` status for the
+  window ends it, and a turn with no limit status or about another window
+  leaves it. The dashboard's fact line names it while its reset is ahead. It
+  is never a failure.
+- **Terminal Claude rows.** Claude ends a turn that an API error stopped with
+  `StopFailure`, not `Stop` (Claude Code 2.1.333). The `StopFailure` bridge
+  records `native_failure` (`error`, `at`, `generation`) and the message as
+  `last_said`; the row reads [failed](#status-and-input). The payload states
+  no reset time. The hub takes `turn-failed` only on a Claude row; other
+  terminal harnesses record no provider status.
+
+Copilot is not a fallback while it waits at its own approval prompts.
 
 A Pi worker launches with `--no-approve` (Pi 1.7.0), so Pi's startup
 project-trust prompt cannot hold an unattended pane. The run skips the
@@ -337,7 +375,13 @@ A terminal row keeps two separate axes, and neither writes the other:
   liveness only: `launched` until the first native event, then `working`,
   `waiting` (a turn ended, or a permission prompt is open), `ended`, or
   `unknown` (tmux unreadable, or a working observation with nothing newer for
-  five minutes).
+  five minutes). A Claude turn that an API error ended (`StopFailure`, such
+  as a usage limit) reads `waiting` with `activity: "failed"` and reason
+  `Turn failed: ERROR` until the next hook event; `native_failure` keeps the
+  typed error as history. A finished report standing from before the failure
+  stays as `reported_activity: "finished"`; the row still reads failed. The
+  pane itself is idle, so a close treats it as idle, and a failed turn never
+  settles a finished report.
 - **Report** (`report`), from explicit reports and structured completion only:
   none, `needs-input` with its text, or `finished` with its text and time. A
   new report replaces it and `report --state working` withdraws it; a Control
@@ -742,7 +786,8 @@ accepts 1 through 43,200; `--until` defaults to
   last report was finished. A standing
   finished report on a session that is still working does not match.
 - `failed`: `activity` is `failed`, `uncertain` or `budget-exhausted`, or
-  `lifecycle` is `interrupted`.
+  `lifecycle` is `interrupted`. A terminal Claude row whose turn ended in
+  `StopFailure` reads `failed`.
 - `ended`: `group` is `ended` or `history`; a record pruned during the wait is
   presented as ended.
 - `idle`: `activity` is `idle`.
@@ -765,6 +810,42 @@ After launching work, a Claude chair runs the wait as a background command
 [task-notification behavior](#status-and-input) (#114).
 A Codex chair has no background-command wake and must run the wait in the
 foreground with a short timeout.
+
+### session availability
+
+`asha control session availability --json` is read-only. For Claude and Codex
+it reports, each with its age and provenance:
+
+- `quota_failure`: the newest recorded usage-limit failure, from a structured
+  recovery (`provenance: "structured turn recovery"`) or a terminal Claude
+  `StopFailure` with error `rate_limit` (`"terminal StopFailure hook"`),
+  whichever is newer. It carries `session_id`, `turn_id`, `recorded_at`,
+  `age_seconds`, `reason`, `retry_not_before`, `reset_ahead` (`null` when no
+  reset was stated), `reset_source` (`rate_limit_event` or
+  `rate_limits_updated`) and `recovery_state`; a terminal fact adds `current`,
+  false once any later hook event has applied in that pane.
+- `stated_reset_ahead`: apart from that, the latest reset a provider stated
+  that is still ahead (`retry_not_before`, `session_id`, `reset_source`,
+  age), from any structured recovery, so a newer failure that stated no reset
+  does not hide it. A recovery the Keeper resumed with
+  `--quota-reset-override` no longer counts.
+- `warning`: per limit window, the newest status across the 50 most recently
+  updated structured sessions (limits are account-wide); of the windows still
+  at `allowed_warning`, the one with the latest reset, with `session_id`,
+  `age_seconds` and `reset_ahead`.
+
+`--live` adds `codex.live`: one Codex app-server start that sends
+`initialize` and `account/rateLimits/read`, then exits, with no thread and no
+model call (about one second on Codex 0.172.0). It reports
+`ordinary_usage_allowed` (the schema's own words: null means unavailable, and
+recovery is never inferred from percentages or reset times) and each limit
+bucket's windows (`used_percent`, `window_minutes`, `resets_at`) and
+`limit_reached`. The account ID, plan, credits and banners are left out. The
+child gets the structured owner's environment scrub. Any failure reads
+`status: "unavailable"` with a reason; it never raises.
+
+No field says which harness to use: Control reports and the chair decides
+([fallback rule](#usage-limit-fallback-chair-rule)).
 
 ## Recovery and operation
 

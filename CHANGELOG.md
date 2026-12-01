@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased — session 3.3.0: usage-limit facts for the chair (Stage F1)
+
+- Codex states a reset time per window in `account/rateLimits/updated`;
+  Control used to drop it, so a Codex quota recovery always had a null
+  `retry_not_before`. Each well-formed window now becomes a reset-only
+  provider observation, named by bucket and slot (`codex-primary`): it
+  supplies `retry_not_before` (the latest reset of a fully used window) to a
+  typed Codex `rate_limit` failure in the same turn, whether it arrives before
+  or after the failed `turn/completed`, and never fails a completed turn,
+  picks the recovery category, gates another failure or opens a quota reset
+  override. Unchanged windows are not recorded again and a later null reset
+  keeps a stated one. A malformed snapshot is skipped, so metadata still
+  cannot fail a turn.
+- Claude's "approaching the limit" (`rate_limit_event` status
+  `allowed_warning`) appears as `provider_warning` on structured rows in
+  `session show` and `list`, with its window and reset, while that window's
+  newest status is still a warning, and on the dashboard's fact line while its
+  reset is ahead. It is still never a failure.
+- `asha control session availability --json` reports, for Claude and Codex,
+  the newest recorded quota failure (`retry_not_before`, `reset_ahead`,
+  `reset_source`, age, provenance), the latest stated reset still ahead
+  (`stated_reset_ahead`, which a newer reset-less failure cannot hide) and the
+  newest standing warning per window across sessions. `--live` adds one Codex
+  app-server `account/rateLimits/read` with no thread and no model call,
+  leaving out the account ID, plan, credits and Codex's own error text. Live on Codex
+  0.172.0, 2026-12-01: answered in about one second. It reports facts only and
+  never chooses a harness.
+- Claude ends a turn that an API error stopped with `StopFailure`, not `Stop`
+  (Claude Code 2.1.333, observed live with a rejected request on a
+  nonexistent model: no tokens, no Stop). The session plugin registers it
+  (Claude only); the bridge forwards the typed error and the last message, and
+  a terminal Claude row reads `failed` instead of drifting to `unknown`, even
+  after a finished report, while close still treats the pane as idle. `availability` counts a terminal
+  `rate_limit` failure; its payload states no reset. `asha control doctor`
+  now expects the hook. **Reinstall Claude (`asha install claude`) for it to
+  take effect**; until then doctor and the drift check name it unregistered.
+- The operate-control skill and `docs/session-hub.md` use these reads for the
+  fallback rule, unchanged in substance: try, then fall back; skip Claude or
+  Codex only while the reset its provider stated is still ahead
+  (`stated_reset_ahead`).
+
 ## Unreleased — session: unattended Pi fallback rule and trust-prompt flag
 
 - A Control worker on Pi launches with `--no-approve`. Pi 1.7.0 asks at
