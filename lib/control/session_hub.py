@@ -604,7 +604,8 @@ class Hub:
         if row['transport'] == 'structured':
             from .session_store import SessionStore
             from .session_output import project
-            row.update(pending_request=None, session_decisions=dict(own_allowed=0, own_denied=0, relayed=0))
+            row.update(pending_request=None, session_decisions=dict(own_allowed=0, own_denied=0, relayed=0),
+                       provider_warning=None)
             if not self._has_structured_record(sid):
                 row.update(activity=row['lifecycle'], pending_messages=0, capabilities={'resume': True})
                 self._present_session(row, refresh_usage=refresh_usage)
@@ -620,6 +621,8 @@ class Hub:
                         WHERE session_id=? AND state='pending' ORDER BY created_at,request_id LIMIT 1""", (sid,)).fetchone()
                     from .native_requests import DECISION_COUNTS
                     row['session_decisions'] = dict(c.execute(DECISION_COUNTS, (sid,)).fetchone())
+                    from .provider_recovery import latest_warning
+                    row['provider_warning'] = latest_warning(c, sid)
                     row['pending_messages'] = c.execute("SELECT COUNT(*) FROM session_messages WHERE session_id=? AND state='queued'", (sid,)).fetchone()[0]
                     last = c.execute("SELECT * FROM session_events WHERE session_id=? AND kind IN ('completed','failed') ORDER BY sequence DESC LIMIT 1", (sid,)).fetchone()
                     if last:
@@ -649,6 +652,8 @@ class Hub:
                                    'close': 'final-structured-turn'}
             self._present_session(row, refresh_usage=refresh_usage, native_ids=native_ids)
             return row
+        # A terminal pane reports no provider limit status (only a structured stream does).
+        row['provider_warning'] = None
         if row['lifecycle'] in {'closed', 'stopped'}:
             row.update(process_state='ended', observed='ended', activity=row['lifecycle'])
         else:

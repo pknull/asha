@@ -114,6 +114,48 @@ def _observations(row):
                                         "after_terminal": value["after_terminal"]}])
 
 
+# Observations that report limit status itself: a turn without one says nothing about limits.
+LIMIT_NEWS = frozenset({"rate_limit_event", "rate_limits_updated"})
+
+
+def limit_windows(c, sid, *, turns=20):
+    """Each window's newest limit status across the session's recent turns: ``{window: (turn_time, turn_id, observation)}``.
+
+    Only observations that report limit status count (LIMIT_NEWS); a turn
+    without one says nothing. Indexed reads only: the session's status
+    records, newest turn first.
+    """
+    registry = RecordRegistry("session-provider-status", scope=sid)
+    rows = c.execute("""SELECT r.record_key, COALESCE(t.finished_at, t.started_at) FROM records r
+                        JOIN session_turns t ON t.turn_id=r.record_key AND t.session_id=?
+                        WHERE r.domain=? AND r.scope=? ORDER BY t.started_at DESC LIMIT ?""",
+                     (sid, registry.domain, registry.scope, turns)).fetchall()
+    windows = {}
+    for turn, at in rows:
+        for item in _observations(registry.read(c, turn)):
+            observation = item["observation"]
+            if observation["source"] in LIMIT_NEWS and observation["window"] not in windows:
+                windows[observation["window"]] = (at, turn, observation)
+    return windows
+
+
+def latest_warning(c, sid):
+    """The standing "approaching the limit" warning with the latest reset, or None.
+
+    Read-only: a warning never changes a turn's outcome or its recovery. A
+    window's warning stands while that window's newest status is still
+    allowed_warning; a later allowed or rejected status for it ends the
+    warning, and a turn with no limit status (a server error, a cancellation)
+    or about another window leaves it standing.
+    """
+    warnings = [entry for entry in limit_windows(c, sid).values() if entry[2]["status"] == "allowed_warning"]
+    if not warnings:
+        return None
+    at, turn, warning = max(warnings, key=lambda entry: entry[2]["reset_at"] or 0)
+    return {key: warning[key] for key in ("provider", "source", "status", "reason", "window", "reset_at")} | {
+        "turn_id": turn, "observed_at": at}
+
+
 def observe_terminal(c, sid, turn, kind):
     RecordRegistry("session-terminal", scope=sid).put(c, turn, _raw({"kind": kind}), state=kind)
 

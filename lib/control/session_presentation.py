@@ -1,4 +1,5 @@
 """Read-only next steps from observed process state and publication evidence."""
+import time
 from datetime import datetime, timezone
 
 
@@ -98,4 +99,10 @@ def row_facts(row):
         facts.append(f"{row['background_tasks']} background tasks")
     if row.get('stale_since') is not None:
         facts.append('stale since ' + _clock(row['stale_since'], '%H:%M:%S UTC'))
+    warning = row.get('provider_warning') or {}
+    reset = warning.get('reset_at')
+    if warning and (reset is None or reset > time.time()):
+        # Stage F1: the provider's own "approaching the limit"; never a failure.
+        facts.append(f"{str(warning.get('provider', '')).capitalize()} usage warning ({warning.get('window') or 'limit'})"
+                     + (', resets ' + when(reset) if reset is not None else ''))
     return facts
