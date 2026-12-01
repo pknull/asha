@@ -55,9 +55,12 @@ requested and effective values with their provenance (docs/session-hub.md,
 The default **worker** omits Asha's persona, operational injection and automatic
 memory work, preserving native permissions, project instructions and installed
 skill discovery. **Room** is an interactive Asha project conversation and
-always has a pane. Structured execution supports Claude and Codex only; the
-backend owner exits between turns, and a finished structured job leaves the
-default list. Its result remains available with `list --all` and `show ID`.
+always has a pane. Structured execution supports Claude and Codex, and Pi
+only when you pass `--harness pi --transport structured` (pi-acp, the local
+default model only, no `--model` or `--effort`; docs/session-hub.md,
+"Structured Pi"); the backend owner exits between turns, and a finished
+structured job leaves the default list. Its result remains available with
+`list --all` and `show ID`.
 
 Worker launch, resume and send automatically select compatible active learnings
 when no `--learning` is supplied: project scope, harness scope, source-session
@@ -90,7 +93,9 @@ job's harness or model on your own.
   `recovery.retry_not_before` is the reset the provider stated: Claude's
   `rate_limit_event`, or for Codex the latest reset of an
   `account/rateLimits/updated` window that was fully used in that turn. It is
-  `null` when neither arrived.
+  `null` when neither arrived. A structured Pi row gets `quota` from HTTP 429
+  in Pi's own session record, with a reset only where the error body stated
+  one.
 - A terminal Claude row: `activity` reads `failed` and
   `native_failure.error` is `rate_limit` (Claude's `StopFailure` hook, live
   once the Keeper reinstalls Claude). It states no reset time.
@@ -151,10 +156,11 @@ model; Pi's model choice is a later decision of the Keeper's.
 Tell the Keeper that a fallback happened, why (the failed job's ID and its
 `recovery` or `native_failure`), and which harness and model ran. When a reset
 is stated, say "Claude (or Codex) is out until T", with T from
-`retry_not_before`. A Pi row cannot attest its model
+`retry_not_before`. A terminal Pi row cannot attest its model
 (`selection.model.provenance: "unknown"`): name the `defaultProvider` and
 `defaultModel` in `~/.pi/agent/settings.json` and say it is the configured
-default, not a reported one. Copilot is not an unattended fallback yet: it
+default, not a reported one. A structured Pi row reports the model Pi's
+session stated (`provenance: "reported"`). Copilot is not an unattended fallback yet: it
 waits at its own approval prompts. A chair running on Claude cannot apply this
 rule while Claude itself is out.
 

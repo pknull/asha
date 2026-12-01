@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.3.0
+**Version**: 3.4.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -152,6 +152,11 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.4.0
+
+Opt-in structured Pi workers through pi-acp over the Agent Client Protocol,
+on the local default model only (Stage 2); the operate-control skill names it.
 
 ### 3.3.0
 

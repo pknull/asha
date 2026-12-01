@@ -633,7 +633,8 @@
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
             "No permission dialog or usage accounting integration; idle is not task completion",
-            "No last-reply excerpt: the Pi extension sends no last_assistant_message field"
+            "No last-reply excerpt: the Pi extension sends no last_assistant_message field",
+            "Structured Pi (opt-in, --transport structured) runs through pi-acp 0.0.35 over ACP v1: events, results, the attested local model and failures come from the managed turn and Pi's own session file, not these hooks; usage stays unknown"
           ]
         },
         "session-close": {
@@ -641,7 +642,8 @@
           "surface": "queued request and owned pointer line",
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
-            "No Stop-block continuation; bounded close can end unsaved"
+            "No Stop-block continuation; bounded close can end unsaved",
+            "Structured Pi: close is the next structured turn, as for Claude and Codex; live 2026-12-01 the worker saved during its own turns, so the queued close turn was proven against a fake agent only"
           ]
         },
         "project-memory": {
@@ -665,7 +667,7 @@
           "surface": "Existing launch-time worker guidance",
           "verifier": "python test_experience_automatic_guidance/test_experience_retired",
           "limitations": [
-            "Guidance delivery is not proof of model use; no managed RPC transport"
+            "Guidance delivery is not proof of model use; structured Pi delivers it in the managed prompt"
           ]
         }
       }

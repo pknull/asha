@@ -14,9 +14,9 @@ initiative and require no Asha plan approval.
 
 | Use | Execution | Asha context |
 | --- | --- | --- |
-| Independent job | Structured on Claude/Codex; terminal on other harnesses | Skills on demand; no persona or automatic memory |
+| Independent job | Structured on Claude/Codex; terminal on other harnesses; structured Pi when asked | Skills on demand; no persona or automatic memory |
 | Project Room | Native interactive harness in the project | Asha personality and project memory |
-| Short utility | Claude structured stdio or Codex app-server | Assignment and optional clarification tool |
+| Short utility | Claude structured stdio, Codex app-server, or Pi through pi-acp (ACP) | Assignment and optional clarification tool |
 
 ```bash
 asha control session launch --project sample-project --prompt 'Check the parser' --harness claude --json
@@ -69,7 +69,8 @@ create its own worktree when its assignment calls for one.
 With no `--transport`, `session launch` runs a worker on Claude or Codex as a
 structured session. A Room, or a worker on Copilot, OpenCode or Pi, runs in a
 terminal pane. `--transport terminal|structured` selects explicitly; structured
-execution accepts only Claude/Codex workers. Rooms always use a terminal.
+execution accepts Claude, Codex and Pi workers, Pi only when asked (see
+"Structured Pi"). Rooms always use a terminal.
 The dashboard's launch form always starts a terminal session. The Python
 `Hub.launch` default remains `transport='terminal'`; the CLI chooses its default
 before calling it.
@@ -112,6 +113,7 @@ the same flags again.
 | Claude | `--model M --effort E` | same flags on `-p` stream-json | `system/init` model; effort not reported |
 | Codex | `-m M -c model_reasoning_effort="E"` (after `resume ID` on resume) | `thread/start`/`thread/resume` model, `turn/start` effort | thread response `model`; its `reasoningEffort` only when no turn effort was requested (it is the thread default); `model/rerouted` updates the model |
 | Copilot | `--model M --effort E` | none | none |
+| Pi | `--model M --thinking E` | none: structured Pi refuses both (local default only) | the `model` option's `currentValue`, attested every turn |
 | OpenCode | `-m provider/model` | none | none |
 
 Session rows (`show`, `list`) carry `selection.model`/`selection.effort` as
@@ -121,6 +123,57 @@ reported back (all terminal sessions), and `unknown` when neither applies. A
 reroute or fallback is recorded, never refused. A close keeps the selection
 snapshot taken when it was requested, and a guidance exposure keeps it in its
 manifest.
+
+### Structured Pi
+
+`--harness pi --transport structured` runs a Pi worker with no pane, through
+pi-acp 0.0.35 (Agent Client Protocol v1) found on `PATH` and launched by
+absolute path, with Pi's offline switches set. A Pi launch with no transport
+stays a terminal pane. Control's ACP client (`lib/control/acp_protocol.py`) is
+hand-written with the standard library; the Pi profile is
+`lib/control/acp_pi.py`.
+
+- **Model.** Only the Keeper's local Ollama default model runs (ruling,
+  2026-12-01). `--model` and `--effort` are refused at launch. Every turn
+  attests the `model` option's `currentValue` from the session response and
+  from any config change; a value outside the `ollama/` provider fails the
+  turn before the prompt is written (input not submitted). Control never calls
+  `set_config_option`.
+- **Turns.** One pi-acp process per turn. The first turn calls `session/new`;
+  later turns call `session/load` on the same ID in a fresh process, whose
+  replayed history is suppressed and bounded at 4 MiB. Every prompt starts
+  with one fixed non-slash line, so no assignment reads as a slash command.
+  pi-acp's startup text is dropped by matching the `startupInfo` its session
+  response announced. Pi needs its default session directory: a configured
+  `sessionDir` is refused before the prompt.
+- **Failures.** pi-acp reports a failed Pi turn as `end_turn`. After every
+  turn Control reads the entries Pi appended to its own session file: the last
+  message decides. `error` fails the turn with a `pi`/`session_record`
+  observation whose reason comes from the recorded HTTP status only (429 is a
+  rate limit, so recovery reads `quota`), with a reset only where the error
+  body states one (Google `RetryInfo`); `aborted` reads cancelled; a missing,
+  rewritten, malformed or unfinished record fails as unverified. An unknown
+  agent request is answered method-not-found and fails the turn.
+- **Requests.** Pi's own tools ask nothing. An extension `confirm` dialog
+  reaches the chair as a native permission request; allow selects its single
+  `allow_once` option and deny its `reject_once` option, never
+  `allow_always`. ACP requests carry no scope Control can check, so they are
+  the owner's decision (`--basis own` refuses). A dialog without exactly one
+  of each (Pi's `select`) is answered cancelled at once and recorded. Questions
+  use `asha control session ask` from the model's shell, as for Claude.
+- **Guard denies.** A failed tool call whose text starts `BLOCKED by Asha
+  policy [RULE]` is recorded on the tool event (`guard_denied`) and listed on
+  the turn result (`guard_denials`). It does not fail the turn.
+- **Stop.** A deadline, stop or permission deadline sends `session/cancel`,
+  answers pending requests cancelled, waits up to 5 seconds for the cancelled
+  response, closes the agent's input, lets its process group exit for up to 3
+  seconds, then sends SIGTERM to each member by pidfd before the group
+  SIGKILL. The same settle runs at a normal turn end. Pi stops its detached
+  shell commands on cancel and on a SIGTERM it can handle; an owner that dies
+  outright leaves them running.
+- **Not reported.** Usage and spend stay unknown, and `session read` does not
+  read Pi conversations. pi-acp keeps `~/.pi/pi-acp/session-map.json` and
+  runs `npm` once per `session/new`, which writes a log under `~/.npm/_logs`.
 
 ### Usage-limit fallback (chair rule)
 

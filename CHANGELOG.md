@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased — session 3.4.0: structured Pi over the Agent Client Protocol (Stage 2)
+
+- `asha control session launch --harness pi --transport structured` runs a Pi
+  worker with no pane, through pi-acp 0.0.35. A Pi launch with no transport is
+  still a terminal pane, and Control picks no harness or model itself. Only
+  the Keeper's local Ollama default model runs: `--model` and `--effort` are
+  refused, and every turn attests the session's model and refuses anything
+  outside the `ollama/` provider before the prompt is written.
+- Control's ACP v1 client is hand-written with the standard library (no new
+  dependency); a thin per-agent profile names Pi, so another agent is a new
+  profile, not a new client. Follow-up turns load the session in a fresh
+  process (`session/load`, replay suppressed); notifications before the
+  session response, request ID 0 and pi-acp's startup text are handled; an
+  unknown agent request fails the turn; every prompt starts with a fixed
+  non-slash line.
+- pi-acp reports failed Pi turns as `end_turn`, so after every turn Control
+  reads Pi's own session file: a recorded error fails the turn, HTTP 429 maps
+  to the existing `quota` recovery category (with a reset only where the
+  error body states one), an aborted turn reads cancelled, and a record that
+  cannot confirm the turn fails it as unverified. An Asha guard deny in a
+  failed tool call is reported on the result.
+- Extension `confirm` dialogs reach the chair as native permission requests
+  and answers return to Pi (allow once or reject once, never allow always,
+  never on the chair's own basis); `select` dialogs are answered cancelled and
+  recorded.
+- Stopping an ACP agent is graceful: a deadline, stop or permission deadline
+  sends `session/cancel` and answers pending requests cancelled, waits a short
+  grace, closes the agent's input, lets its process group exit, and sends
+  SIGTERM to each member before the group SIGKILL; the same settle runs at a
+  normal turn end. Before this, the group SIGTERM reached Control's process
+  guardian, which turns it into an immediate SIGKILL, so Pi could not stop
+  its detached shells. Claude and Codex keep their path.
+- Live on Pi 1.7.0, pi-acp 0.0.35 and the local Gemma model (2026-12-01,
+  three model turns and one 429 stub prompt, scratch Control store): a tool
+  turn, a follow-up recalling it, a deadline that cancelled `sleep 300` with
+  nothing left running, a 429 that read `quota`, and a close that read
+  closed, saved after the worker's own handoff from Pi's shell.
 ## Unreleased — admin 0.6.0: the Corkboard skills publish with `put`
 
 - `corkboard-pin` publishes or updates a pin with Corkboard's own `put`
