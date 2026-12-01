@@ -395,6 +395,21 @@ class CancelTests(unittest.TestCase):
         self.assertEqual(frames[1]["method"], "session/cancel")
         self.assertEqual(h.cancelled, [])
 
+    def test_a_queued_reply_with_no_byte_written_is_withdrawn_on_cancel(self):
+        # Review R2: no approval reaches the wire after stop intent unless its bytes had started.
+        h = Harness()
+        h.establish()
+        h.feed(permission(0))
+        h.replies.append({"request_id": "d", "frame": {
+            "jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "yes"}}}})
+        h.protocol.poll()
+        self.assertTrue(h.protocol.begin_cancel())
+        frames = drain(h.protocol)
+        self.assertEqual(frames, [{"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s-1"}},
+                                  {"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "cancelled"}}}])
+        self.assertEqual(h.cancelled, [("acp:0", {"response_not_submitted": True})])
+        self.assertEqual(h.submitted, [])
+
     def test_cancel_before_the_session_is_established_sends_nothing(self):
         h = Harness()
         drain(h.protocol)

@@ -131,29 +131,47 @@ pi-acp 0.0.35 (Agent Client Protocol v1) found on `PATH` and launched by
 absolute path, with Pi's offline switches set. A Pi launch with no transport
 stays a terminal pane. Control's ACP client (`lib/control/acp_protocol.py`) is
 hand-written with the standard library; the Pi profile is
-`lib/control/acp_pi.py`.
+`lib/control/acp_pi.py`. pi-acp starts without `bin/asha`, so Control gives it
+the identity `bin/asha` gives a Pi launch (`ASHA_HARNESS=pi`, `ASHA_ROOT`,
+`ASHA_HOME`) and removes the launching session's: every `CLAUDE*` variable,
+`AI_AGENT`, `ASHA_SESSION_ID`, `CODEX_THREAD_ID`, `COPILOT_CLI`, `OPENCODE`,
+`OPENCODE_SESSION_ID`, Pi's `PI_SESSION_ID`, `PI_SESSION_FILE`,
+`PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL`, and Asha's role
+variables (`ASHA_SEAT`, coordinator, orchestration and verification markers).
 
 - **Model.** Only the Keeper's local Ollama default model runs (ruling,
   2026-12-01). `--model` and `--effort` are refused at launch. Every turn
-  attests the `model` option's `currentValue` from the session response and
-  from any config change; a value outside the `ollama/` provider fails the
-  turn before the prompt is written (input not submitted). Control never calls
-  `set_config_option`.
+  attests the `model` option's `currentValue`: outside the `ollama/` provider,
+  the session response fails the turn before the prompt is written (input not
+  submitted) and a later config change fails the turn. A model Pi changes
+  itself (an extension's `setModel`) sends no config change, so Pi's session
+  record is checked too: an assistant record or model change written during
+  the turn that names another provider fails it ("a non-local model ran").
+  Control never calls `set_config_option`.
 - **Turns.** One pi-acp process per turn. The first turn calls `session/new`;
   later turns call `session/load` on the same ID in a fresh process, whose
   replayed history is suppressed and bounded at 4 MiB. Every prompt starts
   with one fixed non-slash line, so no assignment reads as a slash command.
   pi-acp's startup text is dropped by matching the `startupInfo` its session
-  response announced. Pi needs its default session directory: a configured
-  `sessionDir` is refused before the prompt.
+  response announced. Pi needs its default session directory:
+  `PI_CODING_AGENT_SESSION_DIR`, or `sessionDir` in Pi's `settings.json` or in
+  the project's `.pi/settings.json` (Pi reads it even in an untrusted
+  project), refuses the launch, naming which, and again before each prompt. A
+  relative `PI_CODING_AGENT_DIR` is resolved from the session's directory, as
+  Pi resolves it.
 - **Failures.** pi-acp reports a failed Pi turn as `end_turn`. After every
   turn Control reads the entries Pi appended to its own session file: the last
   message decides. `error` fails the turn with a `pi`/`session_record`
   observation whose reason comes from the recorded HTTP status only (429 is a
   rate limit, so recovery reads `quota`), with a reset only where the error
-  body states one (Google `RetryInfo`); `aborted` reads cancelled; a missing,
-  rewritten, malformed or unfinished record fails as unverified. An unknown
-  agent request is answered method-not-found and fails the turn.
+  body states one (Google `RetryInfo`; malformed retry details are ignored);
+  `aborted` reads cancelled; a missing, malformed or unfinished record, a
+  record over 16 MiB, or a session file shorter than it was at the prompt
+  fails as unverified. That shrink is the only rewrite Control detects: a
+  record rewritten in place, or a file replaced by one at least as long, is
+  read as if Pi wrote it. The turn's entries are read forward from the
+  prompt's offset, one record at a time, whatever volume lies between.
+  An unknown agent request is answered method-not-found and fails the turn.
 - **Requests.** Pi's own tools ask nothing. An extension `confirm` dialog
   reaches the chair as a native permission request; allow selects its single
   `allow_once` option and deny its `reject_once` option, never
@@ -165,12 +183,17 @@ hand-written with the standard library; the Pi profile is
   policy [RULE]` is recorded on the tool event (`guard_denied`) and listed on
   the turn result (`guard_denials`). It does not fail the turn.
 - **Stop.** A deadline, stop or permission deadline sends `session/cancel`,
-  answers pending requests cancelled, waits up to 5 seconds for the cancelled
+  answers pending requests cancelled (a chair decision not yet begun on the
+  wire is withdrawn, never sent), waits up to 5 seconds for the cancelled
   response, closes the agent's input, lets its process group exit for up to 3
   seconds, then sends SIGTERM to each member by pidfd before the group
-  SIGKILL. The same settle runs at a normal turn end. Pi stops its detached
-  shell commands on cancel and on a SIGTERM it can handle; an owner that dies
-  outright leaves them running.
+  SIGKILL; the stop keeps its reason even if the agent is already gone. The
+  same settle runs at a normal turn end. An adapter that reports the turn
+  ended but ignores end of input keeps its owner until the turn deadline, and
+  the turn is then recorded as a transport failure; pi-acp 0.0.35 exited on
+  end of input in every live run. Pi stops its detached shell commands on
+  cancel and on a SIGTERM it can handle; an owner that dies outright leaves
+  them running.
 - **Not reported.** Usage and spend stay unknown, and `session read` does not
   read Pi conversations. pi-acp keeps `~/.pi/pi-acp/session-map.json` and
   runs `npm` once per `session/new`, which writes a log under `~/.npm/_logs`.

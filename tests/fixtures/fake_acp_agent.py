@@ -9,7 +9,10 @@ FAKE_ACP_MODE: end (default; the turn ends end_turn with the shell still
 running in the background), hang (never ends), permission (asks with id 0 and
 ends the turn once answered), ask (a detached shell runs `asha control session
 ask`, then the turn ends), shell (runs FAKE_ACP_COMMANDS from a detached
-shell, then ends). FAKE_ACP_CANCEL: obey (default; session/cancel
+shell, then ends), vanish (exits at the prompt while a process of its group
+keeps its stdout open, so the client's next write breaks the pipe). At
+initialize the adapter logs the names of harness identity variables it
+received and its ASHA_HARNESS, ASHA_ROOT and ASHA_HOME. FAKE_ACP_CANCEL: obey (default; session/cancel
 aborts the shell and answers cancelled), exit (aborts the shell and exits without answering) or ignore. FAKE_ACP_EOF: exit (default;
 SIGTERM the Pi child and exit at once, as pi-acp's dispose does) or ignore.
 FAKE_ACP_RECORD: stop (default) or error429: what the Pi session file under
@@ -92,6 +95,10 @@ def adapter():
         method = frame.get("method")
         log(role="adapter", received=method or "reply", id=frame.get("id"), result=frame.get("result"))
         if method == "initialize":
+            log(role="adapter", environ=sorted(name for name in os.environ if name.startswith(
+                ("ASHA_", "CLAUDE", "CODEX_", "COPILOT_", "OPENCODE", "PI_SESSION", "AI_AGENT"))),
+                harness=os.environ.get("ASHA_HARNESS"), asha_root=os.environ.get("ASHA_ROOT"),
+                asha_home=os.environ.get("ASHA_HOME"))
             send({"id": frame["id"], "result": {"protocolVersion": 1, "agentInfo": {"name": "pi-acp", "version": "0.0.35"},
                                                 "agentCapabilities": {"loadSession": True}}})
         elif method in {"session/new", "session/load"}:
@@ -103,6 +110,11 @@ def adapter():
                 {"id": "model", "currentValue": "ollama/fake"}]}})
         elif method == "session/prompt":
             prompt_id = frame["id"]
+            if mode == "vanish":
+                # Stays in the group (the group kill reaps it) and holds stdout, never stdin.
+                holder = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                log(role="adapter", holder=holder.pid, exiting=True)
+                os._exit(0)
             record(cwd, sid, ("user", {"content": frame["params"]["prompt"][0]["text"]}))
             log(role="adapter", prompt=frame["params"]["prompt"][0]["text"][:200])
             # pi-acp gives Pi its own pipes; Pi never holds the client's stream.

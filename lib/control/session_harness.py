@@ -248,7 +248,9 @@ class JsonLineTransport:
                                 remaining = remaining[written:]
                         except BrokenPipeError:
                             if protocol:
-                                raise StoreError("native control input closed before response submission")
+                                # Review R9: a stop already under way keeps its own reason.
+                                raise StoreError(stopping[0] if stopping is not None
+                                                 else "native control input closed before response submission")
                             remaining = memoryview(b"")
                         if (protocol is not None and not protocol.outbound) or (protocol is None and not remaining):
                             selector.unregister(stream)

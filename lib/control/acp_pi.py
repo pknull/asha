@@ -22,7 +22,13 @@ from .store import StoreError
 TESTED_VERSION = "0.0.35"  # pi-acp, with Pi 1.7.0 (STAGE0)
 LOCAL_MODEL_PROVIDER = "ollama/"
 MAX_OUTPUT = 16000
-MAX_TURN_RECORD = 16 * 1024 * 1024
+MAX_RECORD = 16 * 1024 * 1024  # one session-file line; the turn's records are streamed one at a time
+# A launching session's identity, never Pi's (review R8): harness markers, native
+# session IDs and Claude Code's per-session socket and token. Asha's role
+# variables (rooms.SCRUBBED_ROLE_ENV) are removed as well.
+INHERITED_IDENTITY = frozenset({"AI_AGENT", "ASHA_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_CLI", "OPENCODE",
+                                "OPENCODE_SESSION_ID", "PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL",
+                                "PI_REASONING_LEVEL"})
 # pi-ai formats a provider HTTP failure "<status>: <body>" or "<prefix> (<status>): <body>".
 HTTP_STATUS = re.compile(r"(?:[^\n()]{1,80} \()?([1-5][0-9]{2})\)?: ")
 UNVERIFIED = "Pi's session record does not confirm the turn ended ({}); outcome unverified"
@@ -41,6 +47,22 @@ def launch(env):
                                "PI_SKIP_VERSION_CHECK": "1", "npm_config_offline": "true"}
 
 
+def pi_identity(env, *, root):
+    """Give ``env`` the identity bin/asha gives a Pi launch and drop the launcher's (review R8).
+
+    pi-acp is launched directly, not through bin/asha, whose ``launch pi``
+    exports ASHA_HARNESS=pi, ASHA_ROOT and ASHA_HOME (default ~/.asha).
+    """
+    from .rooms import SCRUBBED_ROLE_ENV
+    for name in list(env):
+        if (name.startswith("CLAUDE") or name in INHERITED_IDENTITY
+                or (name in SCRUBBED_ROLE_ENV and not name.startswith("ASHA_MANAGED_"))):
+            del env[name]
+    home = env.get("HOME") or os.path.expanduser("~")
+    env.update(ASHA_HARNESS="pi", ASHA_ROOT=str(root), ASHA_HOME=env.get("ASHA_HOME") or os.path.join(home, ".asha"))
+    return env
+
+
 def _local_model(config_options):
     current = None
     for option in config_options if isinstance(config_options, list) else ():
@@ -52,11 +74,58 @@ def _local_model(config_options):
     return current
 
 
-def _agent_dir(env):
+def _agent_dir(env, cwd):
+    home = env.get("HOME") or os.path.expanduser("~")
     configured = env.get("PI_CODING_AGENT_DIR")
     if configured:
-        return Path(os.path.abspath(configured))
-    return Path(env.get("HOME") or os.path.expanduser("~")) / ".pi" / "agent"
+        # As Pi resolves it (config.js getAgentDir, paths.js normalizePath): a
+        # leading ~ is HOME, and a relative path is taken from Pi's working
+        # directory, which pi-acp sets to the session's cwd (review R4).
+        if configured == "~" or configured.startswith("~/"):
+            configured = os.path.join(home, configured[2:])
+        return Path(os.path.normpath(os.path.join(cwd, configured)))
+    return Path(home) / ".pi" / "agent"
+
+
+def session_directory_override(env, cwd):
+    """What would move Pi's session file away from its default directory, or None (main.js sessionDir).
+
+    The post-turn check reads only the default directory (STAGE0 change 4).
+    Pi reads the project's settings for this even in an untrusted project.
+    """
+    if env.get("PI_CODING_AGENT_SESSION_DIR"):
+        return "PI_CODING_AGENT_SESSION_DIR"
+    for label, path in (("Pi's settings.json", _agent_dir(env, cwd) / "settings.json"),
+                        ("the project's .pi/settings.json", Path(cwd) / ".pi" / "settings.json")):
+        try:
+            with open(path, "rb") as handle:
+                settings = json.loads(handle.read(1024 * 1024))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(settings, dict) and settings.get("sessionDir"):
+            return "sessionDir in " + label
+    return None
+
+
+def require_default_session_directory(env, cwd):
+    moved = session_directory_override(env, cwd)
+    if moved:
+        raise StoreError(f"structured Pi needs Pi's default session directory; {moved} moves it")
+
+
+def _named_model(entry):
+    """The ``provider/model`` an assistant record or model change names, or None if it names neither."""
+    if entry.get("type") == "model_change":
+        provider, model = entry.get("provider"), entry.get("modelId")
+    elif (entry.get("type") == "message" and isinstance(entry.get("message"), dict)
+          and entry["message"].get("role") == "assistant"):
+        provider, model = entry["message"].get("provider"), entry["message"].get("model")
+    else:
+        return None
+    if provider is None and model is None:
+        return None
+    named = f"{provider}/{model}"
+    return None if isinstance(provider, str) and provider + "/" == LOCAL_MODEL_PROVIDER else named[:200]
 
 
 def provider_status(message):
@@ -74,7 +143,9 @@ def provider_status(message):
             body = json.loads(text[found.end():])
             details = body["error"]["details"] if isinstance(body, dict) and isinstance(body.get("error"), dict) else []
             for detail in details if isinstance(details, list) else ():
-                delay = detail.get("retryDelay") if isinstance(detail, dict) else None
+                if not isinstance(detail, dict):
+                    continue  # malformed optional metadata; the status still classifies (review R7)
+                delay = detail.get("retryDelay")
                 if (str(detail.get("@type", "")).endswith("google.rpc.RetryInfo") and isinstance(delay, str)
                         and re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,9})?s", delay)):
                     candidate = stamp / 1000 + float(delay[:-1])
@@ -102,7 +173,7 @@ class PiProfile:
 
     def session_ready(self, result):
         model = _local_model(result.get("configOptions"))
-        self._require_default_session_directory()
+        require_default_session_directory(self.env, self.cwd)
         meta = result.get("_meta")
         info = meta.get("piAcp") if isinstance(meta, dict) else None
         startup = info.get("startupInfo") if isinstance(info, dict) else None
@@ -139,21 +210,10 @@ class PiProfile:
                 detail["paths"] = paths
         return detail
 
-    def _require_default_session_directory(self):
-        # STAGE0 change 4: the post-turn check reads Pi's default session
-        # directory; a configured one is not followed.
-        try:
-            with open(_agent_dir(self.env) / "settings.json", "rb") as handle:
-                settings = json.loads(handle.read(1024 * 1024))
-        except (OSError, ValueError):
-            return
-        if isinstance(settings, dict) and settings.get("sessionDir"):
-            raise StoreError("structured Pi needs Pi's default session directory; remove sessionDir from Pi settings")
-
     def _session_file(self, session_id):
         """Pi's default session directory for this cwd (session-manager.js getDefaultSessionDirPath)."""
         encoded = "--" + re.sub(r"[/\\:]", "-", re.sub(r"^[/\\]", "", self.cwd)) + "--"
-        directory = _agent_dir(self.env) / "sessions" / encoded
+        directory = _agent_dir(self.env, self.cwd) / "sessions" / encoded
         try:
             found = [entry.path for entry in os.scandir(directory)
                      if entry.name.endswith("_" + session_id + ".jsonl") and entry.is_file(follow_symlinks=False)]
@@ -173,31 +233,49 @@ class PiProfile:
         path = self.record or self._session_file(protocol.session_id)
         if path is None:
             return [], UNVERIFIED.format("no session file")
+        # Streamed forward from the offset taken at the prompt (review R6): only
+        # the verdict's facts are kept, whatever volume lies between them.
+        seen_user, after_user, last, non_local = False, 0, None, None
         try:
             with open(path, "rb") as handle:
                 size = os.fstat(handle.fileno()).st_size
                 if size < self.offset:
                     return [], UNVERIFIED.format("the session file was rewritten during the turn")
-                start = max(self.offset, size - MAX_TURN_RECORD)
-                handle.seek(start)
-                raw = handle.read(size - start)
+                handle.seek(self.offset)
+                remaining = size - self.offset
+                while remaining > 0:
+                    line = handle.readline(min(remaining, MAX_RECORD + 1))
+                    if not line:
+                        break
+                    remaining -= len(line)
+                    if len(line) > MAX_RECORD:
+                        return [], UNVERIFIED.format("a record exceeds its size bound")
+                    if not line.strip():
+                        continue
+                    entry = json.loads(line)
+                    if not isinstance(entry, dict):
+                        continue
+                    non_local = non_local or _named_model(entry)
+                    message = entry.get("message")
+                    if entry.get("type") != "message" or not isinstance(message, dict):
+                        continue
+                    if message.get("role") == "user":
+                        seen_user, after_user = True, 0
+                    else:
+                        after_user += 1
+                    last = message
         except OSError:
             return [], UNVERIFIED.format("the session file is unreadable")
-        lines = raw.split(b"\n")
-        if start > self.offset:
-            lines = lines[1:]  # a partial line before the bounded tail
-        try:
-            entries = [json.loads(line) for line in lines if line.strip()]
         except (ValueError, RecursionError):
             return [], UNVERIFIED.format("a malformed record")
-        messages = [entry["message"] for entry in entries if isinstance(entry, dict) and entry.get("type") == "message"
-                    and isinstance(entry.get("message"), dict)]
-        users = [index for index, message in enumerate(messages) if message.get("role") == "user"]
-        if not users:
+        if non_local:
+            # Review R1: a model Pi changed itself (an extension's setModel) sends no ACP config update.
+            return [], (f"a non-local model ran in this turn ({non_local}); "
+                        "structured Pi runs only the local Ollama default model")
+        if not seen_user:
             return [], UNVERIFIED.format("no input recorded for this turn")
-        last = messages[-1]
         stop = last.get("stopReason") if last.get("role") == "assistant" else None
-        if stop in {"stop", "length"} and len(messages) > users[-1] + 1:
+        if stop in {"stop", "length"} and after_user:
             return [], None
         if stop == "error":
             status = provider_status(last)

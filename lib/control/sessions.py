@@ -154,7 +154,8 @@ def run_turn(store, session, message, *, env, root, transport_factory=None,
             elif session["harness"] == "codex":
                 factory, argv = CodexTransport, codex_argv(root, native_settings=True)
             elif session["harness"] == "pi":
-                from .acp_pi import launch
+                from .acp_pi import launch, pi_identity
+                pi_identity(child_env, root=root)  # review R8: bin/asha's Pi identity, not the launcher's
                 argv, additions = launch(child_env)
                 factory = AcpTransport
                 child_env.update(additions)

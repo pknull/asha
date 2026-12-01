@@ -32,6 +32,17 @@
   normal turn end. Before this, the group SIGTERM reached Control's process
   guardian, which turns it into an immediate SIGKILL, so Pi could not stop
   its detached shells. Claude and Codex keep their path.
+- Review fixes before landing: a non-local model named in Pi's session record
+  during the turn fails it (a model an extension sets sends no config
+  update); the record is streamed from the prompt's offset, so no volume of
+  tool output hides the turn's input or final message; malformed retry
+  details no longer stop a 429 from classifying; `PI_CODING_AGENT_SESSION_DIR`
+  or a `sessionDir` in either settings file refuses the launch, and a relative
+  `PI_CODING_AGENT_DIR` resolves from the session's directory; a chair
+  decision not yet begun on the wire is withdrawn at cancel; a broken pipe
+  during a stop keeps the stop's reason; and the Pi child gets `bin/asha`'s
+  Pi identity, none of the launching session's. The only rewrite of Pi's
+  record Control detects is a file that shrank.
 - Live on Pi 1.7.0, pi-acp 0.0.35 and the local Gemma model (2026-12-01,
   three model turns and one 429 stub prompt, scratch Control store): a tool
   turn, a follow-up recalling it, a deadline that cancelled `sleep 300` with

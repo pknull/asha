@@ -479,6 +479,10 @@ class Hub:
         if transport == 'structured' and harness == 'pi' and (model is not None or effort is not None):
             # Keeper, 2026-12-01: structured Pi runs the local Ollama default model only.
             raise StoreError('structured Pi runs the local default model; omit --model and --effort')
+        if transport == 'structured' and harness == 'pi':
+            # Review R4: a moved session directory would leave every turn unverified.
+            from .acp_pi import require_default_session_directory
+            require_default_session_directory(self.env, selected['root'])
         if transport == 'structured' and profile != 'worker':
             raise StoreError('Rooms use interactive terminal sessions')
         from .session_selection import normalize

@@ -35,6 +35,18 @@ class Sessions:
         return PiProfile(cwd=CWD, env={"HOME": str(self.home)})
 
 
+def recorded_429():
+    """Pi's record of a 429 turn. It was recorded against a stub provider named "stub";
+    structured Pi accepts only the ollama provider (review R1), so it is read as the
+    Stage 2 live run served it, where the ollama provider was the stub."""
+    records = [json.loads(line) for line in (FIXTURES / "session-429.jsonl").read_text().splitlines()]
+    for record in records:
+        for item in (record, record.get("message") if isinstance(record.get("message"), dict) else {}):
+            if item.get("provider") == "stub":
+                item["provider"] = "ollama"
+    return records
+
+
 class Turn:
     session_id = SID
 
@@ -53,7 +65,7 @@ def verify(sessions, before=(), after=()):
 class OutcomeTests(unittest.TestCase):
     def test_recorded_429_fails_the_turn_as_a_rate_limit(self):
         sessions = Sessions(self)
-        records = [json.loads(line) for line in (FIXTURES / "session-429.jsonl").read_text().splitlines()]
+        records = recorded_429()
         statuses, failure = verify(sessions, after=records)
         self.assertIn("429", failure)
         self.assertEqual(statuses, [{"contract": "asha.provider-status.v1", "provider": "pi", "source": "session_record",
@@ -101,6 +113,54 @@ class OutcomeTests(unittest.TestCase):
             failure = verify(sessions, after=[entry("user", content="go"), *tail])[1]
             self.assertIn("unverified", failure)
 
+    def test_a_non_local_model_recorded_during_the_turn_fails_it(self):
+        # Review R1: a model set inside Pi (an extension's setModel) sends no ACP config update.
+        hosted = {"type": "model_change", "id": "m", "provider": "google", "modelId": "gemini-2.5-pro"}
+        local = {"type": "model_change", "id": "l", "provider": "ollama", "modelId": "gemma4"}
+        cases = {"model change": [entry("user", content="go"), hosted,
+                                  entry("assistant", stopReason="stop", provider="ollama", model="gemma4")],
+                 "assistant record": [entry("user", content="go"),
+                                      entry("assistant", stopReason="stop", provider="google", model="gemini-2.5-pro")]}
+        for name, turn in cases.items():
+            with self.subTest(name):
+                statuses, failure = verify(Sessions(self), after=turn)
+                self.assertEqual(statuses, [])
+                self.assertIn("non-local model ran", failure)
+                self.assertIn("google/gemini-2.5-pro", failure)
+        # Entries from earlier turns do not count; the local model completes.
+        turn = [entry("user", content="go"), local, entry("assistant", stopReason="stop", provider="ollama", model="gemma4")]
+        self.assertEqual(verify(Sessions(self), before=[hosted], after=turn), ([], None))
+
+    def test_the_anchor_and_final_record_are_read_past_any_volume_of_tool_output(self):
+        # Review R6: more tool output in one turn than the old 16 MiB tail.
+        import tracemalloc
+        sessions = Sessions(self)
+        profile = sessions.profile()
+        sessions.write([entry("user", content="earlier"), entry("assistant", stopReason="stop")])
+        profile.before_prompt(Turn())
+        output = entry("toolResult", content="x" * (1024 * 1024))
+        sessions.write([entry("user", content="go"), *[output] * 17,
+                        entry("assistant", stopReason="error", errorMessage="429: {}")], mode="a")
+        tracemalloc.start()
+        try:
+            statuses, failure = profile.verify_turn(Turn())
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(failure, "Pi recorded a provider error (HTTP 429)")
+        self.assertEqual(statuses[0]["reason"], "rate_limit")
+        self.assertLess(peak, 8 * 1024 * 1024, "the record was not streamed")
+
+    def test_a_record_over_the_size_bound_is_unverified(self):
+        from unittest import mock
+        from lib.control import acp_pi
+        sessions = Sessions(self)
+        with mock.patch.object(acp_pi, "MAX_RECORD", 1024):
+            failure = verify(sessions, after=[entry("user", content="go"), entry("toolResult", content="x" * 2048),
+                                              entry("assistant", stopReason="stop")])[1]
+        self.assertIn("unverified", failure)
+        self.assertIn("size bound", failure)
+
     def test_a_malformed_record_is_unverified(self):
         sessions = Sessions(self)
         profile = sessions.profile()
@@ -122,7 +182,7 @@ class CodecOutcomeTests(unittest.TestCase):
         protocol.feed({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SID, "configOptions": [
             {"id": "model", "currentValue": "ollama/gemma4:12b-opencode-128k"}]}})
         written(protocol)
-        sessions.write([json.loads(line) for line in (FIXTURES / "session-429.jsonl").read_text().splitlines()])
+        sessions.write(recorded_429())
         protocol.feed({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": SID, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Retry finished, resuming."}}}})
         events = protocol.feed({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
@@ -153,6 +213,13 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(self.status("429: " + json.dumps(body))["reset_at"])
         self.assertIsNone(self.status('429: {"retryDelay": "30s"}', timestamp=1)["reset_at"])
 
+    def test_malformed_retry_metadata_is_ignored_and_the_status_still_classifies(self):
+        # Review R7: optional retry metadata never decides whether a 429 is classified.
+        for body in ('{"error":{"details":[null]}}', '{"error":{"details":[1, "x", []]}}',
+                     '{"error":{"details":{"a":1}}}', '{"error":[]}', '[null]'):
+            status = self.status("429: " + body, timestamp=1796094502064)
+            self.assertEqual((status["reason"], status["reset_at"]), ("rate_limit", None), body)
+
     def test_pi_observations_are_valid_provider_status(self):
         from lib.control.provider_recovery import validate_status
         validate_status(self.status("429: x"))
@@ -171,6 +238,41 @@ class SessionDirectoryTests(unittest.TestCase):
                 profile.session_ready({"configOptions": options})
             profile = PiProfile(cwd=CWD, env={"HOME": directory, "PI_CODING_AGENT_DIR": directory})
             self.assertEqual(profile.session_ready({"configOptions": options}), {"model": "ollama/x"})
+
+    def test_a_session_directory_set_by_environment_or_project_settings_is_refused_naming_which(self):
+        # Review R4: each moves Pi's session file away from where Control looks.
+        from lib.control.acp_pi import PiProfile
+        options = [{"id": "model", "currentValue": "ollama/x"}]
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / "project"
+            project.mkdir()
+            env = {"HOME": directory, "PI_CODING_AGENT_SESSION_DIR": "/elsewhere"}
+            with self.assertRaisesRegex(StoreError, "PI_CODING_AGENT_SESSION_DIR"):
+                PiProfile(cwd=str(project), env=env).session_ready({"configOptions": options})
+            (project / ".pi").mkdir()
+            (project / ".pi" / "settings.json").write_text(json.dumps({"sessionDir": "sessions"}))
+            with self.assertRaisesRegex(StoreError, r"project's \.pi/settings\.json"):
+                PiProfile(cwd=str(project), env={"HOME": directory}).session_ready({"configOptions": options})
+
+    def test_a_relative_agent_directory_resolves_against_the_session_cwd(self):
+        # Review R4: Pi resolves PI_CODING_AGENT_DIR in its own working directory, the session's.
+        import re
+        from lib.control.acp_pi import PiProfile
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve() / "project"
+            agent = project / "agent"
+            sessions = agent / "sessions" / ("--" + re.sub(r"[/\\:]", "-", str(project).lstrip("/")) + "--")
+            sessions.mkdir(parents=True)
+            path = sessions / f"2026-12-01T00-00-00-000Z_{SID}.jsonl"
+            path.write_text("")
+            profile = PiProfile(cwd=str(project), env={"HOME": directory, "PI_CODING_AGENT_DIR": "agent"})
+            profile.before_prompt(Turn())
+            path.write_text("".join(json.dumps(e) + "\n" for e in (entry("user", content="go"),
+                                                                     entry("assistant", stopReason="stop"))))
+            self.assertEqual(profile.verify_turn(Turn()), ([], None))
+            (agent / "settings.json").write_text(json.dumps({"sessionDir": "/elsewhere"}))
+            with self.assertRaisesRegex(StoreError, "Pi's settings"):
+                profile.session_ready({"configOptions": [{"id": "model", "currentValue": "ollama/x"}]})
 
 
 if __name__ == "__main__":

@@ -102,6 +102,7 @@ class StopOrderingTests(unittest.TestCase):
         cancel = [e["t"] for e in log if e.get("received") == "session/cancel"]
         signals = [e["t"] for e in log if e.get("signal")]
         self.assertTrue(cancel, "the agent never received session/cancel")
+        self.assertTrue(signals, "no signal was logged, so their order proves nothing")
         self.assertTrue(all(t > cancel[0] for t in signals), "a signal preceded session/cancel")
         self.assertTrue(any("aborted" in e for e in log))
         self.assertTrue(self.wait_dead(self.shell()))
@@ -121,6 +122,13 @@ class StopOrderingTests(unittest.TestCase):
         self.assertEqual(events[-1][0], "completed")
         self.assertTrue(any("cleaned" in e for e in self.entries()), "the group SIGKILL raced Pi's cleanup")
         self.assertTrue(self.wait_dead(self.shell()))
+
+    def test_a_broken_pipe_on_the_queued_cancel_keeps_the_stop_reason(self):
+        # Review R9: the agent is gone (a group member still holds its stdout) when
+        # the deadline's session/cancel is written.
+        events, error = self.run_agent(mode="vanish", timeout=1.5)
+        self.assertTrue(any(e.get("exiting") for e in self.entries()))
+        self.assertRegex(str(error), "deadline")
 
     def test_an_agent_that_exits_on_cancel_still_reports_the_stop_reason(self):
         events, error = self.run_agent(mode="hang", cancel="exit", timeout=1.5)

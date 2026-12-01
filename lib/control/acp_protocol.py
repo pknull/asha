@@ -171,8 +171,11 @@ class AcpProtocol:
             return False
         self.queue({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
         for key in list(self.requests):
-            if any(item["key"] == key for item in self.outbound):
+            if any(item["key"] == key and item["offset"] for item in self.outbound):
                 continue  # the decision is already being written; keep the stream whole
+            # Review R2: a decision of which no byte is written never goes out after stop intent.
+            self.outbound = deque(item for item in self.outbound if item["key"] != key)
+            self.bytes_queued = sum(len(item["raw"]) - item["offset"] for item in self.outbound)
             # ACP: the client MUST answer every pending permission request cancelled.
             self.cancel_request(key, response_not_submitted=True)
             self.queue(selected(self.requests.pop(key)["rpc_id"]))

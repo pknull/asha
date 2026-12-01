@@ -50,6 +50,22 @@ class PiLaunchGateTests(LaunchFixture):
                                     transport='structured', **options)
                 self.assert_nothing_created()
 
+    def test_a_moved_session_directory_refuses_the_launch_naming_which(self):
+        # Review R4: refused before any record or turn, not failed as unverified after one.
+        settings = self.project / '.pi' / 'settings.json'
+        for name, env, project_settings in (
+                ('PI_CODING_AGENT_SESSION_DIR', {'PI_CODING_AGENT_SESSION_DIR': '/elsewhere'}, None),
+                (r"project's \.pi/settings\.json", {}, {'sessionDir': 'sessions'})):
+            with self.subTest(name=name):
+                if project_settings is not None:
+                    settings.parent.mkdir(exist_ok=True)
+                    settings.write_text(json.dumps(project_settings))
+                self.hub.env = {**self.env, **env}
+                with self.assertRaisesRegex(StoreError, name):
+                    self.hub.launch(project=str(self.project), prompt='Sort the pebbles', harness='pi',
+                                    transport='structured')
+                self.assert_nothing_created()
+
     def test_copilot_and_opencode_have_no_structured_adapter(self):
         for harness in ('copilot', 'opencode'):
             with self.subTest(harness=harness):
@@ -120,6 +136,21 @@ class PiOwnerTests(unittest.TestCase):
         events = self.store.events(self.sid)["events"]
         model = [e["payload"].get("model") for e in events if e["kind"] == "initialized"]
         self.assertEqual(model, ["ollama/fake", "ollama/fake"])
+
+    def test_the_pi_child_carries_pi_identity_and_none_of_the_launching_session(self):
+        # Review R8: the direct pi-acp launch bypasses bin/asha, which sets the selected harness.
+        inherited = {"ASHA_HARNESS": "claude", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "c-1",
+                     "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_PROJECT_DIR": "/elsewhere", "AI_AGENT": "claude-code",
+                     "ASHA_SESSION_ID": "a-1", "CODEX_THREAD_ID": "t-1", "COPILOT_CLI": "1", "OPENCODE": "1",
+                     "OPENCODE_SESSION_ID": "o-1", "PI_SESSION_ID": "p-1", "PI_SESSION_FILE": "/elsewhere.jsonl",
+                     "ASHA_SEAT": "1", "ASHA_ORCHESTRATION_INITIATIVE_ID": "i-1"}
+        self.env.update(inherited)
+        self.turn()
+        self.assertEqual(self.store.get(self.sid)["state"], "idle")
+        logged = next(e for e in self.entries() if "environ" in e)
+        self.assertEqual((logged["harness"], logged["asha_root"], logged["asha_home"]),
+                         ("pi", str(ROOT), self.env["ASHA_HOME"]))
+        self.assertEqual(sorted(set(logged["environ"]) & (set(inherited) - {"ASHA_HARNESS"})), [])
 
     def test_a_recorded_429_fails_the_turn_into_quota_recovery(self):
         self.turn(record="error429")
