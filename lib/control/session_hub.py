@@ -187,7 +187,8 @@ def _present_axes(row):
     A report reads as it lands. A question (a needs-input report, or a native
     permission request with its summary) needs the operator. A finished report
     reads working while the observed turn still runs, else finished. Once the
-    process has ended only a finished report still counts.
+    process has ended only a finished report still counts, and the question of
+    an unattended Copilot run, whose brief says to report it and stop.
     """
     report = report_of(row) or {}
     state = report.get('state')
@@ -197,6 +198,9 @@ def _present_axes(row):
             row['reported_activity'] = 'finished'
             if row['activity'] == 'exited':
                 row['activity'] = 'finished'
+        elif state == 'needs-input' and one_shot(row) and row['activity'] == 'exited':
+            row['question'] = report.get('text')
+            row.update(activity='needs-input', reason=row['question'] or 'Input requested')
         return
     asking = row['observed'] == 'waiting' and row.get('native_activity') == 'needs-input'
     if asking or state == 'needs-input':
@@ -715,13 +719,15 @@ class Hub:
             return row
         # A terminal pane reports no provider limit status (only a structured stream does).
         row['provider_warning'] = None
+        pane = None
         if row['lifecycle'] in {'closed', 'stopped'}:
             row.update(process_state='ended', observed='ended', activity=row['lifecycle'])
         else:
             row['process_state'] = 'unknown'
             try:
                 room = RoomStore(self.config).read(row['room_id'])
-                state, detail = _owned_state(room, self.tmux)
+                pane = _owned_state(room, self.tmux)
+                state, detail = pane
                 row['process_state'] = 'ended' if state in {'missing', 'ended'} else 'live' if state == 'open' else 'unknown'
                 if state == 'open' and one_shot(row):
                     # Prompt mode never waits for input: a live pane is a running worker.
@@ -735,23 +741,31 @@ class Hub:
                 row.update(observed='unknown', activity='unknown', reason=str(exc)[:1000])
         _present_axes(row)
         row['failure'] = None
-        if one_shot(row) and row['process_state'] == 'ended' and row['lifecycle'] not in {'closed', 'stopped'}:
-            refresh_usage = self._present_run_outcome(row) or refresh_usage
+        if one_shot(row) and row['process_state'] == 'ended' and row['lifecycle'] not in {'closed', 'stopped', 'starting'}:
+            # A pane read as missing may only be unseen yet (a Room still
+            # creating it, a tmux sample taken before it existed); one read as
+            # dead has ended for certain.
+            seen_dead = pane is not None and pane[0] == 'ended'
+            refresh_usage = self._present_run_outcome(row, seen_dead=seen_dead) or refresh_usage
         with self.database() as db, db.transaction() as c:
             row['pending_messages'] = c.execute("SELECT COUNT(*) FROM hub_messages WHERE session_id=? AND state='queued'", (sid,)).fetchone()[0]
-        row['capabilities'] = {'attach': 'native-terminal', 'send': 'queued-until-read',
-                               'permissions': 'native', 'resume': row['harness'] in {'claude', 'codex', 'pi'},
+        row['capabilities'] = {'attach': 'native-terminal', 'send': 'queued-until-read', 'permissions': 'native',
+                               # A Copilot worker resumes as a new run with the previous assignment as context.
+                               'resume': row['harness'] in {'claude', 'codex', 'pi'} or one_shot(row),
                                'close': 'stop-hook-final-turn' if row['harness'] in closure.STOP_HOOK_HARNESSES else 'queued-request-only'}
         self._present_session(row, refresh_usage=refresh_usage)
         return row
 
-    def _present_run_outcome(self, row):
-        """Read an ended Copilot run's own record once, store how it ended, and show it.
+    def _present_run_outcome(self, row, *, seen_dead):
+        """Read an ended Copilot run's own record, show how it ended, and store that once it cannot change.
 
-        A typed session error outranks a finished report; a cap reached at
-        90% reads budget-exhausted unless the worker reported finished; a
-        clean exit without a report stays exited. Returns whether this call
-        read the record, so the caller refreshes usage alongside it.
+        A typed session error outranks any report; a cap reached at 90% reads
+        budget-exhausted unless the worker reported finished or asked a
+        question; a clean exit without a report stays exited. The outcome is
+        stored only from a record that shut down, or whose pane was seen dead
+        (``seen_dead``); a pane merely not found may be one not created yet.
+        Returns whether this call read the record, so the caller refreshes
+        usage alongside it.
         """
         stored = row.get('copilot_outcome') or {}
         fresh = stored.get('session_id') != row.get('copilot_session_id')
@@ -766,19 +780,24 @@ class Hub:
                                            reason='Copilot session record unreadable: ' + str(exc)[:200]))
                 fresh = False
             else:
+                outcome = copilot_record.outcome(summary)
+                if outcome is not None:
+                    # A typed error's message is provider text: redacted like a Stop's last words.
+                    outcome = dict(outcome, reason=_said_text(outcome['reason']) or f"Copilot run failed ({outcome['kind']})")
                 said = _said_text(summary['last_said']) if summary and summary['last_said'] else None
-                stored = dict(session_id=row.get('copilot_session_id'), outcome=copilot_record.outcome(summary),
+                stored = dict(session_id=row.get('copilot_session_id'), outcome=outcome,
                               last_said=dict(text=said, at=time.time()) if said else None)
-                try:
-                    self._update(row['session_id'], expected_generation=row['generation'], copilot_outcome=stored,
-                                 **({'last_said': stored['last_said']} if stored['last_said'] else {}))
-                except StoreError:
-                    pass    # best-effort: the shown row still carries it
+                if summary is not None and (summary['shutdown'] is not None or seen_dead):
+                    try:
+                        self._update(row['session_id'], expected_generation=row['generation'], copilot_outcome=stored,
+                                     **({'last_said': stored['last_said']} if stored['last_said'] else {}))
+                    except StoreError:
+                        pass    # best-effort: the shown row still carries it
         if stored.get('last_said'):
             row['last_said'] = stored['last_said']
         outcome = stored.get('outcome')
-        finished = (report_of(row) or {}).get('state') == 'finished'
-        if outcome is None or (outcome['kind'] == 'cap' and finished):
+        reported = (report_of(row) or {}).get('state')
+        if outcome is None or (outcome['kind'] == 'cap' and reported in {'finished', 'needs-input'}):
             return fresh
         from .provider_recovery import GUIDANCE
         row['failure'] = dict(outcome, retry_condition=GUIDANCE[outcome['category']])
@@ -1344,24 +1363,36 @@ class Hub:
             self._update(sid, lifecycle='open')
             self._wake_structured(sid)
             return self.show(sid)
-        if row['lifecycle'] in {'starting', 'interrupted'} or self.show(sid)['activity'] == 'exited':
+        if row['lifecycle'] in {'starting', 'interrupted'}:
+            ended = True
+        else:
+            shown = self.show(sid)
+            # An unattended Copilot run that ended reads exited, finished, failed,
+            # budget-exhausted or asking: each is over, so the resume stops it.
+            ended = shown['activity'] == 'exited' or (one_shot(row) and shown['process_state'] == 'ended')
+        if ended:
             self._stop(row, close=False)
             row = self.get(sid)
         if row['lifecycle'] not in {'stopped', 'closed'}:
             raise StoreError('stop the previous session before resuming')
-        if row['native_id'] and row['harness'] not in {'claude', 'codex', 'pi'}:
+        if row['harness'] == 'copilot' and row['profile'] == 'worker' and not one_shot(row):
+            raise StoreError('this Copilot worker predates unattended prompt-mode runs; launch a new session')
+        # Each Copilot worker run is a new Copilot session: the ID its hooks
+        # reported is never resumed, and the previous assignment goes in the brief.
+        native = None if one_shot(row) else row['native_id']
+        if native and row['harness'] not in {'claude', 'codex', 'pi'}:
             raise StoreError('native resume unavailable for this harness; launch a new conversation')
-        if not row['native_id']:
+        if not native:
             prompt = ('Previous assignment:\n' + row['prompt'] +
                       ('\nPrevious reported result:\n' + row['result'] if row.get('result') else '') +
                       '\nOperator continuation:\n' + prompt)
-        row = self._update(sid, lifecycle='starting', room_id=str(uuid.uuid4()),
+        row = self._update(sid, lifecycle='starting', room_id=str(uuid.uuid4()), native_id=native,
                            room_history=row.get('room_history', []) + [row['room_id']],
                            closure=None, closure_history=row.get('closure_history', []) + ([row['closure']] if row.get('closure') else []),
                            generation=row['generation'] + 1, learning_ids=learning_ids,
                            report=None, prompt_since_report=False, asks=None, waiting_since=None,
                            native_activity='unknown', native_observed_at=None, native_emitted_at=None, background_tasks=None, last_said=None,
-                           reason='Resuming native conversation' if row['native_id'] else 'Starting with explicit continuation context; native resume ID unavailable')
+                           reason='Resuming native conversation' if native else 'Starting with explicit continuation context; native resume ID unavailable')
         return self._start(row, text(prompt, 'continuation'))
 
     def send(self, sid, body, *, key, learning_ids=None):

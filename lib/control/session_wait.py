@@ -25,7 +25,9 @@ def states_of(row):
     if (activity == 'finished' or
             activity == 'idle' and row.get('reported_activity') == 'finished' or
             row.get('group') in {'ended', 'history'} and
-            (row.get('reported_activity') == 'finished' or (report or {}).get('state') == 'finished')):
+            (row.get('reported_activity') == 'finished' or (report or {}).get('state') == 'finished')) \
+            and not row.get('failure'):
+        # An unattended Copilot run's typed failure outranks its finished report.
         states.add('finished')
     if activity in {'failed', 'uncertain', 'budget-exhausted'} or row.get('lifecycle') == 'interrupted':
         states.add('failed')

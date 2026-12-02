@@ -124,7 +124,8 @@ def summarize(path, *, deadline=None):
                                     'code': _label(data.get('errorCode')),
                                     'message': str(data.get('message') or '')[:1000]}
             elif kind == 'session.shutdown':
-                summary['shutdown'] = data.get('shutdownType') if data.get('shutdownType') in {'routine', 'error'} else 'unknown'
+                shutdown_type = _label(data.get('shutdownType'))
+                summary['shutdown'] = shutdown_type if shutdown_type in {'routine', 'error'} else 'unknown'
                 snapshot = data.get('accountingSnapshot')
                 final = _nano(snapshot.get('totalNanoAiu')) if isinstance(snapshot, dict) else _nano(data.get('totalNanoAiu'))
                 summary['final_nano'] = final

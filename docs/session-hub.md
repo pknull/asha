@@ -357,27 +357,39 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
 - **Status.** While the pane lives the row reads `working` (reason `Copilot
   prompt-mode run in progress`), with no hook needed. The pane ends with the
   run, so `session wait ID --until finished,failed,ended` returns. The hub then
-  reads the record once, from typed fields only, stores the outcome on the row
-  and shows the run's last assistant message as `last_said` (redacted like a
-  Stop's):
+  reads the record, from typed fields only, and shows the run's last assistant
+  message as `last_said` (redacted like a Stop's). It stores the outcome on the
+  row once the pane has been seen dead or the record shows a shutdown; a run
+  with no record reads `failed` (`transport`) but is never stored, so a record
+  that appears later still counts. Nothing is read while the run is starting.
 
   | Record | Row |
   | --- | --- |
   | routine shutdown, worker reported finished | `finished` |
+  | worker reported needs-input, then exited | `needs-input` with its question (next step `Ended asking: resume to answer`) |
   | routine shutdown, no report | `exited` (`ended`) |
   | a `session.error` the run did not carry on past | `failed`, category from `errorType`: `rate_limit` is `quota`; `quota` (HTTP 402, the premium allowance) is `billing`; `authentication` and `authorization` are `authentication`; `session_limits` is `native-budget`; any other (a refused model is a `query` error) is `provider` |
-  | credits at 90% of the cap or more, no finished report | `budget-exhausted` (`native-budget`) |
+  | credits at 90% of the cap or more, no finished or needs-input report | `budget-exhausted` (`native-budget`) |
   | `error` shutdown | `failed`, `provider` |
   | no record, no shutdown, or an unreadable record | `failed`, `transport` |
 
   `failure` carries `kind`, `category`, `reason` and `retry_condition`, the
   recovery guidance for that category. At 90% of the cap Copilot runs its next
   call without tools and stops, so that work stops short. An error followed by
-  another model call is one the run carried on past, not its outcome.
+  another model call is one the run carried on past, not its outcome. A typed
+  failure outranks any report, so `session wait --until finished` never
+  matches a failed run; a reached cap does not outrank a finished or
+  needs-input report.
+- **Resume.** `session resume ID --prompt TEXT` stops an ended run and starts a
+  new run under the same cap, briefed with the previous assignment and the
+  continuation. It never asks Copilot to resume its own session, even when
+  Asha's hooks bound that session's ID. A Copilot worker launched before
+  credit caps has no cap to reuse and is refused: launch a new session.
 - **Model and credits.** The record's `usage.model` enters
   `selection_reported` (provenance `reported`); a run in which no model
   answered, such as a refused model, stays `requested`. `usage.credits` holds
-  `used`, `cap` and `runs`, and `usage_line` shows `credits USED/CAP`.
+  `used`, `cap` and `runs`, and `usage_line` shows `credits USED/CAP`, or
+  `credits USED over N runs (cap CAP each)` once a resume has added a run.
 - **Close.** A close never types into the pane: an exited run closes at once,
   and a running one is terminated, unsaved, when the close's wait ends.
 - **Limits.** A hung run reads `working` with nothing to show it stalled, and
