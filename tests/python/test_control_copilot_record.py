@@ -78,6 +78,24 @@ class CopilotUsageTests(unittest.TestCase):
         write_record(self.home / 'copilot', NATIVE, [start(), usage(2), shutdown(credits=2.4)])
         self.assertEqual(self.read()['credits']['used'], 2.4)
 
+    def test_negative_counts_are_ignored(self):
+        write_record(self.home / 'copilot', NATIVE, [start(), {'type': 'session.usage_record', 'data': {'usage': {
+            'model': MODEL, 'inputTokens': -1000, 'outputTokens': -5, 'copilotUsage': {'totalNanoAiu': -5e9}}}}])
+        result = self.read()
+        self.assertEqual(result['credits']['used'], 0)
+        self.assertEqual((result['tokens']['input'], result['tokens']['output']), (0, 0))
+
+    def test_a_label_that_cannot_be_text_is_ignored(self):
+        lone = '\ud800'
+        write_record(self.home / 'copilot', NATIVE, [
+            {'type': 'session.start', 'data': {'selectedModel': lone, 'reasoningEffort': lone}},
+            {'type': 'session.usage_record', 'data': {'usage': {'model': lone, 'inputTokens': 10}}},
+            {'type': 'session.error', 'data': {'errorType': lone, 'errorCode': lone, 'message': 'Odd.'}},
+            {'type': 'session.shutdown', 'data': {'shutdownType': lone}}])
+        summary = copilot_record.summarize(self.home / 'copilot' / 'session-state' / NATIVE / 'events.jsonl')
+        self.assertEqual((summary['model'], summary['effort'], summary['error']['type'], summary['shutdown']),
+                         (None, None, 'unknown', 'unknown'))
+
     def test_a_live_record_counts_its_usage_records(self):
         write_record(self.home / 'copilot', NATIVE, [start(cap=100), usage(2.5), usage(1.25)])
         self.assertEqual(self.read()['credits'], {'used': 3.75, 'cap': 100, 'runs': 1})

@@ -360,8 +360,9 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
   reads the record, from typed fields only, and shows the run's last assistant
   message as `last_said` (redacted like a Stop's). It stores the outcome on the
   row once the pane has been seen dead or the record shows a shutdown; a run
-  with no record reads `failed` (`transport`) but is never stored, so a record
-  that appears later still counts. Nothing is read while the run is starting.
+  with no record and no report reads `failed` (`transport`) but is never
+  stored, so a record that appears later still counts. Nothing is read while
+  the run is starting.
 
   | Record | Row |
   | --- | --- |
@@ -378,17 +379,24 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
   call without tools and stops, so that work stops short. An error followed by
   another model call is one the run carried on past, not its outcome. Only
   Copilot's own typed failure (a session error or an error shutdown) outranks
-  a report, so `session wait --until finished` never matches such a run; a
-  reached cap, or a record that is missing, unfinished or unreadable, does not
-  outrank a finished or needs-input report.
+  a report, so `session wait --until finished` does not match a run whose
+  record shows one. A reached cap, or a record that is missing, unfinished or
+  unreadable, does not outrank a finished or needs-input report: a worker that
+  reported finished and was then killed reads `finished` (its stored outcome
+  keeps `incomplete`), and a read that fails once says nothing, so the report
+  stands until a later read.
 - **Resume.** `session resume ID --prompt TEXT` stops an ended run (one
   already stopped or closed is not stopped again) and starts a new run under
   the same cap. Its brief carries the launch assignment, the last reported
   result, the question the previous run stopped on, and the continuation;
-  earlier continuations are not carried, so restate any that still apply. It
-  never asks Copilot to resume its own session, even when Asha's hooks bound
-  that session's ID. A Copilot worker launched before credit caps has no cap
-  to reuse and is refused, untouched: launch a new session.
+  earlier continuations are not carried, so restate any that still apply. The
+  reported text is cut to 2,000 characters and cleaned of the control and
+  format characters a pane refuses. A brief the pane could not take is refused
+  before anything is stopped. A `session send` withdraws the question, so
+  answer with the resume. It never asks Copilot to resume its own session,
+  even when Asha's hooks bound that session's ID. A Copilot worker launched
+  before credit caps has no cap to reuse and is refused, untouched: launch a
+  new session.
 - **Model and credits.** The record's `usage.model` enters
   `selection_reported` (provenance `reported`); a run in which no model
   answered, such as a refused model, stays `requested`. `usage.credits` holds

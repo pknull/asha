@@ -173,6 +173,31 @@ def one_shot(row):
             and (row.get('spec') or {}).get('max_credits') is not None)
 
 
+BRIEF_PART_CHARS = 2000    # report text carried into a Copilot worker's next brief
+
+
+def _brief_part(value):
+    """Report text as a pane brief can carry it: a Room prompt refuses control and
+    format characters, so they are dropped, line by line; long text is cut."""
+    from .text import sanitize
+    cleaned = '\n'.join(sanitize(line) for line in str(value).splitlines()).strip()
+    return cleaned if len(cleaned) <= BRIEF_PART_CHARS else cleaned[:BRIEF_PART_CHARS] + ' [cut]'
+
+
+def room_brief(row, prompt):
+    """What a terminal session's pane is given: ``prompt``, then the completion
+    instruction and, for a worker, the session tools and any unattended-run note."""
+    from .session_completion import instruction
+    brief = prompt + '\n\n' + instruction(row['profile'])
+    if row['profile'] == 'worker':
+        brief += ('\n\nOptional session tools: `asha control session report --state needs-input --text "question"` '
+                  'or `--state finished --text "result"`; `asha control session messages` reads queued context. '
+                  'Work normally using this repository and your native harness. No initiative or per-turn report is required.')
+    if one_shot(row):
+        brief += '\n\n' + ONE_SHOT_BRIEF
+    return brief
+
+
 def current_failure(row):
     """The StopFailure that ended this generation's latest turn, or None once any later hook event applied."""
     failure = row.get('native_failure') or {}
@@ -576,15 +601,7 @@ class Hub:
         prompt = text(prompt + block, 'assignment with selected guidance')
         if row['transport'] == 'structured':
             return self._start_structured(row, prompt, max_turns=max_turns)
-        from .session_completion import instruction
-        prompt += '\n\n' + instruction(row['profile'])
-        brief = prompt
-        if row['profile'] == 'worker':
-            brief += ('\n\nOptional session tools: `asha control session report --state needs-input --text "question"` '
-                      'or `--state finished --text "result"`; `asha control session messages` reads queued context. '
-                      'Work normally using this repository and your native harness. No initiative or per-turn report is required.')
-        if one_shot(row):
-            brief += '\n\n' + ONE_SHOT_BRIEF
+        brief = room_brief(row, prompt)
         try:
             # Friendly labels may repeat. Rooms retain every incarnation.
             room_name = f"session-{row['session_id']}-{row['generation']}"
@@ -759,9 +776,10 @@ class Hub:
     def _present_run_outcome(self, row, *, seen_dead):
         """Read an ended Copilot run's own record, show how it ended, and store that once it cannot change.
 
-        A typed session error outranks any report; a cap reached at 90% reads
-        budget-exhausted unless the worker reported finished or asked a
-        question; a clean exit without a report stays exited. The outcome is
+        A typed session error or an error shutdown outranks any report; a cap
+        reached at 90%, or a record that is missing, unfinished or unreadable,
+        gives way to a finished or needs-input report; a clean exit without a
+        report stays exited. The outcome is
         stored only from a record that shut down, or whose pane was seen dead
         (``seen_dead``); a pane merely not found may be one not created yet.
         Returns whether this call read the record, so the caller refreshes
@@ -1368,6 +1386,8 @@ class Hub:
             return self.show(sid)
         if row['harness'] == 'copilot' and row['profile'] == 'worker' and not one_shot(row):
             raise StoreError('this Copilot worker predates unattended prompt-mode runs; launch a new session')
+        # Composed and checked before anything is stopped or the generation moves.
+        brief = self._next_run_brief(row, prompt) if one_shot(row) else None
         if row['lifecycle'] in {'starting', 'interrupted'}:
             ended = True
         else:
@@ -1387,14 +1407,11 @@ class Hub:
         native = None if one_shot(row) else row['native_id']
         if native and row['harness'] not in {'claude', 'codex', 'pi'}:
             raise StoreError('native resume unavailable for this harness; launch a new conversation')
-        if not native:
-            # A Copilot worker's new run starts with no memory of the last: give it
-            # the question the last run stopped on, which the continuation answers.
-            asked = report_of(row) or {}
-            question = asked.get('text') if one_shot(row) and asked.get('state') == 'needs-input' else None
+        if brief is not None:
+            prompt = brief
+        elif not native:
             prompt = ('Previous assignment:\n' + row['prompt'] +
                       ('\nPrevious reported result:\n' + row['result'] if row.get('result') else '') +
-                      ('\nThe previous run stopped to ask:\n' + question if question else '') +
                       '\nOperator continuation:\n' + prompt)
         row = self._update(sid, lifecycle='starting', room_id=str(uuid.uuid4()), native_id=native,
                            room_history=row.get('room_history', []) + [row['room_id']],
@@ -1404,6 +1421,27 @@ class Hub:
                            native_activity='unknown', native_observed_at=None, native_emitted_at=None, background_tasks=None, last_said=None,
                            reason='Resuming native conversation' if native else 'Starting with explicit continuation context; native resume ID unavailable')
         return self._start(row, text(prompt, 'continuation'))
+
+    def _next_run_brief(self, row, continuation):
+        """A Copilot worker's next run starts with no memory of the last, so its brief
+        carries the assignment, the last reported result, the question the last run
+        stopped on, and the continuation. Refused here, before anything changes, when
+        the pane could not take it (the selected guidance is added later, unchecked)."""
+        asked = report_of(row) or {}
+        question = _brief_part(asked['text']) if asked.get('state') == 'needs-input' and asked.get('text') else ''
+        result = _brief_part(row['result']) if row.get('result') else ''
+        brief = ('Previous assignment:\n' + row['prompt'] +
+                 ('\nPrevious reported result:\n' + result if result else '') +
+                 ('\nThe previous run stopped to ask:\n' + question if question else '') +
+                 '\nOperator continuation:\n' + continuation)
+        from .rooms import RoomError, room_respawn_argv
+        try:
+            room_respawn_argv(Path(__file__).resolve().parents[2], row['harness'], room_brief(row, brief),
+                              hub_session=True, selection=requested(row.get('spec')), profile=row['profile'],
+                              max_credits=row['spec']['max_credits'], native_id=str(uuid.UUID(int=0)))
+        except RoomError as exc:
+            raise StoreError(f'cannot resume: {exc}; launch a new session with a shorter assignment') from exc
+        return brief
 
     def send(self, sid, body, *, key, learning_ids=None):
         from .sessions import refuse_managed_operator

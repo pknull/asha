@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from lib.control.rooms import RoomError, room_launch_argv, room_tmux_argv
+from lib.control.rooms import MAX_PROMPT_BYTES, RoomError, room_launch_argv, room_tmux_argv
+from lib.control.session_hub import report_of, room_brief
 from lib.control.session_wait import states_of
 from lib.control.store import StoreError
 from tests.python.test_control_copilot_record import error, said, shutdown, start, usage, write_record
@@ -76,6 +77,17 @@ class CopilotWorkerHubTests(ClosureFixture):
     def flag(self, name):
         args = self.copilot_args()
         return args[args.index(name) + 1]
+
+    def brief(self):
+        argv = self.tmux.respawned[-1][1]
+        return base64.b64decode(argv[argv.index(LAUNCHER) - 1]).decode()
+
+    def reported(self, state, body, **launch):
+        sid = self.launch(harness='copilot', **launch)['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state=state, body=body)
+        self.tmux.dead = True
+        return sid
 
     # Launch
 
@@ -188,6 +200,52 @@ class CopilotWorkerHubTests(ClosureFixture):
         brief = base64.b64decode(argv[argv.index(LAUNCHER) - 1]).decode()
         self.assertIn('Which branch should I use?', brief)
         self.assertLess(brief.index('Which branch should I use?'), brief.index('Use main'))
+
+    def test_report_text_a_pane_cannot_take_is_cleaned_for_the_brief(self):
+        # A Room prompt refuses control and format characters; report text may hold them.
+        cases = (('needs-input', 'Which branch\u200b should I use?', 'Which branch should I use?'),
+                 ('needs-input', '\x1b[31mWhich branch?\x1b[0m', 'Which branch?'),
+                 ('needs-input', 'Ship it? \U0001F469\u200d\U0001F4BB', 'Ship it?'),
+                 ('finished', 'Done\u200b, see\tthe notes', 'Done, see the notes'))
+        for index, (state, body, shown) in enumerate(cases):
+            with self.subTest(body=body):
+                self.tmux.dead = False
+                sid = self.reported(state, body, session_id=f'77777777-0000-4000-8000-00000000000{index}')
+                self.assertEqual(self.hub.resume(sid, prompt='Use main')['lifecycle'], 'open')
+                self.assertIn(shown, self.brief())
+
+    def test_a_finished_report_adds_no_question(self):
+        sid = self.reported('finished', 'Done')
+        self.hub.resume(sid, prompt='Also add tests')
+        self.assertIn('Previous reported result:\nDone', self.brief())
+        self.assertNotIn('stopped to ask', self.brief())
+
+    def test_a_long_question_is_cut(self):
+        sid = self.reported('needs-input', 'Q' * 9000)
+        self.hub.resume(sid, prompt='Use main')
+        self.assertLess(self.brief().count('Q'), 2100)
+
+    def test_a_brief_too_large_for_the_pane_is_refused_before_anything_changes(self):
+        suffix = len(room_brief(dict(profile='worker', harness='copilot', transport='terminal',
+                                     spec={'max_credits': 100}), '').encode())
+        sid = self.reported('needs-input', 'Q' * 1900 + '?', prompt='A' * (MAX_PROMPT_BYTES - suffix - 200))
+        before = self.hub.get(sid)
+        with mock.patch.object(self.hub, '_stop', wraps=self.hub._stop) as stop, \
+                self.assertRaisesRegex(StoreError, 'exceeds'):
+            self.hub.resume(sid, prompt='Use main')
+        stop.assert_not_called()
+        after = self.hub.get(sid)
+        self.assertEqual((after['generation'], after['lifecycle'], report_of(after)),
+                         (before['generation'], before['lifecycle'], report_of(before)))
+
+    def test_a_copilot_room_brief_gains_no_question(self):
+        sid = self.launch(harness='copilot', profile='room')['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state='needs-input', body='Which branch should I use?')
+        self.tmux.dead = True
+        self.hub.stop(sid)
+        self.hub.resume(sid, prompt='Use main')
+        self.assertNotIn('stopped to ask', self.brief())
 
     def test_an_exited_worker_from_before_credit_caps_is_refused_untouched(self):
         row = self.launch(harness='copilot')

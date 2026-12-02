@@ -58,7 +58,8 @@ def locate(native_id, env):
 
 
 def _label(value):
-    if isinstance(value, str) and value and len(value.encode('utf-8')) <= 256 and value.isprintable():
+    # isprintable first: it rejects a lone surrogate, which cannot be encoded.
+    if isinstance(value, str) and value and value.isprintable() and len(value.encode('utf-8')) <= 256:
         return value
     return None
 

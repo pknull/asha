@@ -25,8 +25,10 @@
   into the pane, and the overview counts an asking worker as needing input.
 - A resume of a Copilot worker starts a new run under the same cap, briefed
   with the launch assignment, the last result, the question it stopped on and
-  the continuation, never Copilot's own session resume; a worker launched
-  before credit caps is refused.
+  the continuation, never Copilot's own session resume. The reported text is
+  cleaned and cut to what a pane can take, and a brief it still could not
+  take is refused before anything is stopped. A worker launched before credit
+  caps is refused.
 - The operate-control skill's usage-limit fallback becomes: the other of Claude
   and Codex, then an unattended Copilot worker on `claude-sonnet-5.5` with a
   stated cap, then structured Pi (Keeper, 2026-12-01), on Pi's terms, and the
