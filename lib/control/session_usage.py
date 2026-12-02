@@ -22,6 +22,11 @@ Native records (shapes checked against live records, 2026-10-02):
   ``cached_input_tokens``. ``turn_context`` carries ``model`` and ``effort``.
   Spawned Codex subagent threads live in their own rollouts and are not
   counted.
+* Copilot: ``$COPILOT_HOME`` (default ``~/.copilot``)
+  ``/session-state/<session id>/events.jsonl`` (``copilot_record``): each
+  ``session.usage_record`` is one model call, its ``inputTokens`` including the
+  cache reads and writes. A Copilot reading also carries ``credits``: the AI
+  credits spent across the session's runs and the per-run cap.
 
 Normalised totals: ``input`` (uncached), ``cache_read``, ``cache_write``,
 ``output`` and ``reasoning``, where reasoning is part of output for both
@@ -36,8 +41,10 @@ import re
 import time
 from pathlib import Path
 
+from . import copilot_record
+
 CONTRACT = 'asha.session-usage.v1'
-SUPPORTED = ('claude', 'codex')
+SUPPORTED = ('claude', 'codex', 'copilot')
 FIELDS = ('input', 'cache_read', 'cache_write', 'output', 'reasoning')
 NATIVE_ID_LIMIT = 16        # native conversations remembered per session
 _FILE_LIMIT = 64            # records read per session
@@ -69,6 +76,9 @@ def _home(env):
 
 
 def _locate(harness, native_id, env):
+    if harness == 'copilot':
+        path = copilot_record.locate(native_id, env)
+        return ([str(path)] if path is not None and path.is_file() else []), []
     if harness == 'claude':
         base = Path(env.get('CLAUDE_CONFIG_DIR') or _home(env) / '.claude') / 'projects'
         mains = sorted(glob.glob(str(Path(glob.escape(str(base))) / '*' / (native_id + '.jsonl'))))
@@ -182,6 +192,23 @@ def _codex(records, deadline):
     return totals, model, effort
 
 
+def _copilot(records, deadline):
+    """Totals across the session's runs; model and effort from the newest run that called a model."""
+    totals, model, effort, used, cap = dict.fromkeys(FIELDS, 0), None, None, 0.0, None
+    for record in records:
+        try:
+            summary = copilot_record.summarize(record['path'], deadline=deadline)
+        except copilot_record.Unreadable as exc:
+            raise Unreadable(str(exc)) from exc
+        for field in FIELDS:
+            totals[field] += summary['tokens'][field]
+        if summary['calls']:
+            model, effort = summary['model'] or model, summary['effort'] or effort
+        used += copilot_record.credits_used(summary)
+        cap = summary['cap'] or cap
+    return totals, model, effort, {'used': round(used, 2), 'cap': cap, 'runs': len(records)}
+
+
 def _same_records(previous, records):
     keys = ('native_id', 'role', 'path', 'size', 'mtime_ns')
     return [[r.get(k) for k in keys] for r in previous] == [[r[k] for k in keys] for r in records]
@@ -213,15 +240,35 @@ def read(harness, native_ids, *, env, previous=None):
                 and previous.get('missing', []) == missing and _same_records(previous.get('records') or [], records)):
             return previous
         deadline = time.monotonic() + _READ_SECONDS
-        totals, model, effort = (_claude if harness == 'claude' else _codex)(records, deadline)
+        credits = None
+        if harness == 'copilot':
+            totals, model, effort, credits = _copilot(records, deadline)
+        else:
+            totals, model, effort = (_claude if harness == 'claude' else _codex)(records, deadline)
     except (OSError, ValueError, Unreadable) as exc:
         return unknown(harness, 'native record unreadable: ' + str(exc)[:200], native_ids)
     inputs = totals['input'] + totals['cache_read'] + totals['cache_write']
-    return {'contract': CONTRACT, 'status': 'known', 'reason': None, 'harness': harness, 'native_ids': native_ids,
-            'missing': missing, 'source': 'claude-transcript' if harness == 'claude' else 'codex-rollout',
-            'model': model, 'effort': effort, 'tokens': {**totals, 'total': inputs + totals['output']},
-            'cache_hit_ratio': round(totals['cache_read'] / inputs, 4) if inputs else None,
-            'records': records, 'read_at': time.time()}
+    result = {'contract': CONTRACT, 'status': 'known', 'reason': None, 'harness': harness, 'native_ids': native_ids,
+              'missing': missing, 'source': {'claude': 'claude-transcript', 'codex': 'codex-rollout',
+                                             'copilot': 'copilot-session-record'}[harness],
+              'model': model, 'effort': effort, 'tokens': {**totals, 'total': inputs + totals['output']},
+              'cache_hit_ratio': round(totals['cache_read'] / inputs, 4) if inputs else None,
+              'records': records, 'read_at': time.time()}
+    if credits is not None:
+        result['credits'] = credits
+    return result
+
+
+def credits_label(usage):
+    """``credits 3.5/100`` for one Copilot run; ``credits 7.5 over 2 runs (cap 100 each)``; else empty."""
+    credits = usage.get('credits') if isinstance(usage, dict) else None
+    if not isinstance(credits, dict) or type(credits.get('used')) not in {int, float}:
+        return ''
+    used = f"{credits['used']:.2f}".rstrip('0').rstrip('.')
+    cap, runs = credits.get('cap'), credits.get('runs')
+    if type(runs) is int and runs > 1:
+        return f'credits {used} over {runs} runs' + (f' (cap {cap} each)' if type(cap) is int else '')
+    return f'credits {used}' + (f'/{cap}' if type(cap) is int else '')
 
 
 def compact(count):
@@ -263,9 +310,12 @@ def line(usage):
     if isinstance(usage.get('cache_hit_ratio'), (int, float)):
         parts.append(f"cache hit {usage['cache_hit_ratio'] * 100:.0f}%")
     parts += [f'{name} {usage[name]}' for name in ('model', 'effort') if _label(usage.get(name), None)]
+    if credits_label(usage):
+        parts.append(credits_label(usage))
     if isinstance(usage.get('missing'), list) and usage['missing']:
         parts.append(f"{len(usage['missing'])} conversation(s) without a record")
     return ' · '.join(parts)
 
 
-__all__ = ['CONTRACT', 'FIELDS', 'SUPPORTED', 'compact', 'line', 'read', 'remember', 'tokens_label', 'unknown']
+__all__ = ['CONTRACT', 'FIELDS', 'SUPPORTED', 'compact', 'credits_label', 'line', 'read', 'remember', 'tokens_label',
+           'unknown']

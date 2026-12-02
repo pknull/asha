@@ -47,6 +47,9 @@ def present(row):
         changes['saved_label'] = saved_label(row)
     if group == 'history':
         hint = 'Closed: view history'
+    elif ended and activity in {'failed', 'budget-exhausted'}:
+        # An unattended Copilot run that ended on a typed failure (copilot_record).
+        hint = 'Failed: check work' if activity == 'failed' else 'Budget exhausted: inspect'
     elif ended:
         hint = 'Done: close record' if finished else 'Ended unreported: check work'
     elif activity in {'needs-input', 'waiting-input'}:

@@ -169,6 +169,18 @@ def recovery(c, sid):
     return row["value"]
 
 
+# Each recovery category's first step; a terminal Copilot run's failure reuses them.
+GUIDANCE = {
+    "quota": "Confirm provider quota is available, inspect retained work, then resume explicitly",
+    "authentication": "Restore provider authentication, inspect retained work, then resume explicitly",
+    "billing": "Resolve provider billing, inspect retained work, then resume explicitly",
+    "native-budget": "Review the native provider budget and retained work before an explicit new turn",
+    "cancelled": "Inspect retained work and explicitly authorize a new turn if still wanted",
+    "provider": "Confirm provider availability, inspect retained work, then resume explicitly",
+    "transport": "Inspect retained work and native history before an explicit new turn; submission may have occurred",
+}
+
+
 def record_failure(c, sid, turn, generation, reason, *, input_not_submitted=False):
     observed = RecordRegistry("session-provider-status", scope=sid).read(c, turn)
     terminal = RecordRegistry("session-terminal", scope=sid).read(c, turn)
@@ -191,15 +203,7 @@ def record_failure(c, sid, turn, generation, reason, *, input_not_submitted=Fals
     stated = [item for item in rejected if item["source"] in RESET_ONLY_SOURCES] if quota_conditions else []
     resets = [item["reset_at"] for item in quota_conditions + stated if item["reset_at"] is not None]
     reset = max(resets) if resets else None
-    guidance = {
-        "quota": "Confirm provider quota is available, inspect retained work, then resume explicitly",
-        "authentication": "Restore provider authentication, inspect retained work, then resume explicitly",
-        "billing": "Resolve provider billing, inspect retained work, then resume explicitly",
-        "native-budget": "Review the native provider budget and retained work before an explicit new turn",
-        "cancelled": "Inspect retained work and explicitly authorize a new turn if still wanted",
-        "provider": "Confirm provider availability, inspect retained work, then resume explicitly",
-        "transport": "Inspect retained work and native history before an explicit new turn; submission may have occurred",
-    }[category]
+    guidance = GUIDANCE[category]
     if quota_conditions and category != "quota":
         guidance += "; also confirm quota availability and honor its recorded reset"
     if category == "transport" and terminal and terminal["value"]["kind"] == "completed":

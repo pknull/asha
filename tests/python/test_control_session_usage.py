@@ -160,7 +160,9 @@ class UnknownUsageTests(UsageFixture):
         cases = (('claude', ['conv-missing'], 'native record not found'),
                  ('codex', [], 'no native conversation observed'),
                  ('claude', ['../escape'], 'native record not found'),
-                 ('copilot', ['c-1'], 'copilot native usage records are not checked yet'),
+                 ('copilot', ['c-1'], 'native record not found'),
+                 ('copilot', ['../escape'], 'native record not found'),
+                 ('pi', ['p-1'], 'pi native usage records are not checked yet'),
                  ('opencode', ['o-1'], 'opencode native usage records are not checked yet'))
         for harness, ids, reason in cases:
             with self.subTest(harness=harness, ids=ids):
@@ -293,9 +295,10 @@ class HubUsageTests(ClosureFixture):
         self.assertEqual((usage['native_ids'], usage['tokens']['total']), (['conv-a', 'conv-b'], 30))
 
     def test_other_harnesses_report_unknown_until_their_records_are_checked(self):
-        sid = self.launch(harness='copilot')['session_id']
+        self.hub.env['ASHA_OPENCODE_CMD'] = '/usr/bin/true'
+        sid = self.launch(harness='opencode')['session_id']
         shown = self.hub.show(sid, refresh_usage=True)
-        self.assertEqual(shown['usage']['reason'], 'copilot native usage records are not checked yet')
+        self.assertEqual(shown['usage']['reason'], 'opencode native usage records are not checked yet')
         self.assertEqual(shown['tokens'], '')
 
     def test_dashboard_shows_a_tokens_column_only_when_some_usage_is_known(self):

@@ -734,6 +734,9 @@ class Hub:
             except (ValueError, OSError) as exc:
                 row.update(observed='unknown', activity='unknown', reason=str(exc)[:1000])
         _present_axes(row)
+        row['failure'] = None
+        if one_shot(row) and row['process_state'] == 'ended' and row['lifecycle'] not in {'closed', 'stopped'}:
+            refresh_usage = self._present_run_outcome(row) or refresh_usage
         with self.database() as db, db.transaction() as c:
             row['pending_messages'] = c.execute("SELECT COUNT(*) FROM hub_messages WHERE session_id=? AND state='queued'", (sid,)).fetchone()[0]
         row['capabilities'] = {'attach': 'native-terminal', 'send': 'queued-until-read',
@@ -741,6 +744,47 @@ class Hub:
                                'close': 'stop-hook-final-turn' if row['harness'] in closure.STOP_HOOK_HARNESSES else 'queued-request-only'}
         self._present_session(row, refresh_usage=refresh_usage)
         return row
+
+    def _present_run_outcome(self, row):
+        """Read an ended Copilot run's own record once, store how it ended, and show it.
+
+        A typed session error outranks a finished report; a cap reached at
+        90% reads budget-exhausted unless the worker reported finished; a
+        clean exit without a report stays exited. Returns whether this call
+        read the record, so the caller refreshes usage alongside it.
+        """
+        stored = row.get('copilot_outcome') or {}
+        fresh = stored.get('session_id') != row.get('copilot_session_id')
+        if fresh:
+            from . import copilot_record
+            path = copilot_record.locate(row.get('copilot_session_id'), self.env)
+            try:
+                summary = copilot_record.summarize(path) if path is not None and path.is_file() else None
+            except (OSError, copilot_record.Unreadable) as exc:
+                # Not stored: a later show reads again.
+                stored = dict(outcome=dict(kind='unreadable', category='transport',
+                                           reason='Copilot session record unreadable: ' + str(exc)[:200]))
+                fresh = False
+            else:
+                said = _said_text(summary['last_said']) if summary and summary['last_said'] else None
+                stored = dict(session_id=row.get('copilot_session_id'), outcome=copilot_record.outcome(summary),
+                              last_said=dict(text=said, at=time.time()) if said else None)
+                try:
+                    self._update(row['session_id'], expected_generation=row['generation'], copilot_outcome=stored,
+                                 **({'last_said': stored['last_said']} if stored['last_said'] else {}))
+                except StoreError:
+                    pass    # best-effort: the shown row still carries it
+        if stored.get('last_said'):
+            row['last_said'] = stored['last_said']
+        outcome = stored.get('outcome')
+        finished = (report_of(row) or {}).get('state') == 'finished'
+        if outcome is None or (outcome['kind'] == 'cap' and finished):
+            return fresh
+        from .provider_recovery import GUIDANCE
+        row['failure'] = dict(outcome, retry_condition=GUIDANCE[outcome['category']])
+        # A finished report stays visible as reported_activity beside the failure.
+        row.update(activity='budget-exhausted' if outcome['kind'] == 'cap' else 'failed', reason=outcome['reason'])
+        return fresh
 
     def _present_session(self, row, *, refresh_usage=False, native_ids=None):
         from .session_presentation import present
