@@ -14,6 +14,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import session_closure as closure
+from . import session_helpers
 from . import session_usage
 from .database import ControlDatabase, DATABASE_NAME
 from .rooms import (RoomStore, _owned_state, open_room, close_room, attach_room,
@@ -35,6 +36,15 @@ SCHEMA = (
 EVENTS = {'session-start': 'idle', 'prompt-submitted': 'working', 'tool-started': 'working',
           'tool-completed': 'working', 'permission-requested': 'needs-input',
           'turn-stopped': 'idle', 'turn-failed': 'idle', 'session-ended': 'exited'}
+# A harness's own subagent starting or ending (#3). These touch only the row's
+# helper record, never the observed axis: the turn they run in is already working.
+HELPER_EVENTS = frozenset({'subagent-started', 'subagent-stopped'})
+# A Stop may list at most this many running subagents; more is malformed.
+SUBAGENT_LIST_LIMIT = 1000
+# After a stop kills a Room, its hung-up runs take a moment to exit; a close
+# looks again for up to this long before naming a run that outlived it (#3).
+HELPER_SETTLE_SECONDS = 1.0
+_settle_pause = time.sleep
 # Claude StopFailure's typed error (Stage F1): one lowercase token, never display text.
 FAILURE_ERROR = re.compile(r'[a-z][a-z0-9_]{0,39}')
 # Upper bound on the background task count a Stop may report (#99). A Stop
@@ -298,6 +308,59 @@ def same_conversation(row, caller):
                          "keeps the first Room's environment (#149). Tell the Keeper; do not change the environment")
 
 
+def _bound_native(row):
+    """The native conversation bound for the row's generation, or None."""
+    binding = row.get('native_binding') or {}
+    return binding.get('native_id') if binding.get('generation') == row['generation'] else None
+
+
+def _helper_fn(row, event, *, at, command=None, tool_id=None, agent_id=None, agent_type=None, subagents=None,
+               source=None):
+    """How one hook event changes the row's helper record (#3), or None.
+
+    Validates helper evidence against its event; anything else is a refused
+    report. Direct-run starts are read only from Claude's shell-command hook,
+    the one seam proven live.
+    """
+    if command is not None and event != 'tool-started':
+        raise StoreError('a shell command is tool-started evidence only')
+    if tool_id is not None and (event != 'tool-started' or not isinstance(tool_id, str) or len(tool_id) > 128
+                                or not tool_id.isprintable()):
+        raise StoreError('invalid tool id')
+    if subagents is not None and event != 'turn-stopped':
+        raise StoreError('running subagents are turn-stopped evidence only')
+    if (agent_id is not None or agent_type is not None) and event not in HELPER_EVENTS:
+        raise StoreError('a subagent id is subagent-started or subagent-stopped evidence only')
+    if event in HELPER_EVENTS:
+        agent = session_helpers.helper_id(agent_id)
+        if agent is None:
+            raise StoreError('invalid subagent id')
+        if event == 'subagent-started':
+            return lambda log: session_helpers.subagent_started(log, agent, agent_type, at=at)
+        return lambda log: session_helpers.subagent_stopped(log, agent)
+    if command is not None:
+        if not isinstance(command, str):
+            raise StoreError('invalid shell command')
+        runs = session_helpers.direct_runs(command) if row['harness'] == 'claude' else []
+        if not runs:
+            return None
+
+        def started(log):
+            for run in runs:
+                log = session_helpers.run_started(log, run, at=at, tool_id=tool_id)
+            return log
+        return started
+    if subagents is not None:
+        if (not isinstance(subagents, (list, tuple)) or len(subagents) > SUBAGENT_LIST_LIMIT
+                or not all(isinstance(e, (list, tuple)) and len(e) == 2 for e in subagents)):
+            raise StoreError('invalid running subagent list')
+        return lambda log: session_helpers.turn_ended(log, subagents, at=at)
+    if (event == 'session-start' and source in {None, 'startup', 'resume'}) or event == 'session-ended':
+        # A new or ended harness process runs none of the old one's subagents.
+        return session_helpers.process_restarted
+    return None
+
+
 def _native_id(value):
     value = text(value, 'native session ID', 512)
     if value.startswith('-') or not value.isprintable():
@@ -403,6 +466,8 @@ def default_transport(harness, profile):
 
 
 class Hub:
+    # Where the process table is read (#3); tests point it at a fixture tree.
+    proc_root = '/proc'
     def __init__(self, config, *, env=None, tmux=None):
         self.config = config
         self.env = dict(os.environ if env is None else env)
@@ -644,12 +709,13 @@ class Hub:
         self._update(sid, runtime_warning=warning)
         return {'admission': mode, 'dispatch_warning': warning}
 
-    def _update(self, sid, *, expected_generation=None, closure_fn=None, **changes):
+    def _update(self, sid, *, expected_generation=None, closure_fn=None, helper_fn=None, **changes):
         """Merge changes into the freshly read row inside one write transaction.
 
         ``closure_fn(record, row)`` computes the closure record against the
         record as it is at write time, so a writer that read its row earlier
-        can never overwrite a change recorded in between.
+        can never overwrite a change recorded in between. ``helper_fn(log)``
+        does the same for the helper record (#3).
         """
         with self.database() as db, db.transaction(write=True) as c:
             found = c.execute('SELECT payload FROM hub_sessions WHERE session_id=?', (sid,)).fetchone()
@@ -661,6 +727,8 @@ class Hub:
             row.update(changes)
             if closure_fn is not None:
                 row['closure'] = closure_fn(row.get('closure'), row)
+            if helper_fn is not None:
+                row['helper_log'] = helper_fn(row.get('helper_log'))
             self._save(c, row)
         return row
 
@@ -680,6 +748,7 @@ class Hub:
                        provider_warning=None)
             if not self._has_structured_record(sid):
                 row.update(activity=row['lifecycle'], pending_messages=0, capabilities={'resume': True})
+                self._present_helpers(row, root_pid=None, live=False)
                 self._present_session(row, refresh_usage=refresh_usage)
                 return row
             with SessionStore(self.config) as sessions:
@@ -722,10 +791,13 @@ class Hub:
                 row['reason'] = row['runtime_warning']
             row['capabilities'] = {'attach': 'conversation-view', 'send': 'turn-boundary', 'permissions': 'native',
                                    'close': 'final-structured-turn'}
+            self._present_helpers(row, root_pid=None, live=row['lifecycle'] in ACTIVE_LIFECYCLES
+                                  and state['state'] not in {'stopped', 'failed'})
             self._present_session(row, refresh_usage=refresh_usage, native_ids=native_ids)
             return row
         # A terminal pane reports no provider limit status (only a structured stream does).
         row['provider_warning'] = None
+        pane_pid = None
         if row['lifecycle'] in {'closed', 'stopped'}:
             row.update(process_state='ended', observed='ended', activity=row['lifecycle'])
         else:
@@ -735,9 +807,11 @@ class Hub:
                 state, detail = _owned_state(room, self.tmux)
                 row['process_state'] = 'ended' if state in {'missing', 'ended'} else 'live' if state == 'open' else 'unknown'
                 if state == 'open' and one_shot(row):
+                    pane_pid = self._pane_pid(room)
                     # Prompt mode never waits for input: a live pane is a running worker.
                     row.update(observed='working', activity='working', reason='Copilot prompt-mode run in progress')
                 elif state == 'open':
+                    pane_pid = self._pane_pid(room)
                     row['observed'], row['activity'], row['reason'] = _observed(row, time.time())
                 else:
                     row.update(observed='ended' if state in {'missing', 'ended'} else 'unknown',
@@ -753,6 +827,9 @@ class Hub:
         row['capabilities'] = {'attach': 'native-terminal', 'send': 'queued-until-read',
                                'permissions': 'native', 'resume': row['harness'] in {'claude', 'codex', 'pi'},
                                'close': 'stop-hook-final-turn' if row['harness'] in closure.STOP_HOOK_HARNESSES else 'queued-request-only'}
+        # An open pane's own harness may itself be a prompt-mode run: unread, runs read unknown.
+        self._present_helpers(row, root_pid=pane_pid, live=row['process_state'] == 'live',
+                              runs=False if pane_pid is not None or row['process_state'] == 'ended' else None)
         self._present_session(row, refresh_usage=refresh_usage)
         return row
 
@@ -824,6 +901,55 @@ class Hub:
         except StoreError:
             pass    # best-effort: the shown row still carries it
         return stored
+
+    def _pane_pid(self, room):
+        """The Room pane's process, the root its untagged runs are found under; None when unread."""
+        try:
+            return self.tmux.pane_facts(room['tmux']['pane_id']).pane_pid
+        except (ValueError, OSError, KeyError, TypeError):
+            return None
+
+    def _room_root(self, row):
+        """A Room's pane process, and whether its runs can be read without mistaking its own harness."""
+        try:
+            room = RoomStore(self.config).read(row['room_id'])
+            state, _ = _owned_state(room, self.tmux)
+        except (ValueError, OSError):
+            return None, False
+        if state in {'missing', 'ended'}:
+            return None, True
+        pane_pid = self._pane_pid(room) if state == 'open' else None
+        return pane_pid, pane_pid is not None
+
+    def _helper_runs(self, row, root_pid, *, fresh=False):
+        """The session's direct runs alive now, or None when the process table cannot be read."""
+        if fresh:
+            session_helpers.clear_scan_cache()
+        try:
+            return session_helpers.session_runs(session_helpers.scan(self.proc_root), row['session_id'], root_pid)
+        except OSError:
+            return None
+
+    def _present_helpers(self, row, *, root_pid, live, runs=False):
+        """The row's ``helpers`` view (#3). Fail-open: a failed write still shows what was seen."""
+        if runs is False:
+            runs = self._helper_runs(row, root_pid)
+        if runs:
+            log, changed = session_helpers.bind(row.get('helper_log'), runs)
+            if changed:
+                try:
+                    log = self._update(row['session_id'],
+                                       helper_fn=lambda stored: session_helpers.bind(stored, runs)[0])['helper_log']
+                except (ValueError, OSError):
+                    pass
+            row['helper_log'] = log
+        row['helpers'] = session_helpers.present(row.get('helper_log'), harness=row['harness'], runs=runs,
+                                                 subagents_live=live)
+        record = row.get('helpers_at_close')
+        if isinstance(record, dict) and record.get('generation') != row['generation']:
+            row.pop('helpers_at_close', None)
+        row.pop('helper_log', None)
+        return row['helpers']
 
     def _present_session(self, row, *, refresh_usage=False, native_ids=None):
         from .session_presentation import present
@@ -975,9 +1101,13 @@ class Hub:
         return state == 'open'
 
     def _stop(self, row, *, close, closure_record=None):
-        """Terminate the owned process; an attached terminal is killed too (D4)."""
+        """Terminate the owned process; an attached terminal is killed too (D4).
+
+        A helper still running is reported, never a reason to refuse (#3).
+        """
         sid = row['session_id']
         reason = None
+        running = self._helpers_before_stop(row)
         if row['transport'] == 'structured':
             from .session_store import SessionStore
             if self._has_structured_record(sid):
@@ -1004,8 +1134,42 @@ class Hub:
             changes['reason'] = reason
         if closure_record is not None:
             changes['closure'] = closure_record
+        if running is not None and running['label']:
+            changes['helpers_at_close'] = self._helpers_after_stop(row, running, close=close)
         self._update(sid, **changes)
         return self.show(sid, refresh_usage=True)
+
+    def _helpers_before_stop(self, row):
+        """What the session had running just before it is stopped; None when unread."""
+        try:
+            stored = self.get(row['session_id'])
+            root, known = None, True
+            if stored['transport'] != 'structured' and stored['lifecycle'] not in {'closed', 'stopped'}:
+                root, known = self._room_root(stored)
+            return self._present_helpers(stored, root_pid=root, live=self._live(stored),
+                                         runs=self._helper_runs(stored, root, fresh=True) if known else None)
+        except (ValueError, OSError):
+            return None
+
+    def _helpers_after_stop(self, row, running, *, close):
+        """The close result's line: what ran at the close, and which direct runs outlived it."""
+        survivors = self._helper_runs(row, None, fresh=True)
+        deadline = time.monotonic() + HELPER_SETTLE_SECONDS
+        while survivors and time.monotonic() < deadline:
+            # A run hung up with its Room may still be exiting; never name it a survivor too soon.
+            _settle_pause(min(0.1, max(0.0, deadline - time.monotonic())))
+            survivors = self._helper_runs(row, None, fresh=True)
+        word = 'Closed' if close else 'Stopped'
+        note = f"{word} with {running['label']} running"
+        if survivors is None:
+            note += '; whether any run outlived it is unknown'
+        elif survivors:
+            left = session_helpers.present(None, harness=row['harness'], runs=survivors, subagents_live=False)
+            pids = ', '.join(str(r['pid']) for r in survivors[:8])
+            note += f"; {left['label']} still running after it (pid {pids})"
+        return dict(generation=row['generation'], at=time.time(), label=running['label'],
+                    running=running['running'][:session_helpers.SUBAGENT_CAP],
+                    still_running=None if survivors is None else len(survivors), note=note)
 
     def close(self, sid, *, force=False, wait=None, backstop=False, notify=None):
         """Best-effort close: ask for a Memory save, wait a bounded time, then terminate.
@@ -1517,8 +1681,14 @@ class Hub:
         return row
 
     def observe(self, event, *, native_id=None, state=None, body=None, cwd=None, background_tasks=None,
-                emitted_at=None, source=None, said=None, error=None):
-        """A native hook event (the observed axis), or with no event a worker report (the report axis)."""
+                emitted_at=None, source=None, said=None, error=None, command=None, tool_id=None, agent_id=None,
+                agent_type=None, subagents=None):
+        """A native hook event (the observed axis), or with no event a worker report (the report axis).
+
+        ``command``, ``tool_id``, ``agent_id``, ``agent_type`` and ``subagents``
+        are helper evidence (#3): they update only the row's helper record.
+        """
+        helper = dict(command=command, tool_id=tool_id, agent_id=agent_id, agent_type=agent_type, subagents=subagents)
         if not event:
             if emitted_at is not None:
                 raise StoreError('emitted-at is hook evidence; worker reports do not carry it')
@@ -1526,15 +1696,60 @@ class Hub:
                 raise StoreError('said is hook evidence; worker reports do not carry it')
             if cwd is not None or background_tasks is not None or source is not None or error is not None:
                 raise StoreError('cwd, background tasks, source and error are hook evidence; worker reports do not carry them')
+            if any(value is not None for value in helper.values()):
+                raise StoreError('helper evidence comes from hooks; worker reports do not carry it')
             return self._report(self.bound_actor(), state, body, native_id=native_id)
+        if self.env.get('ASHA_MANAGED_SESSION_ID') and not self.env.get('ASHA_HUB_SESSION_ID'):
+            return self._observe_managed(event, native_id=native_id, emitted_at=emitted_at, **helper)
         actor = self.actor()
         with self._observation_lock(actor['session_id']):
             row = self.get(actor['session_id'])
             if row['generation'] != actor['generation'] or row['lifecycle'] not in ACTIVE_LIFECYCLES:
                 raise StoreError('stale or inactive session reporter')
+            if event in HELPER_EVENTS:
+                return self._observe_helper(row, event, native_id=native_id, bound=_bound_native(row),
+                                            emitted_at=emitted_at, **helper)
             return self._observe(row, event, native_id=native_id, body=body, cwd=cwd,
                                  background_tasks=background_tasks, emitted_at=emitted_at, source=source, said=said,
-                                 error=error)
+                                 error=error, helper=helper)
+
+    def _observe_helper(self, row, event, *, native_id, bound, emitted_at=None, **helper):
+        """Apply helper evidence alone: never the observed axis, the binding or D2's stamp."""
+        if native_id and bound is not None and _native_id(native_id) != bound:
+            raise StoreError('hook event names another native conversation than this session bound')
+        if emitted_at is not None and (type(emitted_at) not in {int, float} or not 0 < emitted_at < 1e12):
+            raise StoreError('invalid hook emission time')
+        helper_fn = _helper_fn(row, event, at=emitted_at or time.time(), **helper)
+        if helper_fn is None:
+            return dict(row, observation='applied')
+        result = self._update(row['session_id'], expected_generation=row['generation'], helper_fn=helper_fn)
+        result['observation'] = 'applied'
+        return result
+
+    def managed_actor(self):
+        """A structured worker's hook reporter: the managed-session anchor proves it, any turn."""
+        from .session_store import caller_anchor
+        if self.env.get('ASHA_MANAGED_STATE_DIR') != str(self.config.tasks_dir.parent):
+            raise StoreError('managed actor selected a different state root')
+        row = self.get(caller_anchor(self.env)['session_id'])
+        if row['transport'] != 'structured' or row['lifecycle'] not in ACTIVE_LIFECYCLES:
+            raise StoreError('stale or inactive session reporter')
+        return row
+
+    def _observe_managed(self, event, *, native_id, emitted_at, **helper):
+        """A structured worker's hooks report its helpers only; its stream owns the observed axis."""
+        if not (event in HELPER_EVENTS or (event == 'tool-started' and helper['command'] is not None)
+                or (event == 'turn-stopped' and helper['subagents'] is not None)):
+            raise StoreError('a structured worker reports only helper evidence through hooks')
+        actor = self.managed_actor()
+        from .session_store import SessionStore
+        with SessionStore(self.config) as sessions:
+            bound = sessions.get(actor['session_id']).get('native_id')
+        with self._observation_lock(actor['session_id']):
+            row = self.get(actor['session_id'])
+            if row['generation'] != actor['generation'] or row['lifecycle'] not in ACTIVE_LIFECYCLES:
+                raise StoreError('stale or inactive session reporter')
+            return self._observe_helper(row, event, native_id=native_id, bound=bound, emitted_at=emitted_at, **helper)
 
     @staticmethod
     def _skipped(row, emitted_at):
@@ -1548,7 +1763,7 @@ class Hub:
         return emitted_at is not None and stored is not None and 0 < stored - emitted_at <= STALE_REPORT_SECONDS
 
     def _observe(self, row, event, *, native_id, body=None, cwd=None, background_tasks=None, emitted_at=None,
-                 source=None, said=None, error=None):
+                 source=None, said=None, error=None, helper=None):
         """Apply one hook event to the observed axis; it never writes the report axis.
 
         Only a native prompt touches the report: it clears a needs-input report
@@ -1570,6 +1785,7 @@ class Hub:
             raise StoreError('invalid turn failure error')
         if event == 'turn-failed' and row['harness'] != 'claude':
             raise StoreError('turn-failed comes only from a Claude StopFailure hook')
+        helper_fn = _helper_fn(row, event, at=emitted_at or time.time(), source=source, **(helper or {}))
         rebinding = None
         if native_id:
             native_id = _native_id(native_id)
@@ -1620,7 +1836,7 @@ class Hub:
                 changes['native_binding'] = dict(binding, ended=True)
             changes['native_id'] = native_id
             changes['native_ids'] = session_usage.remember(row, native_id)
-        result = self._update(row['session_id'], expected_generation=row['generation'], **changes)
+        result = self._update(row['session_id'], expected_generation=row['generation'], helper_fn=helper_fn, **changes)
         result['observation'] = 'applied'
         return result
 

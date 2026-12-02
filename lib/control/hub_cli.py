@@ -104,8 +104,11 @@ def overview(config, *, env=None, tmux=None, include_closed=False, tmux_errors=(
     rows = [present(row) for row in rows]
     rows.sort(key=lambda row: {'current': 0, 'ended': 1, 'history': 2}[row['group']])
     complete = page['complete'] and not errors
+    from .session_helpers import running_total
+    helpers = sum(running_total(r.get('helpers')) for r in rows)
     return {'contract': 'asha.hub-sessions.v1', 'rows': rows, 'complete': complete,
             'errors': errors, 'summary': f"{sum(r['group'] == 'current' for r in rows)} current; {sum(r['group'] == 'ended' for r in rows)} ended; {sum(r['activity'] == 'needs-input' and r['group'] in {'current', 'ended'} for r in rows)} need input"
+            + (f"; {helpers} helper{'' if helpers == 1 else 's'} running" if helpers else '')
             + (' (partial observation)' if not complete else '')}
 
 
@@ -281,6 +284,19 @@ def _refuse_component_conflicts(args):
         raise StoreError(f"{mode}; it takes no {', '.join(conflicts)}")
 
 
+def _subagent_list(value):
+    """``--subagents``: None when absent, [] for 'none', else (id, type) pairs."""
+    if value is None:
+        return None
+    if value == 'none':
+        return []
+    from .session_hub import SUBAGENT_LIST_LIMIT
+    entries = value.split(',')
+    if len(entries) > SUBAGENT_LIST_LIMIT:
+        raise StoreError('invalid running subagent list')
+    return [tuple(entry.partition('=')[::2]) for entry in entries]
+
+
 def dispatch(argv, *, env):
     """None means this is an existing structured-session verb."""
     if not argv:
@@ -384,6 +400,12 @@ def dispatch(argv, *, env):
                                      'monitors left out (#99, #151)')
             parser.add_argument('--source', help='native SessionStart payload source; clear may rebind the session (F6)')
             parser.add_argument('--error', help="Claude StopFailure's typed error, such as rate_limit (turn-failed only)")
+            # Helper evidence (#3): what the session starts. It updates only the row's helper record.
+            parser.add_argument('--agent-id', help='subagent-started/stopped: the native subagent id')
+            parser.add_argument('--agent-type', help='subagent-started/stopped: the native subagent type')
+            parser.add_argument('--tool-id', help='tool-started: the native tool call id')
+            parser.add_argument('--subagents',
+                                help="turn-stopped: subagents the Stop lists still running, as ID=TYPE,... or 'none'")
             # Accepted and ignored for one release (D11): hooks in live Rooms still pass them.
             for obsolete in ('--tool-kind', '--tool-token', '--sequence', '--sequence-pane', '--order', '--attempts'):
                 parser.add_argument(obsolete, help=argparse.SUPPRESS)
@@ -565,9 +587,15 @@ def dispatch(argv, *, env):
                         chunks.append(chunk)
                         remaining -= len(chunk)
                     said = b''.join(chunks).decode('utf-8', errors='replace')
+                command = None
+                if args.event == 'tool-started' and env.get('ASHA_HOOK_COMMAND_STDIN') == '1':
+                    # The bridge forwards a shell command only when it names a harness (#3).
+                    command = sys.stdin.buffer.read(65536).decode('utf-8', errors='replace')
                 result = hub.observe(args.event, body=args.text, native_id=args.native_id, cwd=args.cwd,
                                      background_tasks=args.background_tasks, emitted_at=args.emitted_at,
-                                     source=args.source, said=said, error=args.error)
+                                     source=args.source, said=said, error=args.error, command=command,
+                                     tool_id=args.tool_id, agent_id=args.agent_id, agent_type=args.agent_type,
+                                     subagents=_subagent_list(args.subagents))
                 if result.get('observation') == 'ignored':
                     from .session_hub import record_loss
                     record_loss(config, env, event=args.event, reason='stale-skip', native_id=args.native_id,

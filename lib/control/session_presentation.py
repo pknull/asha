@@ -111,4 +111,57 @@ def row_facts(row):
         # Stage F1: the provider's own "approaching the limit"; never a failure.
         facts.append(f"{str(warning.get('provider', '')).capitalize()} usage warning ({warning.get('window') or 'limit'})"
                      + (', resets ' + when(reset) if reset is not None else ''))
+    helpers = row.get('helpers')
+    if isinstance(helpers, dict) and isinstance(helpers.get('label'), str) and helpers['label']:
+        # #3: the helpers running now; a session with none adds nothing.
+        facts.append(helpers['label'])
     return facts
+
+
+HELPER_LINES = 8
+
+
+def _helper_kind(entry):
+    count = entry.get('count')
+    if entry.get('kind') == 'subagent':
+        return f"{count} {entry.get('type')} subagent{'' if count == 1 else 's'}"
+    model = f" ({entry['model']})" if entry.get('model') else ''
+    return f"{count} {entry.get('harness')} run{'' if count == 1 else 's'}{model}"
+
+
+def helper_lines(row):
+    """The session view's helper block (#3): running now, started, and what cannot be known.
+
+    Nothing at all when nothing ran and every seam reports; malformed input reads as nothing.
+    """
+    view = row.get('helpers')
+    if not isinstance(view, dict):
+        return []
+    lines = []
+    label, running = view.get('label'), view.get('running')
+    if isinstance(label, str) and label:
+        lines.append('Helpers: ' + label)
+    for entry in (running if isinstance(running, list) else [])[:HELPER_LINES]:
+        if not isinstance(entry, dict):
+            continue
+        stamp = entry.get('started_at')
+        since = ' since ' + _clock(stamp) if type(stamp) in (int, float) and 0 < stamp < 1e12 else ''
+        if entry.get('kind') == 'subagent':
+            lines.append(f"  {entry.get('type')} subagent{since}")
+        elif entry.get('kind') == 'run':
+            model = f" ({entry['model']})" if entry.get('model') else ''
+            lines.append(f"  {entry.get('harness')} run{model}, pid {entry.get('pid')}" + (',' + since if since else ''))
+    if isinstance(running, list) and len(running) > HELPER_LINES:
+        lines.append(f'  and {len(running) - HELPER_LINES} more')
+    started, kinds = view.get('started'), view.get('by_kind')
+    if type(started) is int and started > 0:
+        kinds = [_helper_kind(k) for k in (kinds if isinstance(kinds, list) else []) if isinstance(k, dict)]
+        lines.append(f'Started: {started}' + (f" ({', '.join(kinds)})" if kinds else ''))
+    for key, title in (('subagents', 'Subagents'), ('runs', 'Direct runs')):
+        seam = view.get(key)
+        if isinstance(seam, dict) and seam.get('running', 0) is None and isinstance(seam.get('detail'), str):
+            lines.append(f"{title}: {seam['detail']}")
+    record = row.get('helpers_at_close')
+    if isinstance(record, dict) and isinstance(record.get('note'), str):
+        lines.append(record['note'])
+    return lines

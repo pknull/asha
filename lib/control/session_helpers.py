@@ -744,3 +744,15 @@ def present(stored, *, harness, runs, subagents_live):
         runs=dict(running=None if runs is None else len(runs), starts_reported=harness in RUN_START_SEAMS,
                   detail=run_detail),
     )
+
+
+def running_total(view):
+    """Helpers a presented row has running now; unknown counts none."""
+    if not isinstance(view, dict):
+        return 0
+    total = 0
+    for key in ('subagents', 'runs'):
+        seam = view.get(key)
+        value = seam.get('running') if isinstance(seam, dict) else None
+        total += value if type(value) is int and value > 0 else 0
+    return total

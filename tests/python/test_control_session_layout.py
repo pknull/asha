@@ -194,6 +194,38 @@ class ContentTests(unittest.TestCase):
                                     width=width, height=height, peek=True)
                     self.assertEqual(len(screen), height)
 
+    def test_helper_block_in_the_session_view(self):
+        # #3: what runs now, what started, and what cannot be known; nothing when there is nothing to say.
+        current = row('s1', 'review', project='driftwood', created=1)
+        before = session_layout.panel_lines(current, 80)
+        quiet = dict(label='', started=0, running=[], by_kind=[],
+                     subagents=dict(running=0, started=0, detail='hooks'), runs=dict(running=0, detail='table'))
+        self.assertEqual(session_layout.panel_lines(dict(current, helpers=quiet), 80), before)
+        busy = dict(label='2 helpers (1 subagent, 1 codex run)', started=3,
+                    running=[dict(kind='subagent', id='a1', type='Explore', started_at=3600.0),
+                             dict(kind='run', harness='codex', model='o9', pid=4242, started_at=3660.0)],
+                    by_kind=[dict(kind='subagent', type='Explore', count=2),
+                             dict(kind='run', harness='codex', model='o9', count=1)],
+                    subagents=dict(running=1, started=2, detail='hooks'), runs=dict(running=1, detail='table'))
+        text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=busy), 80)]
+        start = text.index('Helpers: 2 helpers (1 subagent, 1 codex run)')
+        self.assertEqual(text[start:start + 4], [
+            'Helpers: 2 helpers (1 subagent, 1 codex run)',
+            '  Explore subagent since 01:00 UTC',
+            '  codex run (o9), pid 4242, since 01:01 UTC',
+            'Started: 3 (2 Explore subagents, 1 codex run (o9))'])
+        unknown = dict(quiet, subagents=dict(running=None, started=None, detail='Codex reports none; unknown'),
+                       runs=dict(running=None, detail='process table unreadable; running runs unknown'))
+        text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=unknown), 80)]
+        self.assertIn('Subagents: Codex reports none; unknown', text)
+        self.assertIn('Direct runs: process table unreadable; running runs unknown', text)
+        closed = dict(current, helpers=quiet, helpers_at_close=dict(note='Closed with 1 helper (1 codex run) running'))
+        self.assertIn('Closed with 1 helper (1 codex run) running',
+                      [line[0] for line in session_layout.panel_lines(closed, 80)])
+        for value in ('junk', [], dict(label=7, running='x', by_kind=None, subagents=[], runs=None)):
+            with self.subTest(value=value):
+                self.assertEqual(session_layout.panel_lines(dict(current, helpers=value), 80), before)
+
     def test_session_decisions_zero_missing_and_malformed_are_omitted(self):
         current = row('s1', 'review', project='driftwood', created=1)
         before = session_layout.panel_lines(current, 80)

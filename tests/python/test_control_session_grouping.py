@@ -383,6 +383,15 @@ class RowFactTests(unittest.TestCase):
         self.assertEqual(row_facts(busy), ['2 background tasks'])
         self.assertEqual(row_facts(dict(present(row('a')), stale_since=3661.0)), ['stale since 01:01:01 UTC'])
 
+    def test_running_helpers_are_a_fact_and_none_adds_nothing(self):
+        # #3: the compact helper label; a session with none keeps its row quiet.
+        quiet = dict(label='', started=4, running=[], by_kind=[], subagents={'running': 0}, runs={'running': 0})
+        self.assertEqual(row_facts(present(row('a', helpers=quiet))), [])
+        busy = dict(quiet, label='2 helpers (1 subagent, 1 codex run)')
+        self.assertEqual(row_facts(present(row('a', helpers=busy, background_tasks=1))),
+                         ['1 background tasks', '2 helpers (1 subagent, 1 codex run)'])
+        self.assertEqual(row_facts(present(row('a', helpers='junk'))), [])
+
 
 class LineMathTests(unittest.TestCase):
     """Every section has a heading line and a fact sub-line is a line too."""

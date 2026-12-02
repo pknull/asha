@@ -10,7 +10,7 @@ import math
 
 from . import session_view
 from .session_keys import footer, sheet_lines
-from .session_presentation import memory_label, present, row_facts, when
+from .session_presentation import helper_lines, memory_label, present, row_facts, when
 from .session_selection import label as selection_label
 from .session_usage import line as usage_line, tokens_label
 from .tui_style import BAD, GOOD, INERT, MACHINE, WAITING, tier_for
@@ -292,6 +292,8 @@ def panel_lines(row, width, ascii_only=False):
     lines.append(('', 'muted', INERT))
     for fact in ['session ' + str(row.get('session_id'))] + _meta(row) + row_facts(row):
         lines.append((fact, 'muted', INERT))
+    for piece in helper_lines(row):
+        lines.extend((cell, 'muted', INERT) for cell in _cell_lines(_safe_text(piece), width))
     decisions = row.get('session_decisions')
     if isinstance(decisions, dict):
         counts = [decisions.get(key) for key in ('own_allowed', 'own_denied', 'relayed')]
