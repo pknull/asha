@@ -1,5 +1,6 @@
 """The dashboard's key surface (#102): a one-line state-aware footer and a paged key sheet. Pure."""
 from .session_hub import attach_refusal
+from .session_presentation import process_ended
 
 # Footer keys by priority; lower-priority keys drop first on a narrow terminal.
 TAIL = '? keys  q quit'
@@ -21,7 +22,7 @@ def row_keys(row):
     answer = ['a answer'] if row.get('activity') in _ANSWERABLE and row.get('transport') == 'structured' else []
     if group == 'history':
         keys = ['r resume', 'Enter view', 'A history']
-    elif group == 'ended':
+    elif process_ended(row):
         keys = ['x close', 'r resume', 'X force-close', 'Enter attach']
     else:
         keys = answer + ['Enter attach', 'm send', 'x close', 's stop']

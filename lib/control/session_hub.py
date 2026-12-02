@@ -450,8 +450,10 @@ def listed(row, *, include_closed):
         return True
     if row.get('lifecycle') == 'closed':
         return False
-    return not (row.get('transport') == 'structured' and row.get('profile') == 'worker'
-                and row.get('activity') == 'finished')
+    if row.get('transport') == 'structured' and row.get('profile') == 'worker' and row.get('activity') == 'finished':
+        # Follow-up to #3: kept while a helper it started still runs; unknown counts none.
+        return session_helpers.running_total(row.get('helpers')) > 0
+    return True
 
 
 def default_transport(harness, profile):
@@ -785,8 +787,11 @@ class Hub:
                 row['reason'] = row['runtime_warning']
             row['capabilities'] = {'attach': 'conversation-view', 'send': 'turn-boundary', 'permissions': 'native',
                                    'close': 'final-structured-turn'}
+            # A finished worker's provider has exited, so no subagent of it runs: a
+            # subagent still open in its record never keeps the row listed.
             self._present_helpers(row, live=row['lifecycle'] in ACTIVE_LIFECYCLES
-                                  and state['state'] not in {'stopped', 'failed'}, runs=self._look(row)['runs'])
+                                  and state['state'] not in {'stopped', 'failed'} and row['activity'] != 'finished',
+                                  runs=self._look(row)['runs'])
             self._present_session(row, refresh_usage=refresh_usage, native_ids=native_ids)
             return row
         # A terminal pane reports no provider limit status (only a structured stream does).

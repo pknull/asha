@@ -2,6 +2,8 @@
 import time
 from datetime import datetime, timezone
 
+from .session_helpers import running_total
+
 
 def when(stamp):
     """``HH:MM UTC``, dated ``MM-DD`` when not from today (#141)."""
@@ -40,6 +42,9 @@ def present(row):
     final = row.get('lifecycle') == 'closed' or (row.get('transport') == 'room' and row.get('lifecycle') == 'ended'
                                                   and ended)
     group = 'history' if final else 'ended' if ended else 'current'
+    # Follow-up to #3: an open session whose process ended stays in the current
+    # group while a helper it started still runs; unknown counts none.
+    kept = group == 'ended' and running_total(row.get('helpers')) > 0
     # An open Room is an ongoing conversation: a save or finished report never ends it (#105).
     room_open = row.get('profile') == 'room' and group == 'current' and row.get('lifecycle') == 'open'
     changes = {}
@@ -84,7 +89,18 @@ def present(row):
                 'starting': 'Starting', 'failed': 'Failed: check work',
                 'uncertain': 'Uncertain: inspect',
                 'budget-exhausted': 'Budget exhausted: inspect'}.get(activity, 'Inspect session')
-    return dict(row, next_step=hint, group=group, **changes)
+    shown = dict(row, next_step=hint, group='current' if kept else group, **changes)
+    if kept:
+        shown['kept_by_helpers'] = True
+    else:
+        shown.pop('kept_by_helpers', None)
+    return shown
+
+
+def process_ended(row):
+    """Whether a presented, open row's session has ended: the ended group, or kept in
+    the current group only while a helper it started runs (follow-up to #3)."""
+    return row.get('group') == 'ended' or row.get('kept_by_helpers') is True
 
 
 def _clock(stamp, pattern='%H:%M UTC'):

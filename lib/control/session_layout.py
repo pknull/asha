@@ -8,7 +8,7 @@ never characters, so wide and combining project names clip to the screen.
 from collections import Counter, namedtuple
 import math
 
-from . import session_view
+from . import session_presentation, session_view
 from .session_keys import footer, sheet_lines
 from .session_presentation import helper_lines, memory_label, present, row_facts, when
 from .session_selection import label as selection_label
@@ -61,7 +61,7 @@ def glyph_kind(row):
     activity, step, group = row.get('activity'), row.get('next_step', ''), row.get('group')
     if group == 'history':
         return 'ended'
-    if group == 'ended':
+    if session_presentation.process_ended(row):
         return 'done' if step.startswith('Done') else 'ended'
     if activity in _INPUT:
         return 'input'

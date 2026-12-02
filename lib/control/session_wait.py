@@ -9,10 +9,16 @@ from time import monotonic, sleep as _sleep
 
 from .hub_cli import terminal_inventory
 from .session_hub import Hub, report_of
+from .session_presentation import process_ended
 from .session_refresh import ChangeFeed, FAST_SECONDS, SLOW_SECONDS
 from .store import StoreError
 
 STATES = ('needs-input', 'finished', 'failed', 'ended', 'idle')
+
+
+def ended_or_closed(row):
+    """A row whose session has ended or closed, including one kept current only by a running helper."""
+    return row.get('group') == 'history' or process_ended(row)
 
 
 def states_of(row):
@@ -24,14 +30,14 @@ def states_of(row):
         states.add('needs-input')
     if (activity == 'finished' or
             activity == 'idle' and row.get('reported_activity') == 'finished' or
-            row.get('group') in {'ended', 'history'} and
+            ended_or_closed(row) and
             (row.get('reported_activity') == 'finished' or (report or {}).get('state') == 'finished')) \
             and not row.get('failure'):
         # An unattended Copilot run's typed failure outranks its finished report.
         states.add('finished')
     if activity in {'failed', 'uncertain', 'budget-exhausted'} or row.get('lifecycle') == 'interrupted':
         states.add('failed')
-    if row.get('group') in {'ended', 'history'}:
+    if ended_or_closed(row):
         states.add('ended')
     if activity == 'idle':
         states.add('idle')
@@ -117,7 +123,7 @@ def wait(config, env, session_ids, *, until, timeout, clock=None, sleep=None, in
                         {key: row.get(key) for key in ('session_id', 'project_name', 'name', 'activity',
                                                       'next_step', 'reason', 'last_said')}, state=state))
             now = clock()
-            unreachable = all(row.get('group') in {'ended', 'history'} for row in rows.values())
+            unreachable = all(ended_or_closed(row) for row in rows.values())
             if unreachable and not matched and not confirmed_unreachable:
                 try:
                     rows = evaluate(watched, fresh=True)
