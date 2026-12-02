@@ -109,10 +109,10 @@ On Claude and Codex, `control-event.sh` also reports native events to Control
 for hub sessions. On Claude that includes `StopFailure`, which ends a turn an
 API error stopped (a usage limit among them) in place of `Stop`, and
 `SubagentStart` and `SubagentStop`, which show the session's own subagents on
-its row; a Bash command that names a harness is forwarded too, so Control can
-show the direct runs it starts (`docs/session-hub.md`, "Helpers a session
-starts"). A structured Claude worker's hooks forward that helper evidence
-alone.
+its row (`docs/session-hub.md`, "Helpers a session starts"). A structured
+Claude worker's hooks forward that subagent evidence alone, with its own
+process starting or ending. Direct harness runs are read from the process
+table; no shell command is forwarded.
 
 Copilot receives one generated `asha-recovery.json`. OpenCode's generated
 plugin calls the same four recovery handlers and seals on `dispose`; it never
@@ -161,9 +161,9 @@ for the repository; workspace state answers what coordinates the repositories.
 ### 3.6.0
 
 Control shows the subagents and direct harness runs a session starts (#3):
-the Claude `SubagentStart` and `SubagentStop` bridge, Bash commands naming a
-harness forwarded for run starts, and the `helpers` view on session rows
-(reinstall Claude). Observation only; nothing is refused.
+the Claude `SubagentStart` and `SubagentStop` bridge, direct runs read from
+the process table, and the `helpers` view on session rows (reinstall Claude).
+Observation only; nothing is refused.
 
 ### 3.5.0
 

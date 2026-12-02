@@ -290,11 +290,13 @@ ended without reaching a requested state. Exit 2 is an error.
 Read the row's `last_said` for what it last said and `session read ID` for the conversation.
 A row's `helpers` shows what the session started: its subagents and direct
 harness runs (`claude -p`, `codex exec` and the like), with what runs now and
-since when, and starts by kind. A kind its harness cannot report reads
-`running: null`, unknown rather than none. This is observation only: never
-refuse, stop or steer a session for starting helpers. A close with a helper
-running names it in `helpers_at_close` (docs/session-hub.md, "Helpers a
-session starts").
+since when, and starts by kind. Direct runs are read from the process table
+when a row is shown, so a run that starts and ends between two looks is not
+counted. A kind that cannot be read reads `running: null`, unknown rather than
+none, and past 32 a total reads "32 or more". This is observation only: never
+refuse, stop or steer a session for starting helpers. A close takes one look,
+bounded to a second, and names any helper running in `helpers_at_close`
+(docs/session-hub.md, "Helpers a session starts").
 
 Terminal attachment returns an exact verified tmux target. The dashboard opens
 it on Enter. Never use screen text to decide permissions or type into native

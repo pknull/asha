@@ -3,32 +3,44 @@
 ## Unreleased — session 3.6.0: Control shows the helpers a session starts (#3)
 
 - A session row now carries `helpers`: the subagents and direct harness runs
-  (`claude -p`, `codex exec`, `copilot -p`, `opencode run`, `pi -p` and their
-  wrapped forms) the session started, what runs now with start times, and
-  starts by kind. `session list` and `show --json` carry it; the dashboard
-  adds a compact label such as `3 helpers (2 subagents, 1 claude run)` only
-  while something runs, the overview summary adds `N helpers running`, and
-  the session view lists the detail. Observation only: no rule refuses or
-  limits a helper.
+  (`claude -p`, `codex exec`, `copilot -p`, `opencode run`, `pi -p`) the
+  session started, what runs now with start times, and starts by kind.
+  `session list` and `show --json` carry it; the dashboard adds a compact
+  label such as `3 helpers (2 subagents, 1 claude run)` only while something
+  runs, the overview summary adds `N helpers running`, and the session view
+  lists the detail. Observation only: no rule refuses or limits a helper.
 - Claude's own subagents come from new `SubagentStart` and `SubagentStop`
   bridge hooks (id and type only, never a prompt or reply), reconciled by each
-  Stop's list of running subagents; Codex, Copilot CLI and OpenCode read
-  unknown, with the reason, and Pi has none of its own.
-- Direct runs are counted from the Bash command that starts them, which the
-  bridge now forwards on standard input when it names a harness (the hub keeps
-  no command text and a mention never counts), and are seen running in the
-  process table by the session's marker or under its Room's pane, so a run
-  that outlives its turn or its session stays visible until it exits. Other
-  harnesses' runs are counted when first seen running.
-- A stop or close with a helper running records `helpers_at_close`, naming
-  what ran and any direct run that outlived it; it never refuses.
-- A structured Claude worker's hooks report this helper evidence alone, proven
-  by its managed-session anchor.
+  Stop's list of running subagents. Each hook is applied as of when it fired:
+  a remembered stop keeps a late, older start from bringing a subagent back,
+  and a Stop's list neither revives one stopped after it nor drops one started
+  after it. A harness process starting afresh or ending, and Control's own
+  resume of a session, terminal or structured, clear the running set and keep
+  the totals. Codex, Copilot CLI and OpenCode read unknown, with the reason,
+  and Pi has none of its own.
+- Direct runs are read from the process table alone, by the session's marker
+  or under its Room's pane, and count as started the first time a look sees
+  them, by pid and start time. No shell command is forwarded or parsed, and a
+  run's record holds only its harness, pid, start time and when it was first
+  seen: nothing from its arguments is stored, logged or shown. A run that
+  starts and ends between two looks is not seen. A run that outlives its turn
+  or its session stays on the row until it exits. A process under the pane
+  whose environment cannot be read makes running runs unknown rather than
+  being counted as the Room's.
+- Caps limit detail, never totals: past 32 subagents or 32 runs a total reads
+  `32 or more`, and seeing the same thing again never changes one.
+- A stop or close takes one look at what is running, within one second of
+  wall time with every tmux read bounded, and records `helpers_at_close`
+  naming it; a slower look, or runs that cannot be read, lets the close go
+  ahead with a line saying so. It never refuses or waits for a run to end.
+- A structured Claude worker's hooks report its subagents alone, with its own
+  process starting or ending, proven by its managed-session anchor.
 - Live on Claude Code 2.1.334 (2026-12-02), a structured Claude worker in a
-  throwaway Control home read `3 helpers (2 subagents, 1 claude run)` while
-  its two subagents and one `claude -p` ran, kept `1 helper (1 claude run)`
-  after its turn ended, and cleared when the run exited, with `Started: 3`.
-  A terminal Room is covered by tests only. Reinstall Claude
+  throwaway Control home started a detached `claude -p` and two subagents:
+  its row read `3 helpers (2 subagents, 1 claude run)` while all three ran,
+  `1 helper (1 claude run)` after its turn finished with the run still going,
+  and nothing once the run exited, while `Started: 3` stayed. A terminal
+  Room is covered by tests only. Reinstall Claude
   (`asha install claude`) to register the two hooks; `asha doctor` reports
   them until then.
 

@@ -72,7 +72,7 @@
         },
         "control-status": {
           "support": "partial",
-          "surface": "SessionStart -> session-start; UserPromptSubmit -> prompt-submitted; PostToolUse -> tool-completed; PostToolUseFailure -> tool-completed; PermissionRequest -> permission-requested; Stop -> turn-stopped; StopFailure -> turn-failed with its typed error as --error; SessionEnd -> session-ended; Stop and StopFailure carry the whole last reply on standard input with ASHA_HOOK_SAID_STDIN=1; whole-text redaction precedes the 160/240-character excerpt, at most 407 characters; SubagentStart -> subagent-started and SubagentStop -> subagent-stopped with --agent-id and --agent-type; Stop also carries the subagents its background_tasks lists as running, as --subagents; PreToolUse forwards a Bash command that names a harness on standard input with ASHA_HOOK_COMMAND_STDIN=1, from which the hub counts direct-run starts and keeps no text (#3)",
+          "surface": "SessionStart -> session-start; UserPromptSubmit -> prompt-submitted; PostToolUse -> tool-completed; PostToolUseFailure -> tool-completed; PermissionRequest -> permission-requested; Stop -> turn-stopped; StopFailure -> turn-failed with its typed error as --error; SessionEnd -> session-ended; Stop and StopFailure carry the whole last reply on standard input with ASHA_HOOK_SAID_STDIN=1; whole-text redaction precedes the 160/240-character excerpt, at most 407 characters; SubagentStart -> subagent-started and SubagentStop -> subagent-stopped with --agent-id and --agent-type; Stop also carries the subagents its background_tasks lists as running, as --subagents; no shell command is forwarded: direct runs are read from the process table (#3)",
           "verifier": "control doctor:hooks + tests:test-session-hub-hooks",
           "limitations": [
             "The native PermissionRequest event is live-observed on Claude Code 2.1.317: a logging probe saw it fire while a Bash permission dialog was still unanswered, carrying tool_name and tool_input",
@@ -80,7 +80,7 @@
             "No native event marks the answer: an approved tool reads needs-input until its PostToolUse, and a denial (which interrupts the turn without a Stop) until the next prompt",
             "last_assistant_message is established by the Claude Code 2.1.332 schema as an optional string and forwarding is tested with a stub controller; one live observation: a Claude Code 2.1.332 terminal Room's Stop stored it as last_said on 2026-11-29",
             "StopFailure is live-observed on Claude Code 2.1.333 (2026-12-01): a one-shot request on a nonexistent model fired StopFailure with error model_not_found and last_assistant_message, and no Stop; that payload, replayed through the bridge and the event CLI into a sandbox hub, read failed. That a usage limit arrives as error rate_limit is from the 2.1.333 payload enum, not observed; the payload states no reset time",
-            "Helpers (#3): the SubagentStart, SubagentStop and Stop background_tasks payloads are from live Claude Code 2.1.334 captures (2026-12-02); a structured Claude worker in a throwaway Control home that day showed its two subagents and one claude -p run on its row through the bridge, kept the run after its turn ended and cleared it on exit. A terminal Room's helper path is covered by tests only (tests:test-session-hub-hooks + test_control_session_hub_helpers). Running direct runs come from the process table, which misses a run that starts and ends between two reads unless the hook counted it"
+            "Helpers (#3): the SubagentStart, SubagentStop and Stop background_tasks payloads are from live Claude Code 2.1.334 captures (2026-12-02); a structured Claude worker in a throwaway Control home that day showed its two subagents and one detached claude -p run on its row, kept the run after its turn finished and cleared it on exit. A terminal Room's helper path is covered by tests only (tests:test-session-hub-hooks + test_control_session_hub_helpers). Direct runs come from the process table alone and count when first seen, so a run that starts and ends between two looks is never counted"
           ]
         },
         "persona": {
@@ -212,7 +212,7 @@
             "PermissionRequest -> permission-requested and Stop -> turn-stopped are live-proven on Codex 0.147.0, but each newly rendered command remains subject to Codex's hash-bound interactive hook trust",
             "session-ended has no equivalent event in Codex",
             "last_assistant_message is established by the Codex 0.172.0 stop.command.input schema as a required string or null and forwarding is tested with a stub controller; one live observation: a Codex 0.172.0 terminal worker's Stop stored it as last_said on 2026-11-29",
-            "Helpers (#3): subagents read unknown (Codex 0.172 has SubagentStart and SubagentStop hooks, but their Control path is not proven, so none is registered); direct runs are seen only in the process table and are counted when first seen running (test_control_session_hub_helpers)"
+            "Helpers (#3): subagents read unknown (Codex 0.172 has SubagentStart and SubagentStop hooks, but their Control path is not proven, so none is registered); direct runs are read from the process table, as for every harness, and count when first seen (test_control_session_hub_helpers)"
           ]
         },
         "guardrails": {
@@ -355,7 +355,7 @@
             "Copilot has no turn-end hook: a finished turn stays working until the next event or the staleness rules; tool-started and permission-requested are not claimed; a finished report therefore never settles: it reads finished once the observation is stale, and a close asks and waits instead of closing at once",
             "Copilot has no Stop block seam, so hub close requests are queued-only",
             "No last-reply excerpt: Copilot has no turn-end hook",
-            "Helpers (#3): subagents read unknown (no subagent start or end reaches Control); direct runs are seen only in the process table and are counted when first seen running (test_control_session_hub_helpers)"
+            "Helpers (#3): subagents read unknown (no subagent start or end reaches Control); direct runs are read from the process table, as for every harness, and count when first seen (test_control_session_hub_helpers)"
           ]
         },
         "guardrails": {
@@ -485,7 +485,7 @@
             "prompt-submitted, permission-requested and session-ended are not claimed",
             "session.idle reports a Stop with its guard set: OpenCode has no Stop block seam, so hub close requests are queued-only",
             "No last-reply excerpt: the OpenCode plugin bridge sends no last_assistant_message field",
-            "Helpers (#3): subagents read unknown (no subagent start or end reaches Control); direct runs are seen only in the process table and are counted when first seen running (test_control_session_hub_helpers)"
+            "Helpers (#3): subagents read unknown (no subagent start or end reaches Control); direct runs are read from the process table, as for every harness, and count when first seen (test_control_session_hub_helpers)"
           ]
         },
         "guardrails": {
@@ -639,7 +639,7 @@
             "No permission dialog or usage accounting integration; idle is not task completion",
             "No last-reply excerpt: the Pi extension sends no last_assistant_message field",
             "Structured Pi (opt-in, --transport structured) runs through pi-acp 0.0.35 over ACP v1: events, results, the attested local model and failures come from the managed turn and Pi's own session file, not these hooks; usage stays unknown",
-            "Helpers (#3): subagents read unknown (Pi has no subagents of its own); direct runs are seen only in the process table and are counted when first seen running (test_control_session_hub_helpers)"
+            "Helpers (#3): subagents read unknown (Pi has no subagents of its own); direct runs are read from the process table, as for every harness, and count when first seen (test_control_session_hub_helpers)"
           ]
         },
         "session-close": {
