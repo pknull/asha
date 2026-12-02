@@ -565,3 +565,16 @@ class FixRoundTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StoredTimestampTests(unittest.TestCase):
+    """A helper record read back from the store may hold a time no clock can show."""
+
+    def test_a_time_too_large_to_show_is_left_out_not_raised(self):
+        from lib.control.session_presentation import helper_lines
+        for stamp in (253402300800, 9.9e11, float('inf'), float('nan')):
+            with self.subTest(stamp=stamp):
+                row = {'helpers': {'label': '1 helper (1 subagent)', 'running': [
+                    {'kind': 'subagent', 'type': 'general-purpose', 'started_at': stamp}]}}
+                lines = helper_lines(row)
+                self.assertIn('  general-purpose subagent', lines)

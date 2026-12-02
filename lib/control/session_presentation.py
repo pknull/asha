@@ -149,7 +149,10 @@ def helper_lines(row):
         if not isinstance(entry, dict):
             continue
         stamp = entry.get('started_at')
-        since = ' since ' + _clock(stamp) if type(stamp) in (int, float) and 0 < stamp < 1e12 else ''
+        try:  # a stored time no clock can show (corrupt, or far out of range) is left out
+            since = ' since ' + _clock(stamp) if type(stamp) in (int, float) and 0 < stamp < 1e12 else ''
+        except (ValueError, OverflowError, OSError):
+            since = ''
         if entry.get('kind') == 'subagent':
             lines.append(f"  {entry.get('type')} subagent{since}")
         elif entry.get('kind') == 'run':
