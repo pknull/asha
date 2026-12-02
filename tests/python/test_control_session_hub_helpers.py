@@ -1,4 +1,5 @@
 """The helpers a hub session starts, on its row (#3): observation only."""
+import base64
 import contextlib
 import io
 import json
@@ -565,6 +566,46 @@ class FixRoundTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class UnattendedCopilotWorkerHelperTests(unittest.TestCase):
+    """An unattended Copilot worker's pane runs ``copilot --prompt=BRIEF``, the shape of a direct run."""
+
+    setUp = HubHelperTests.setUp
+    process = HubHelperTests.process
+
+    def test_its_own_copilot_process_is_never_a_helper_and_a_run_under_its_pane_is(self):
+        from lib.control import hub_cli
+        from lib.control.session_hub import Hub
+        self.hub.env.update(ASHA_COPILOT_CMD='/usr/bin/true', COPILOT_HOME=str(Path(self.proc, 'copilot-home')))
+        sid = self.hub.launch(project=str(self.project), prompt='Trim the games', name='Worker copilot',
+                              harness='copilot')['session_id']
+        marker = {'ASHA_HUB_SESSION_ID': sid}
+        # The pane's process (pid 1234) is the worker's own copilot: bin/asha execs it with
+        # the launch's flags, and the brief the respawn carried encoded comes last.
+        respawned = self.tmux.respawned[-1][1]
+        launcher = next(i for i, arg in enumerate(respawned) if arg.endswith('/bin/asha'))
+        own = ['/n/bin/copilot', *respawned[launcher + 2:], base64.b64decode(respawned[launcher - 1]).decode()]
+        self.assertEqual(session_helpers.classify_argv(own), 'copilot')
+        _write_proc(self.proc, 1234, 1, 5 * self.tick, own, marker)
+        session_helpers.clear_scan_cache()
+        alone = self.hub.show(sid)
+        self.assertEqual(alone['reason'], 'Copilot prompt-mode run in progress')
+        self.assertEqual((alone['helpers']['label'], alone['helpers']['started'], alone['helpers']['running']),
+                         ('', 0, []))
+        self.assertEqual(alone['helpers']['runs']['running'], 0)
+        # Its shell starts two runs. Only the pane can give it the one that dropped the marker;
+        # another copilot run is a helper like any other.
+        _write_proc(self.proc, 1300, 1234, 6 * self.tick, ['bash', '-c', 'x'], marker)
+        self.process(1301, ['/n/bin/node', '/n/bin/codex', 'exec', 'hi'], at=3000.0)
+        self.process(1302, ['/n/bin/copilot', '-p', 'y'], at=3001.0, env=marker)
+        shown = self.hub.show(sid)
+        self.assertEqual(shown['helpers']['label'], '2 helpers (1 codex run, 1 copilot run)')
+        self.assertEqual([entry['pid'] for entry in shown['helpers']['running']], [1301, 1302])
+        self.assertEqual(shown['helpers']['started'], 2)
+        self.enterContext(mock.patch.object(Hub, 'proc_root', self.proc))
+        page = hub_cli.overview(self.config, env=self.hub.env, tmux=self.tmux)
+        self.assertIn('0 need input; 2 helpers running', page['summary'])
 
 
 class StoredTimestampTests(unittest.TestCase):
