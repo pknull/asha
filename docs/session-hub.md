@@ -930,7 +930,8 @@ Caps limit detail and never distort a total; seeing the same thing again
 never changes one:
 
 - 32 subagent ids and 32 run identities are counted; past either the total
-  stops and reads `32 or more`.
+  stops and reads `32 or more`, and so does each kind of that seam in the
+  session view's started breakdown, such as `2 or more Explore subagents`.
 - 32 running subagents are kept by id; past that the running count reads
   `32 or more`.
 - The newest 64 subagent stops are remembered, and at most 64 subagents are

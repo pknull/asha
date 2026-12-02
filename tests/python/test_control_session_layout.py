@@ -220,7 +220,7 @@ class ContentTests(unittest.TestCase):
                                                                  started_more=True, detail='hooks'))
         text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=capped), 80)]
         self.assertIn('  and more', text)
-        self.assertIn('Started: 32 or more (2 Explore subagents, 1 codex run)', text)
+        self.assertIn('Started: 32 or more (2 or more Explore subagents, 1 codex run)', text)
         unknown = dict(quiet, subagents=dict(running=None, started=None, detail='Codex reports none; unknown'),
                        runs=dict(running=None, detail='process table unreadable; running runs unknown'))
         text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=unknown), 80)]
@@ -232,6 +232,24 @@ class ContentTests(unittest.TestCase):
         for value in ('junk', [], dict(label=7, running='x', by_kind=None, subagents=[], runs=None)):
             with self.subTest(value=value):
                 self.assertEqual(session_layout.panel_lines(dict(current, helpers=value), 80), before)
+
+    def test_past_the_cap_each_kind_in_the_started_breakdown_reads_or_more(self):
+        # D: a kind past its cap shows a floor, never an exact-looking count.
+        from lib.control import session_helpers
+        log = None
+        for n in range(session_helpers.CAP + 1):
+            log = session_helpers.subagent_started(log, f'a{n}', 'Explore', at=float(n))
+        procs = [dict(harness='claude', pid=2000 + n, start=n) for n in range(session_helpers.CAP + 1)]
+        log, _ = session_helpers.runs_seen(log, procs, at=100.0)
+        log, _ = session_helpers.runs_seen(log, [dict(harness='codex', pid=1, start=1)], at=100.0)
+        view = session_helpers.present(log, harness='claude', runs=[], subagents_live=False)
+        current = row('s1', 'review', project='driftwood', created=1)
+        text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=view), 80)]
+        self.assertIn('Started: 64 or more (32 or more Explore subagents, 32 or more claude runs)', text)
+        under = session_helpers.present(session_helpers.subagent_started(None, 'b1', 'Explore', at=1.0),
+                                        harness='claude', runs=[], subagents_live=False)
+        text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=under), 80)]
+        self.assertIn('Started: 1 (1 Explore subagent)', text)
 
     def test_session_decisions_zero_missing_and_malformed_are_omitted(self):
         current = row('s1', 'review', project='driftwood', created=1)

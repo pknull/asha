@@ -121,11 +121,16 @@ def row_facts(row):
 HELPER_LINES = 8
 
 
-def _helper_kind(entry):
+def _helper_kind(entry, view):
+    """One kind in the Started breakdown; past its cap the count is a floor and says so."""
     count = entry.get('count')
+    seam = view.get('subagents' if entry.get('kind') == 'subagent' else 'runs')
+    more = isinstance(seam, dict) and seam.get('started_more') is True
+    plural = '' if count == 1 and not more else 's'
+    count = f"{count} or more" if more else count
     if entry.get('kind') == 'subagent':
-        return f"{count} {entry.get('type')} subagent{'' if count == 1 else 's'}"
-    return f"{count} {entry.get('harness')} run{'' if count == 1 else 's'}"
+        return f"{count} {entry.get('type')} subagent{plural}"
+    return f"{count} {entry.get('harness')} run{plural}"
 
 
 def helper_lines(row):
@@ -157,7 +162,7 @@ def helper_lines(row):
         lines.append('  and more')
     started, kinds = view.get('started'), view.get('by_kind')
     if type(started) is int and started > 0:
-        kinds = [_helper_kind(k) for k in (kinds if isinstance(kinds, list) else []) if isinstance(k, dict)]
+        kinds = [_helper_kind(k, view) for k in (kinds if isinstance(kinds, list) else []) if isinstance(k, dict)]
         lines.append(f"Started: {started}{' or more' if view.get('started_more') is True else ''}"
                      + (f" ({', '.join(kinds)})" if kinds else ''))
     for key, title in (('subagents', 'Subagents'), ('runs', 'Direct runs')):
