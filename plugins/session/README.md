@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.4.0
+**Version**: 3.5.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -152,6 +152,13 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.5.0
+
+Unattended Copilot workers: one prompt-mode run per generation under Copilot's
+own credit cap (`--max-credits`), whose row reads the model, credits and
+outcome from Copilot's session record; Copilot joins the usage-limit fallback
+before Pi.
 
 ### 3.4.0
 

@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased — session 3.5.0: Copilot as an unattended fallback worker
+
+- A Control Copilot worker runs one non-interactive `copilot --prompt=BRIEF`
+  per generation instead of an interactive session, so it never waits at a
+  folder-trust or approval prompt: shell commands and file writes inside the
+  folder are approved; paths outside it (other than the system temporary
+  directory), URLs and MCP tools are refused and the run carries on. Asha's
+  deny guards still deny. A Copilot Room is unchanged.
+- Every Copilot worker runs under Copilot's own `--max-ai-credits`:
+  `session launch --max-credits N` (30 to 1000, default 100), refused for other
+  harnesses and for Rooms. Each generation gets a fresh `--session-id`, so the
+  hub reads that run's own record.
+- Once the run's pane has exited, the hub reads Copilot's session record, from
+  typed fields only: the model that answered (`reported`, or `requested` when
+  none did), tokens, credits spent against the cap, the last assistant message,
+  and how the run ended. A typed error reads `failed` in the existing recovery
+  categories (`rate_limit` is `quota`, HTTP 402 `billing`, a refused model
+  `provider`), credits at 90% of the cap `budget-exhausted`, a missing,
+  unfinished or unreadable record `failed` `transport`, a clean exit
+  `finished` or `exited`. A close never types into the pane.
+- The operate-control skill's usage-limit fallback becomes: the other of Claude
+  and Codex, then an unattended Copilot worker on `claude-sonnet-5.5` with a
+  stated cap, then structured Pi (Keeper, 2026-12-01), on Pi's terms, and the
+  chair tells the Keeper the model and credits spent. Checked live on Copilot
+  CLI 1.0.118.
+
 ## Unreleased — session: the chair chooses a model per launch from the Keeper's table
 
 - The operate-control skill replaces "never pick a model, except for a
