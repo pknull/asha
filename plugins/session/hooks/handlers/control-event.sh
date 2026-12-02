@@ -8,6 +8,12 @@
 # message on Stop and StopFailure, StopFailure's typed error and the payload
 # source on SessionStart. That text travels on standard input; the hub redacts
 # before taking an excerpt.
+# What the session starts (#3) is forwarded too: a subagent's id and type on
+# SubagentStart and SubagentStop, the running subagents a Stop lists, and on
+# PreToolUse a Bash command that names a harness, on standard input. The hub
+# parses that command into the runs it starts and keeps no command text.
+# A structured worker (ASHA_MANAGED_SESSION_ID, no hub session) forwards this
+# helper evidence alone; its stream reports everything else.
 # No prompt, tool input or tool output is retained beyond the permission summary. The
 # bridge is bounded (under a second on keystroke-facing events, a few seconds
 # at the session-start, Stop and session-end lifecycle boundaries), and the
@@ -42,13 +48,24 @@ case "${1:-}" in
   # with StopFailure instead of Stop (2.1.333, Stage F1 0p).
   StopFailure)       CONTROL_EVENT="turn-failed" ;;
   SessionEnd)        CONTROL_EVENT="session-ended" ;;
+  # A harness's own subagent (Claude Code's Agent tool) starting or ending (#3).
+  SubagentStart)     CONTROL_EVENT="subagent-started" ;;
+  SubagentStop)      CONTROL_EVENT="subagent-stopped" ;;
   *) echo '{}'; exit 0 ;;
 esac
 
 HUB_SESSION="${ASHA_HUB_SESSION_ID:-}"
+# A structured worker's hooks carry helper evidence only (#3): its own stream
+# reports activity, so no other event is forwarded and no decision comes back.
+MANAGED=""
+if [[ -z "$HUB_SESSION" && -n "${ASHA_MANAGED_SESSION_ID:-}" ]]; then
+  case "$CONTROL_EVENT" in
+    subagent-started|subagent-stopped|tool-started|turn-stopped) MANAGED=1 ;;
+  esac
+fi
 # The legacy task consumer (`asha control event`) was retired with the task
 # substrate (L-b); anything outside a hub session answers the harmless object.
-if [[ -z "$HUB_SESSION" ]]; then
+if [[ -z "$HUB_SESSION" && -z "$MANAGED" ]]; then
   echo '{}'
   exit 0
 fi
@@ -79,11 +96,12 @@ esac
 # for those events so ordinary output does not hide boundary identity. Oversized
 # or failed callbacks remain unverified until a new turn after observed idle.
 HUB_READ_CHARS=4096
-if [[ -n "$HUB_SESSION" && ( "$CONTROL_EVENT" == "turn-stopped" || "$CONTROL_EVENT" == "turn-failed" || "$CONTROL_EVENT" == "tool-started" || "$CONTROL_EVENT" == "tool-completed" || "$CONTROL_EVENT" == "permission-requested" ) ]]; then
+# SubagentStop carries the subagent's whole reply; only its id and type are read.
+if [[ "$CONTROL_EVENT" == "turn-stopped" || "$CONTROL_EVENT" == "turn-failed" || "$CONTROL_EVENT" == "tool-started" || "$CONTROL_EVENT" == "tool-completed" || "$CONTROL_EVENT" == "permission-requested" || "$CONTROL_EVENT" == "subagent-stopped" ]]; then
   HUB_READ_CHARS=262144
 fi
 INPUT=""
-if [[ -n "$HUB_SESSION" ]]; then
+if [[ -n "$HUB_SESSION" || -n "$MANAGED" ]]; then
   # Bounded in both axes: bash's own `read` fetches a pipe one byte at a time
   # and would spend the whole time budget at roughly 100 KiB, so the size bound
   # is enforced by head(1) and the time bound by timeout(1). Without timeout
@@ -128,7 +146,7 @@ fi
 # object. A NUL delimiter preserves trailing newlines without adding any bytes
 # to the message. Bash cannot hold NULs; removing them agrees with the shared
 # redaction rule.
-if [[ ( "$CONTROL_EVENT" == "turn-stopped" || "$CONTROL_EVENT" == "turn-failed" ) && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
+if [[ -n "$HUB_SESSION" && ( "$CONTROL_EVENT" == "turn-stopped" || "$CONTROL_EVENT" == "turn-failed" ) && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
     && command -v jq >/dev/null 2>&1; then
   IFS= read -r -d '' HOOK_SAID < <(printf '%s' "$INPUT" | jq -j -s '
     select(length == 1) | .[0] | select(type == "object")
@@ -155,7 +173,7 @@ fi
 # token from a whole payload, else nothing; the hub records the turn as failed
 # either way. Display text never stands in for it.
 FAILURE_ERROR=""
-if [[ "$CONTROL_EVENT" == "turn-failed" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] && command -v jq >/dev/null 2>&1; then
+if [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "turn-failed" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] && command -v jq >/dev/null 2>&1; then
   FAILURE_ERROR="$(printf '%s' "$INPUT" | jq -r 'select(type == "object") | .error | select(type == "string")' 2>/dev/null || true)"
   [[ "$FAILURE_ERROR" =~ ^[a-z][a-z0-9_]{0,39}$ ]] || FAILURE_ERROR=""
 fi
@@ -193,6 +211,50 @@ if [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "turn-stopped" && -z "$INPUT_TRUN
     | length' 2>/dev/null || true)"
   [[ "$BACKGROUND_TASKS" =~ ^[1-9][0-9]{0,3}$ ]] || BACKGROUND_TASKS=""
 fi
+# What the session starts (#3). A subagent's id and type on its start and end;
+# a malformed id or type is left out, never repaired.
+AGENT_ID=""
+AGENT_TYPE=""
+if [[ ( "$CONTROL_EVENT" == "subagent-started" || "$CONTROL_EVENT" == "subagent-stopped" ) && -n "$INPUT" ]] \
+    && command -v jq >/dev/null 2>&1; then
+  { IFS= read -r AGENT_ID; IFS= read -r AGENT_TYPE; } < <(printf '%s' "$INPUT" | jq -r '
+    def line: if type == "string" and (contains("\n") | not) then . else "" end;
+    select(type == "object") | ((.agent_id | line), (.agent_type | line))' 2>/dev/null || true)
+  [[ "$AGENT_ID" =~ ^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}$ ]] || AGENT_ID=""
+  [[ "$AGENT_TYPE" =~ ^[A-Za-z0-9_.:@/+-]{1,64}$ && "$AGENT_TYPE" != -* ]] || AGENT_TYPE=""
+fi
+# The subagents a Stop lists as running, as ID=TYPE (at most 64), or "none":
+# only a whole parsed payload with a background_tasks list proves either.
+SUBAGENTS=""
+if [[ "$CONTROL_EVENT" == "turn-stopped" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
+    && command -v jq >/dev/null 2>&1; then
+  SUBAGENTS="$(printf '%s' "$INPUT" | jq -r '
+    select(type == "object" and (.background_tasks | type) == "array")
+    | [.background_tasks[]
+       | select(type == "object" and .type == "subagent" and .status == "running"
+                and (.id | type) == "string" and (.id | test("^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}$")))
+       | .id + (if (.agent_type | type) == "string" and (.agent_type | test("^[A-Za-z0-9_.:@/+-]{1,64}$"))
+                then "=" + .agent_type else "" end)][0:64]
+    | if length == 0 then "none" else join(",") end' 2>/dev/null || true)"
+  [[ "$SUBAGENTS" =~ ^(none|[A-Za-z0-9_.][A-Za-z0-9_.,=:@/+-]*)$ ]] || SUBAGENTS=""
+fi
+# A Bash command that names a harness, for the hub to parse into the direct
+# runs it starts (claude -p, codex exec, ...). Any other tool, or a command
+# naming none, forwards nothing. At most 64 KiB, on stdin, never argv.
+HOOK_COMMAND=""
+HOOK_COMMAND_STDIN=""
+TOOL_ID=""
+if [[ "$CONTROL_EVENT" == "tool-started" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
+    && command -v jq >/dev/null 2>&1 && printf '%s' "$INPUT" | jq -e '
+      type == "object" and .tool_name == "Bash" and (.tool_input.command | type) == "string"
+      and (.tool_input.command | length) <= 65536
+      and (.tool_input.command | test("(^|[^A-Za-z0-9_.-])(claude|codex|copilot|opencode|pi)([^A-Za-z0-9_]|$)"))' \
+      >/dev/null 2>&1; then
+  IFS= read -r -d '' HOOK_COMMAND < <(printf '%s' "$INPUT" | jq -j '.tool_input.command | (split("\u0000") | join("")), "\u0000"' 2>/dev/null || true) \
+    && HOOK_COMMAND_STDIN=1
+  TOOL_ID="$(printf '%s' "$INPUT" | jq -r '.tool_use_id | if type == "string" then . else "" end' 2>/dev/null || true)"
+  [[ "$TOOL_ID" =~ ^[A-Za-z0-9_.:-]{1,128}$ && -n "$HOOK_COMMAND_STDIN" ]] || TOOL_ID=""
+fi
 SESSION_ID="${SESSION_ID:-${ASHA_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}"
 
 # Prefer the launcher's own checkout over a PATH lookup. `bin/asha` exports
@@ -205,7 +267,13 @@ elif command -v asha >/dev/null 2>&1; then
   ASHA_CMD="asha"
 fi
 
-if [[ -n "$HUB_SESSION" ]]; then
+# A structured worker forwards only an event that carries helper evidence.
+if [[ -n "$MANAGED" ]] && ! [[ "$CONTROL_EVENT" == subagent-* || -n "$HOOK_COMMAND_STDIN" || -n "$SUBAGENTS" ]]; then
+  echo '{}'
+  exit 0
+fi
+
+if [[ -n "$HUB_SESSION" || -n "$MANAGED" ]]; then
   # Without timeout(1) there is no way to hold the promised bound, so the
   # observation is dropped rather than allowed to run unbounded. A missing
   # observation never gates the session; a wedged hook would.
@@ -220,15 +288,24 @@ if [[ -n "$HUB_SESSION" ]]; then
     [[ -z "$STOP_HOOK_ACTIVE" ]] || HUB_ARGS+=(--stop-hook-active)
     [[ -z "$BACKGROUND_TASKS" ]] || HUB_ARGS+=(--background-tasks "$BACKGROUND_TASKS")
     [[ -z "$FAILURE_ERROR" ]] || HUB_ARGS+=(--error "$FAILURE_ERROR")
+    [[ -z "$SUBAGENTS" ]] || HUB_ARGS+=(--subagents "$SUBAGENTS")
+    [[ -z "$AGENT_ID" ]] || HUB_ARGS+=(--agent-id "$AGENT_ID")
+    [[ -z "$AGENT_TYPE" ]] || HUB_ARGS+=(--agent-type "$AGENT_TYPE")
+    [[ -z "$TOOL_ID" ]] || HUB_ARGS+=(--tool-id "$TOOL_ID")
     HUB_RC=0
-    if [[ "$HOOK_SAID_STDIN" == 1 ]]; then
+    if [[ "$HOOK_COMMAND_STDIN" == 1 ]]; then
       HUB_RESPONSE="$(
-        ASHA_HOOK_SAID_STDIN=1 timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
+        ASHA_HOOK_SAID_STDIN="" ASHA_HOOK_COMMAND_STDIN=1 timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
+          "$ASHA_CMD" "${HUB_ARGS[@]}" < <(printf '%s' "$HOOK_COMMAND") 2>/dev/null
+      )" || HUB_RC=$?
+    elif [[ "$HOOK_SAID_STDIN" == 1 ]]; then
+      HUB_RESPONSE="$(
+        ASHA_HOOK_SAID_STDIN=1 ASHA_HOOK_COMMAND_STDIN="" timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
           "$ASHA_CMD" "${HUB_ARGS[@]}" < <(printf '%s' "$HOOK_SAID") 2>/dev/null
       )" || HUB_RC=$?
     else
       HUB_RESPONSE="$(
-        ASHA_HOOK_SAID_STDIN="" timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
+        ASHA_HOOK_SAID_STDIN="" ASHA_HOOK_COMMAND_STDIN="" timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
           "$ASHA_CMD" "${HUB_ARGS[@]}" </dev/null 2>/dev/null
       )" || HUB_RC=$?
     fi
@@ -244,7 +321,7 @@ if [[ -n "$HUB_SESSION" ]]; then
       [[ -z "$SESSION_ID" ]] || LOST_ARGS+=(--native-id "$SESSION_ID")
       DETACH=()
       ! command -v setsid >/dev/null 2>&1 || DETACH=(setsid)
-      ( ASHA_HOOK_SAID_STDIN="" "${DETACH[@]}" timeout --signal=TERM --kill-after=0.5 20 "$ASHA_CMD" "${LOST_ARGS[@]}" \
+      ( ASHA_HOOK_SAID_STDIN="" ASHA_HOOK_COMMAND_STDIN="" "${DETACH[@]}" timeout --signal=TERM --kill-after=0.5 20 "$ASHA_CMD" "${LOST_ARGS[@]}" \
           </dev/null >/dev/null 2>&1 & )
     fi
   fi
@@ -253,7 +330,7 @@ if [[ -n "$HUB_SESSION" ]]; then
   # string reason. Anything else, on any event, collapses to '{}'.
   # The bridge itself also refuses to relay a block while the guard is (or
   # must be assumed) set, independently of what the controller answered.
-  if [[ "$CONTROL_EVENT" == "turn-stopped" && -z "$STOP_HOOK_ACTIVE" ]] && command -v jq >/dev/null 2>&1 \
+  if [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "turn-stopped" && -z "$STOP_HOOK_ACTIVE" ]] && command -v jq >/dev/null 2>&1 \
       && [[ "$HUB_RESPONSE" == \{* && "$HUB_RESPONSE" != *$'\n'* ]] \
       && printf '%s' "$HUB_RESPONSE" | jq -e '
            type == "object" and (keys == ["decision", "reason"])

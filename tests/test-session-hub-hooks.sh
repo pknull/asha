@@ -165,6 +165,7 @@ fi
 printf '%s\n' "$*" > "$CONTROL_CAPTURE"
 printf '%s\0' "$@" > "$CONTROL_CAPTURE.argv"
 printf '%s:%s' "${ASHA_HOOK_SAID_STDIN+set}" "${ASHA_HOOK_SAID_STDIN-}" > "$CONTROL_CAPTURE.flag"
+printf '%s' "${ASHA_HOOK_COMMAND_STDIN-}" > "$CONTROL_CAPTURE.cmdflag"
 if [[ -z "${CONTROL_STUB_NO_READ:-}" ]]; then cat > "$CONTROL_CAPTURE.stdin"; fi
 [[ -z "${CONTROL_STUB_SLEEP:-}" ]] || sleep "$CONTROL_STUB_SLEEP"
 [[ -z "${CONTROL_STUB_OUTPUT:-}" ]] || printf '%s\n' "$CONTROL_STUB_OUTPUT"
@@ -178,7 +179,7 @@ HUB_ID="9d0a8b7c-6e5f-4a3b-8c2d-1e0f9a8b7c6d"
 run_control() {
   local event="$1" payload="$2"
   shift 2
-  rm -f "$CAPTURE" "$CAPTURE.argv" "$CAPTURE.flag" "$CAPTURE.stdin"
+  rm -f "$CAPTURE" "$CAPTURE.argv" "$CAPTURE.flag" "$CAPTURE.stdin" "$CAPTURE.cmdflag"
   printf '%s' "$payload" | env -u CLAUDE_CODE_SESSION_ID -u ASHA_SESSION_ID \
     -u TMUX_PANE ASHA_ROOT="$FAKE_ROOT" CONTROL_CAPTURE="$CAPTURE" \
     ASHA_HARNESS=claude ASHA_HOOK_SAID_STDIN=1 "$@" "$CONTROL_HANDLER" "$event" 2>/dev/null
@@ -407,7 +408,7 @@ fi
 # workflow, monitor, MCP task, ...), falling back to the raw discriminant.
 run_control Stop '{"session_id":"native-bg","stop_hook_active":false,"background_tasks":[{"id":"b1","type":"shell","status":"running","description":"suite"},{"id":"a1","type":"subagent","status":"running","description":"review"},{"id":"f1","type":"workflow","status":"running","description":"sweep"},{"id":"t1","type":"MCP task","status":"pending","description":"export"},{"id":"r1","type":"local_bash","status":"running","description":"raw"},{"id":"u1","status":"running"},"odd"]}' \
   ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
-if [[ "$(captured)" == "control session event --event turn-stopped --native-id native-bg --background-tasks 7" ]]; then
+if [[ "$(captured)" == "control session event --event turn-stopped --native-id native-bg --background-tasks 7 --subagents a1" ]]; then
   ok "Stop forwards the count of outstanding background tasks (#99)"
 else
   fail "Stop forwards the count of outstanding background tasks ($(captured))"
@@ -417,14 +418,14 @@ fi
 # monitor carries server and tool and still counts.
 run_control Stop '{"session_id":"native-bg","stop_hook_active":false,"background_tasks":[{"id":"w1","type":"monitor","status":"running","description":"Live updates"}]}' \
   ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
-if [[ "$(captured)" == "control session event --event turn-stopped --native-id native-bg" ]]; then
+if [[ "$(captured)" == "control session event --event turn-stopped --native-id native-bg --subagents none" ]]; then
   ok "a Stop whose only background work is a standing watch forwards no count (#151)"
 else
   fail "a Stop whose only background work is a standing watch forwards no count ($(captured))"
 fi
 run_control Stop '{"session_id":"native-bg","stop_hook_active":false,"background_tasks":[{"id":"w1","type":"monitor","status":"running","description":"Live updates"},{"id":"b1","type":"shell","status":"running","description":"suite"},{"id":"w2","type":"monitor_ws","status":"running","description":"raw"},{"id":"m1","type":"monitor","status":"running","description":"mcp","server":"s","tool":"t"},{"id":"m2","type":"monitor_mcp","status":"running","description":"raw"}]}' \
   ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
-if [[ "$(captured)" == "control session event --event turn-stopped --native-id native-bg --background-tasks 3" ]]; then
+if [[ "$(captured)" == "control session event --event turn-stopped --native-id native-bg --background-tasks 3 --subagents none" ]]; then
   ok "WebSocket monitors, by label or raw type, are left out; MCP monitors count (#151)"
 else
   fail "WebSocket monitors, by label or raw type, are left out; MCP monitors count ($(captured))"
@@ -434,7 +435,10 @@ for payload in '{"session_id":"native-bg","stop_hook_active":false,"background_t
     '{"session_id":"native-bg","stop_hook_active":false,"background_tasks":"many"}' \
     '{"session_id":"native-bg","stop_hook_active":false}'; do
   run_control Stop "$payload" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
-  [[ "$(captured)" == "control session event --event turn-stopped --native-id native-bg" ]] \
+  # An empty list still proves no subagent runs (#3); a malformed or absent one proves nothing.
+  expected="control session event --event turn-stopped --native-id native-bg"
+  [[ "$payload" != *'"background_tasks":[]'* ]] || expected+=" --subagents none"
+  [[ "$(captured)" == "$expected" ]] \
     || { NO_COUNT_OK=0; fail "no background evidence forwards no count (${payload:50:40} -> $(captured))"; }
 done
 [[ $NO_COUNT_OK -eq 0 ]] || ok "an empty, malformed or absent background_tasks forwards no count"
@@ -460,7 +464,7 @@ for SAID_MESSAGE in 'The scanner test passes now.' '--json keep this literal' '-
 done
 SAID_PAYLOAD='{"session_id":"native-said","stop_hook_active":false,"background_tasks":[{"type":"shell"}],"last_assistant_message":"Whole message"}'
 run_control Stop "$SAID_PAYLOAD" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
-assert_frozen_argv 'control session event --event turn-stopped --native-id native-said --background-tasks 1'
+assert_frozen_argv 'control session event --event turn-stopped --native-id native-said --background-tasks 1 --subagents none'
 for SAID_VALUE in null 123 '[]' '""' '"   "' '"\n\t "'; do
   run_control Stop "{\"session_id\":\"native-said\",\"last_assistant_message\":$SAID_VALUE}" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
   said_empty && ok "FX3 unusable message has empty stdin and flag ($SAID_VALUE)" || fail "FX3 unusable message ($SAID_VALUE)"
@@ -877,6 +881,65 @@ else
   fail "Claude and file-based harnesses receive identical operational text"
 fi
 printf 'operation-v2-sentinel\n' > "$HOME_DIR/.asha/operation.md"
+
+echo "--- the helpers a session starts reach Control (#3) ---"
+
+# A subagent's start and end carry its id and type, never its prompt or reply.
+run_control SubagentStart '{"session_id":"native-h","agent_id":"a1c74365a621c9ed5","agent_type":"general-purpose","hook_event_name":"SubagentStart"}' \
+  ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+assert_frozen_argv 'control session event --event subagent-started --native-id native-h --agent-id a1c74365a621c9ed5 --agent-type general-purpose'
+REPLY="$(printf 'r%.0s' $(seq 1 20000))"
+run_control SubagentStop '{"session_id":"native-h","agent_id":"a1c74365a621c9ed5","agent_type":"plugin:reviewer","last_assistant_message":"'"$REPLY"'","background_tasks":[]}' \
+  ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+assert_frozen_argv 'control session event --event subagent-stopped --native-id native-h --agent-id a1c74365a621c9ed5 --agent-type plugin:reviewer'
+[[ ! -s "$CAPTURE.stdin" ]] && ok "a subagent's reply never reaches Control" || fail "a subagent's reply never reaches Control"
+for bad in '"bad id"' '"-x"' '7' 'null' "\"$(printf 'a%.0s' $(seq 1 80))\""; do
+  run_control SubagentStart '{"session_id":"native-h","agent_id":'"$bad"',"agent_type":"weird type!"}' ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  assert_frozen_argv 'control session event --event subagent-started --native-id native-h'
+done
+
+# A shell command that names a harness rides stdin, never argv; the hub classifies it and keeps no text.
+run_control PreToolUse '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_01ABC","tool_input":{"command":"cd /x && claude -p --model haiku \"hi\"","description":"run"}}' \
+  ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+assert_frozen_argv 'control session event --event tool-started --native-id native-h --tool-id toolu_01ABC'
+[[ "$(cat "$CAPTURE.cmdflag")" == 1 && "$(cat "$CAPTURE.stdin")" == 'cd /x && claude -p --model haiku "hi"' ]] \
+  && ok "a command naming a harness is forwarded on stdin" \
+  || fail "a command naming a harness is forwarded on stdin ($(cat "$CAPTURE.stdin"))"
+for payload in '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_02","tool_input":{"command":"ls -la"}}' \
+    '{"session_id":"native-h","tool_name":"Write","tool_use_id":"toolu_03","tool_input":{"file_path":"/p/brief.md","content":"codex exec x"}}' \
+    '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_04","tool_input":{"command":["codex","exec"]}}'; do
+  run_control PreToolUse "$payload" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+  if [[ -z "$(cat "$CAPTURE.cmdflag" 2>/dev/null)" && ! -s "$CAPTURE.stdin" && "$(captured)" != *--tool-id* ]]; then
+    ok "no harness named, no command forwarded (${payload:40:40})"
+  else
+    fail "no harness named, no command forwarded (${payload:40:40} -> $(captured))"
+  fi
+done
+
+# The Stop's list of running subagents, typed, bounded.
+run_control Stop '{"session_id":"native-h","stop_hook_active":false,"background_tasks":[{"id":"aefe3c0d59cb6530b","type":"subagent","status":"running","description":"bg","agent_type":"general-purpose"},{"id":"b1","type":"shell","status":"running"},{"id":"bad id","type":"subagent","status":"running"},{"id":"a2","type":"subagent","status":"completed","agent_type":"Plan"}]}' \
+  ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
+assert_frozen_argv 'control session event --event turn-stopped --native-id native-h --background-tasks 4 --subagents aefe3c0d59cb6530b=general-purpose'
+
+# A structured worker's hooks report its helpers only, and never carry a decision back.
+MANAGED_ENV=(ASHA_MANAGED_SESSION_ID="$HUB_ID" ASHA_MANAGED_GENERATION=1 ASHA_MANAGED_STATE_DIR=/invented/state ASHA_MANAGED_TURN_ID=t1)
+OUT="$(run_control SubagentStart '{"session_id":"native-w","agent_id":"a1","agent_type":"Explore"}' "${MANAGED_ENV[@]}" \
+  CONTROL_STUB_OUTPUT='{"decision":"block","reason":"close request"}')"
+[[ "$OUT" == '{}' ]] && ok "a structured worker's helper event answers the harmless object" || fail "structured helper answer ($OUT)"
+assert_frozen_argv 'control session event --event subagent-started --native-id native-w --agent-id a1 --agent-type Explore'
+run_control PreToolUse '{"session_id":"native-w","tool_name":"Bash","tool_use_id":"toolu_9","tool_input":{"command":"opencode run hi"}}' "${MANAGED_ENV[@]}" >/dev/null
+assert_frozen_argv 'control session event --event tool-started --native-id native-w --tool-id toolu_9'
+OUT="$(run_control Stop '{"session_id":"native-w","background_tasks":[]}' "${MANAGED_ENV[@]}" CONTROL_STUB_OUTPUT="$CLOSE_DECISION")"
+assert_frozen_argv 'control session event --event turn-stopped --native-id native-w --subagents none'
+[[ "$OUT" == '{}' ]] && ok "a structured worker's Stop never relays a close decision" || fail "structured Stop relayed ($OUT)"
+MANAGED_QUIET=1
+for pair in 'PreToolUse {"session_id":"native-w","tool_name":"Bash","tool_input":{"command":"ls"}}' \
+    'Stop {"session_id":"native-w"}' 'UserPromptSubmit {"session_id":"native-w"}' 'SessionStart {"session_id":"native-w"}' \
+    'PostToolUse {"session_id":"native-w"}' 'PermissionRequest {"session_id":"native-w"}' 'SessionEnd {"session_id":"native-w"}'; do
+  OUT="$(run_control "${pair%% *}" "${pair#* }" "${MANAGED_ENV[@]}")"
+  [[ "$OUT" == '{}' && ! -e "$CAPTURE" ]] || { MANAGED_QUIET=0; fail "structured worker forwards nothing else (${pair%% *} -> $(captured))"; }
+done
+[[ $MANAGED_QUIET -eq 0 ]] || ok "a structured worker forwards nothing but helper evidence"
 
 echo "test-session-hub-hooks: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

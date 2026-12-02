@@ -597,7 +597,7 @@ event_count="$(asha_hook_event_count)"
 [[ "$hook_count" -ge 7 ]] \
   && ok "at least 7 asha-tagged hook entries registered ($hook_count)" \
   || fail "at least 7 asha-tagged hook entries registered (got $hook_count)"
-assert_eq "asha hooks span all nine registered events" "9" "$event_count"
+assert_eq "asha hooks span all eleven registered events" "11" "$event_count"
 # #129: a Claude terminal prompt must reach Control as needs-input, as on Codex.
 jq -e '.hooks.PermissionRequest[]?.hooks[]?
     | select((.source // "") | startswith("asha:"))
@@ -611,6 +611,15 @@ jq -e '.hooks.PostToolUseFailure[]?.hooks[]?
     "$SANDBOX/.claude/settings.json" >/dev/null \
   && ok "Claude failed-tool callbacks reach the Control bridge" \
   || fail "Claude failed-tool callbacks reach the Control bridge"
+# #3: Claude's own subagents starting and ending reach Control.
+for native in SubagentStart SubagentStop; do
+  jq -e --arg native "$native" '.hooks[$native][]?.hooks[]?
+      | select((.source // "") | startswith("asha:"))
+      | select((.command // "") | endswith("control-event.sh " + $native))' \
+      "$SANDBOX/.claude/settings.json" >/dev/null \
+    && ok "Claude $native reaches the Control bridge" \
+    || fail "Claude $native reaches the Control bridge"
+done
 
 # ---------------------------------------------------------------------------
 # Test 3: a Codex failure does not abort Claude, Copilot, or OpenCode

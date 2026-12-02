@@ -1003,6 +1003,13 @@ jq -e '.hooks.PostToolUseFailure[] | select(._asha_harnesses == ["claude"])
 jq -e '.hooks.StopFailure[] | select(._asha_harnesses == ["claude"])
     | any(.hooks[]?; (.command // "") | endswith("control-event.sh StopFailure"))' "$HOOKS" >/dev/null 2>&1 \
   || CONTROL_REACHABLE=0
+# #3: Claude's own subagents starting and ending. Claude only: Codex 0.172 has
+# the same events, but their Control path is not live-proven.
+for native in SubagentStart SubagentStop; do
+  jq -e --arg native "$native" '.hooks[$native][] | select(._asha_harnesses == ["claude"])
+      | any(.hooks[]?; (.command // "") | endswith("control-event.sh " + $native))' "$HOOKS" >/dev/null 2>&1 \
+    || CONTROL_REACHABLE=0
+done
 [[ $CONTROL_REACHABLE -eq 1 ]] \
   && ok "Control event handler is reachable from every registered native event" \
   || fail "Control event handler is reachable from every registered native event"
@@ -1069,6 +1076,8 @@ CODEX_RENDER="$(_codex_emit_hooks_for_plugin \
    && "$CODEX_RENDER" == *"control-event.sh Stop"* \
    && "$CODEX_RENDER" == *"verify-pass-complete.sh"* \
    && "$CODEX_RENDER" != *"control-event.sh SessionEnd"* \
+   && "$CODEX_RENDER" != *"control-event.sh Subagent"* \
+   && "$CODEX_RENDER" != *"[[hooks.SubagentStart]]"* \
    && "$CODEX_RENDER" == *"[[hooks.PermissionRequest]]"* \
    && "$CODEX_RENDER" == *"[[hooks.Stop]]"* \
    && "$CODEX_RENDER" != *"[[hooks.SessionEnd]]"* ]] \
