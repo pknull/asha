@@ -6,11 +6,12 @@ record (model, credits, how it ended) is covered in test_control_copilot_record.
 import base64
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lib.control.rooms import RoomError, room_launch_argv, room_tmux_argv
 from lib.control.session_wait import states_of
 from lib.control.store import StoreError
-from tests.python.test_control_copilot_record import said, shutdown, start, usage, write_record
+from tests.python.test_control_copilot_record import error, said, shutdown, start, usage, write_record
 from tests.python.test_control_session_closure import ClosureFixture
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -143,16 +144,89 @@ class CopilotWorkerHubTests(ClosureFixture):
 
     def test_an_ended_run_resumes_whatever_its_outcome(self):
         # An exited, failed, budget-exhausted or asking run is stopped by the resume itself.
-        for index, report in enumerate((None, 'needs-input')):
-            with self.subTest(report=report):
+        cases = (('exited', [start(), usage(1), said('Done.'), shutdown(credits=1)], None),
+                 ('failed', [start(), usage(1), error('rate_limit', 'Rate limited.'), shutdown()], None),
+                 ('budget-exhausted', [start(cap=30), usage(28), shutdown(credits=28)], None),
+                 ('needs-input', [start(), usage(1), shutdown(credits=1)], 'needs-input'))
+        for index, (activity, events, report) in enumerate(cases):
+            with self.subTest(activity=activity):
                 self.tmux.dead = False
-                sid = self.launch(harness='copilot', session_id=f'55555555-0000-4000-8000-00000000000{index}')['session_id']
+                row = self.launch(harness='copilot', max_credits=30,
+                                  session_id=f'55555555-0000-4000-8000-00000000000{index}')
+                sid = row['session_id']
+                write_record(self.root / 'copilot-home', row['copilot_session_id'], events)
                 if report:
                     with self.acting_as(sid):
                         self.hub.report(state=report, body='Which branch?')
                 self.tmux.dead = True
-                self.assertNotEqual(self.hub.show(sid)['activity'], 'exited')
+                self.assertEqual(self.hub.show(sid)['activity'], activity)
                 self.assertEqual(self.hub.resume(sid, prompt='Use main')['lifecycle'], 'open')
+
+    def test_resuming_a_stopped_or_closed_worker_stops_nothing_again(self):
+        for index, final in enumerate(('stopped', 'closed')):
+            with self.subTest(final=final):
+                self.tmux.dead = False
+                sid = self.launch(harness='copilot', session_id=f'66666666-0000-4000-8000-00000000000{index}')['session_id']
+                self.tmux.dead = True
+                if final == 'stopped':
+                    self.hub.stop(sid)
+                else:
+                    self.hub.close(sid, wait=1)
+                self.assertEqual(self.hub.get(sid)['lifecycle'], final)
+                with mock.patch.object(self.hub, '_stop', wraps=self.hub._stop) as stop:
+                    self.assertEqual(self.hub.resume(sid, prompt='Continue')['lifecycle'], 'open')
+                stop.assert_not_called()
+
+    def test_a_resume_after_a_question_briefs_that_question(self):
+        row = self.launch(harness='copilot', max_credits=40)
+        sid = row['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state='needs-input', body='Which branch should I use?')
+        self.tmux.dead = True
+        self.hub.resume(sid, prompt='Use main')
+        argv = self.tmux.respawned[-1][1]
+        brief = base64.b64decode(argv[argv.index(LAUNCHER) - 1]).decode()
+        self.assertIn('Which branch should I use?', brief)
+        self.assertLess(brief.index('Which branch should I use?'), brief.index('Use main'))
+
+    def test_an_exited_worker_from_before_credit_caps_is_refused_untouched(self):
+        row = self.launch(harness='copilot')
+        sid = row['session_id']
+        self.hub._update(sid, spec={k: v for k, v in row['spec'].items() if k != 'max_credits'})
+        self.tmux.dead = True
+        with mock.patch.object(self.hub, '_stop', wraps=self.hub._stop) as stop, \
+                self.assertRaisesRegex(StoreError, 'predates'):
+            self.hub.resume(sid, prompt='Continue')
+        stop.assert_not_called()
+        self.assertEqual(self.hub.get(sid)['lifecycle'], 'open')
+
+    # Other sessions resume as before.
+
+    def test_another_worker_with_a_dead_pane_and_a_report_is_still_refused(self):
+        sid = self.launch(harness='claude')['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state='finished', body='Done')
+        self.tmux.dead = True
+        with self.assertRaisesRegex(StoreError, 'stop the previous session'):
+            self.hub.resume(sid, prompt='Continue')
+
+    def test_a_copilot_room_resumes_as_before(self):
+        sid = self.launch(harness='copilot', profile='room')['session_id']
+        self.tmux.dead = True
+        self.hub.stop(sid)
+        self.tmux.dead = False
+        self.assertEqual(self.hub.resume(sid, prompt='Continue')['lifecycle'], 'open')
+        self.assertEqual(self.copilot_args()[0], '--interactive')
+
+    def test_a_copilot_room_with_a_hook_bound_id_still_refuses_native_resume(self):
+        row = self.launch(harness='copilot', profile='room')
+        sid = row['session_id']
+        with self.acting_as(sid):
+            self.hub.observe('session-start', native_id=NATIVE, cwd=str(self.project))
+        self.tmux.dead = True
+        self.hub.stop(sid)
+        with self.assertRaisesRegex(StoreError, 'native resume unavailable'):
+            self.hub.resume(sid, prompt='Continue')
 
     def test_a_copilot_worker_from_before_credit_caps_cannot_resume(self):
         row = self.launch(harness='copilot')

@@ -237,16 +237,18 @@ applies 100 when it is omitted). A Copilot worker is one prompt-mode run
   90% of the cap, where Copilot's last call runs without tools and the work
   stops short; `needs-input` with the worker's question when it reported one
   and stopped (a question outranks a reached cap); or `exited`, with no
-  report: read `last_said`. A typed failure outranks a finished report, so
-  `--until finished` never matches a failed run. While the pane lives the row
-  reads `working`.
+  report: read `last_said`. Copilot's own typed failure outranks a report, so
+  `--until finished` never matches such a run; a missing or unfinished record
+  does not. The overview counts an asking worker among those needing input.
+  While the pane lives the row reads `working`.
 - Nothing can answer it mid-run: a blocked worker reports needs-input and
   exits. Answer with `session resume ID --prompt TEXT`: the resume is a new
-  run under the same cap, briefed with the previous assignment, never
-  Copilot's own session resume. A worker launched before credit caps cannot be
-  resumed: launch a new one. A close never types into its pane: an exited run
-  closes at once, a running one is terminated, unsaved, after the close's
-  bounded wait.
+  run under the same cap, never Copilot's own session resume, briefed with the
+  launch assignment, the last reported result, the question and your answer.
+  It carries no earlier continuation: restate any that still apply. A worker
+  launched before credit caps cannot be resumed: launch a new one. A close
+  never types into its pane: an exited run closes at once, a running one is
+  terminated, unsaved, after the close's bounded wait.
 - The cap is Copilot's own: 30 credits at least, and the run stops near 90% of
   it.
 - A run that hangs reads `working` with nothing to show it stalled: give

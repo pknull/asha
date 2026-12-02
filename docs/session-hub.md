@@ -371,20 +371,24 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
   | a `session.error` the run did not carry on past | `failed`, category from `errorType`: `rate_limit` is `quota`; `quota` (HTTP 402, the premium allowance) is `billing`; `authentication` and `authorization` are `authentication`; `session_limits` is `native-budget`; any other (a refused model is a `query` error) is `provider` |
   | credits at 90% of the cap or more, no finished or needs-input report | `budget-exhausted` (`native-budget`) |
   | `error` shutdown | `failed`, `provider` |
-  | no record, no shutdown, or an unreadable record | `failed`, `transport` |
+  | no record, no shutdown, or an unreadable record, with no report | `failed`, `transport` |
 
   `failure` carries `kind`, `category`, `reason` and `retry_condition`, the
   recovery guidance for that category. At 90% of the cap Copilot runs its next
   call without tools and stops, so that work stops short. An error followed by
-  another model call is one the run carried on past, not its outcome. A typed
-  failure outranks any report, so `session wait --until finished` never
-  matches a failed run; a reached cap does not outrank a finished or
-  needs-input report.
-- **Resume.** `session resume ID --prompt TEXT` stops an ended run and starts a
-  new run under the same cap, briefed with the previous assignment and the
-  continuation. It never asks Copilot to resume its own session, even when
-  Asha's hooks bound that session's ID. A Copilot worker launched before
-  credit caps has no cap to reuse and is refused: launch a new session.
+  another model call is one the run carried on past, not its outcome. Only
+  Copilot's own typed failure (a session error or an error shutdown) outranks
+  a report, so `session wait --until finished` never matches such a run; a
+  reached cap, or a record that is missing, unfinished or unreadable, does not
+  outrank a finished or needs-input report.
+- **Resume.** `session resume ID --prompt TEXT` stops an ended run (one
+  already stopped or closed is not stopped again) and starts a new run under
+  the same cap. Its brief carries the launch assignment, the last reported
+  result, the question the previous run stopped on, and the continuation;
+  earlier continuations are not carried, so restate any that still apply. It
+  never asks Copilot to resume its own session, even when Asha's hooks bound
+  that session's ID. A Copilot worker launched before credit caps has no cap
+  to reuse and is refused, untouched: launch a new session.
 - **Model and credits.** The record's `usage.model` enters
   `selection_reported` (provenance `reported`); a run in which no model
   answered, such as a refused model, stays `requested`. `usage.credits` holds

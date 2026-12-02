@@ -797,7 +797,10 @@ class Hub:
             row['last_said'] = stored['last_said']
         outcome = stored.get('outcome')
         reported = (report_of(row) or {}).get('state')
-        if outcome is None or (outcome['kind'] == 'cap' and reported in {'finished', 'needs-input'}):
+        # Only Copilot's own typed failure outranks a report: a reached cap does
+        # not, nor does a record that is missing, unfinished or unreadable.
+        if outcome is None or (outcome['kind'] in {'cap', 'missing', 'incomplete', 'unreadable'}
+                               and reported in {'finished', 'needs-input'}):
             return fresh
         from .provider_recovery import GUIDANCE
         row['failure'] = dict(outcome, retry_condition=GUIDANCE[outcome['category']])
@@ -1363,28 +1366,35 @@ class Hub:
             self._update(sid, lifecycle='open')
             self._wake_structured(sid)
             return self.show(sid)
+        if row['harness'] == 'copilot' and row['profile'] == 'worker' and not one_shot(row):
+            raise StoreError('this Copilot worker predates unattended prompt-mode runs; launch a new session')
         if row['lifecycle'] in {'starting', 'interrupted'}:
             ended = True
         else:
             shown = self.show(sid)
             # An unattended Copilot run that ended reads exited, finished, failed,
             # budget-exhausted or asking: each is over, so the resume stops it.
-            ended = shown['activity'] == 'exited' or (one_shot(row) and shown['process_state'] == 'ended')
+            # One already stopped or closed is not stopped again.
+            ended = shown['activity'] == 'exited' or (one_shot(row) and row['lifecycle'] not in {'stopped', 'closed'}
+                                                      and shown['process_state'] == 'ended')
         if ended:
             self._stop(row, close=False)
             row = self.get(sid)
         if row['lifecycle'] not in {'stopped', 'closed'}:
             raise StoreError('stop the previous session before resuming')
-        if row['harness'] == 'copilot' and row['profile'] == 'worker' and not one_shot(row):
-            raise StoreError('this Copilot worker predates unattended prompt-mode runs; launch a new session')
         # Each Copilot worker run is a new Copilot session: the ID its hooks
         # reported is never resumed, and the previous assignment goes in the brief.
         native = None if one_shot(row) else row['native_id']
         if native and row['harness'] not in {'claude', 'codex', 'pi'}:
             raise StoreError('native resume unavailable for this harness; launch a new conversation')
         if not native:
+            # A Copilot worker's new run starts with no memory of the last: give it
+            # the question the last run stopped on, which the continuation answers.
+            asked = report_of(row) or {}
+            question = asked.get('text') if one_shot(row) and asked.get('state') == 'needs-input' else None
             prompt = ('Previous assignment:\n' + row['prompt'] +
                       ('\nPrevious reported result:\n' + row['result'] if row.get('result') else '') +
+                      ('\nThe previous run stopped to ask:\n' + question if question else '') +
                       '\nOperator continuation:\n' + prompt)
         row = self._update(sid, lifecycle='starting', room_id=str(uuid.uuid4()), native_id=native,
                            room_history=row.get('room_history', []) + [row['room_id']],

@@ -105,7 +105,7 @@ def overview(config, *, env=None, tmux=None, include_closed=False, tmux_errors=(
     rows.sort(key=lambda row: {'current': 0, 'ended': 1, 'history': 2}[row['group']])
     complete = page['complete'] and not errors
     return {'contract': 'asha.hub-sessions.v1', 'rows': rows, 'complete': complete,
-            'errors': errors, 'summary': f"{sum(r['group'] == 'current' for r in rows)} current; {sum(r['group'] == 'ended' for r in rows)} ended; {sum(r['activity'] == 'needs-input' and r['group'] == 'current' for r in rows)} need input"
+            'errors': errors, 'summary': f"{sum(r['group'] == 'current' for r in rows)} current; {sum(r['group'] == 'ended' for r in rows)} ended; {sum(r['activity'] == 'needs-input' and r['group'] in {'current', 'ended'} for r in rows)} need input"
             + (' (partial observation)' if not complete else '')}
 
 

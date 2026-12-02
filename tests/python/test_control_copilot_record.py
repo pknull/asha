@@ -7,8 +7,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from lib.control import session_usage
+from lib.control import copilot_record, session_usage
 from lib.control.session_wait import states_of
 from tests.python.test_control_session_closure import ClosureFixture
 
@@ -271,6 +272,82 @@ class CopilotRunOutcomeTests(ClosureFixture):
                      [start(), usage(1), said('Done.'), shutdown(credits=1)])
         self.assertEqual(self.hub.show(sid)['failure']['category'], 'quota')
 
+    def test_a_shut_down_record_is_stored_before_the_pane_is_seen(self):
+        row = self.launch(harness='copilot', model=MODEL)
+        sid = row['session_id']
+        write_record(self.copilot_home, row['copilot_session_id'],
+                     [start(), usage(1), error('rate_limit', 'Rate limited.'), shutdown()])
+        self.assert_failed(self.hidden(sid), 'failed', 'quota', 'Rate limited.')
+        self.assertEqual(self.hub.get(sid)['copilot_outcome']['outcome']['category'], 'quota')
+
+    def test_a_pane_seen_dead_stores_an_unfinished_record(self):
+        row = self.launch(harness='copilot', model=MODEL)
+        sid = row['session_id']
+        write_record(self.copilot_home, row['copilot_session_id'], [start(), usage(1)])
+        self.tmux.dead = True
+        self.assert_failed(self.hub.show(sid), 'failed', 'transport', 'did not shut down')
+        self.assertEqual(self.hub.get(sid)['copilot_outcome']['outcome']['kind'], 'incomplete')
+
+    def test_a_standing_question_never_outlives_a_stop(self):
+        row = self.launch(harness='copilot', model=MODEL)
+        sid = row['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state='needs-input', body='Which branch should I use?')
+        write_record(self.copilot_home, row['copilot_session_id'], [start(), usage(1), shutdown(credits=1)])
+        self.tmux.dead = True
+        self.hub.stop(sid)
+        self.assertNotIn('needs-input', states_of(self.hub.show(sid)))
+
+    def test_the_overview_counts_an_ended_worker_that_is_asking(self):
+        from lib.control.hub_cli import overview
+        row = self.launch(harness='copilot', model=MODEL)
+        sid = row['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state='needs-input', body='Which branch should I use?')
+        write_record(self.copilot_home, row['copilot_session_id'], [start(), usage(1), shutdown(credits=1)])
+        self.tmux.dead = True
+        self.assertEqual(self.hub.show(sid)['activity'], 'needs-input')
+        page = overview(self.config, env=self.hub.env, tmux=self.tmux)
+        self.assertIn('1 need input', page['summary'])
+
+    def test_only_a_copilot_worker_reads_asking_after_its_pane_exits(self):
+        sid = self.launch(harness='claude')['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state='needs-input', body='Which branch should I use?')
+        self.tmux.dead = True
+        self.assertEqual(self.hub.show(sid)['activity'], 'exited')
+
+    def test_an_out_of_range_record_never_breaks_the_list(self):
+        # No real record holds these; a corrupt one must still leave the list readable.
+        huge = 10 ** 400
+        cases = {
+            'credits': ([start(cap=30), usage(1), {'type': 'session.shutdown',
+                                                   'data': {'shutdownType': 'routine', 'totalNanoAiu': huge}}], ''),
+            'cap': ([start(cap=huge), usage(1), shutdown(credits=1)], ''),
+            'tokens': ([start(), {'type': 'session.usage_record', 'data': {'usage': {
+                'inputTokens': huge, 'cacheReadTokens': huge, 'outputTokens': huge}}}, shutdown(credits=1)], ''),
+            'nesting': ([start(), error('rate_limit', 'Rate limited.'), shutdown()],
+                        '{"type": "session.error", "data": ' + '[' * 100000 + ']' * 100000 + '}\n'),
+        }
+        for label, (events, raw) in cases.items():
+            with self.subTest(case=label):
+                self.tmux.dead = False
+                row = self.launch(harness='copilot', model=MODEL)
+                write_record(self.copilot_home, row['copilot_session_id'], events)
+                with open(self.copilot_home / 'session-state' / row['copilot_session_id'] / 'events.jsonl', 'a') as handle:
+                    handle.write(raw)
+                self.tmux.dead = True
+                shown = self.hub.show(row['session_id'])
+                expected = ('failed', 'quota') if label == 'nesting' else ('exited', None)
+                self.assertEqual((shown['activity'], (shown['failure'] or {}).get('category')), expected)
+                self.assertIn(row['session_id'], [item['session_id'] for item in self.hub.list()['rows']])
+
+    def test_an_error_message_that_is_not_text_reads_as_none(self):
+        shown = self.ended([start(), {'type': 'session.error', 'data': {'errorType': 'rate_limit',
+                                                                        'message': [['nested']]}}, shutdown()])
+        self.assert_failed(shown, 'failed', 'quota', 'no message')
+        self.assertNotIn('nested', shown['reason'])
+
     def test_no_session_record_is_never_stored(self):
         row = self.launch(harness='copilot', model=MODEL)
         sid = row['session_id']
@@ -303,6 +380,37 @@ class CopilotRunOutcomeTests(ClosureFixture):
     def test_a_crash_shutdown_reads_failed_provider(self):
         shown = self.ended([start(), usage(1), shutdown(kind='error', credits=1)])
         self.assert_failed(shown, 'failed', 'provider', 'Copilot')
+
+    def test_a_crash_shutdown_outranks_a_finished_report(self):
+        shown = self.ended([start(), usage(1), shutdown(kind='error', credits=1)], report='Done')
+        self.assert_failed(shown, 'failed', 'provider', 'Copilot')
+        self.assertNotIn('finished', states_of(shown))
+
+    # Only Copilot's own typed failure outranks a report: a missing, unfinished
+    # or unreadable record says nothing about how the work went.
+
+    def test_a_finished_report_outranks_a_record_that_says_nothing(self):
+        for label, events in (('missing', None), ('unfinished', [start(), usage(1)])):
+            with self.subTest(record=label):
+                shown = self.ended(events, report='Done')
+                self.assertEqual((shown['activity'], shown['failure']), ('finished', None))
+                self.assertIn('finished', states_of(shown))
+
+    def test_an_unreadable_record_never_hides_a_finished_report(self):
+        with mock.patch.object(copilot_record, 'summarize', side_effect=copilot_record.Unreadable('read timed out')):
+            shown = self.ended([start(), usage(1), shutdown(credits=1)], report='Done')
+        self.assertEqual((shown['activity'], shown['failure']), ('finished', None))
+        self.assertIn('finished', states_of(shown))
+
+    def test_a_question_outranks_a_missing_record(self):
+        row = self.launch(harness='copilot', model=MODEL)
+        sid = row['session_id']
+        with self.acting_as(sid):
+            self.hub.report(state='needs-input', body='Which branch should I use?')
+        self.tmux.dead = True
+        shown = self.hub.show(sid)
+        self.assertEqual((shown['activity'], shown['failure']), ('needs-input', None))
+        self.assertIn('needs-input', states_of(shown))
 
     def test_no_session_record_reads_failed_transport(self):
         self.assert_failed(self.ended(None), 'failed', 'transport', 'no session record')

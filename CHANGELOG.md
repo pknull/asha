@@ -20,11 +20,13 @@
   `provider`), credits at 90% of the cap `budget-exhausted`, a missing,
   unfinished or unreadable record `failed` `transport`, a clean exit
   `finished` or `exited`, and a run that reported a question `needs-input`.
-  A typed failure outranks any report. The outcome is stored once the pane
-  was seen dead or the record shut down. A close never types into the pane.
+  Only Copilot's own typed failure outranks a report. The outcome is stored
+  once the pane was seen dead or the record shut down. A close never types
+  into the pane, and the overview counts an asking worker as needing input.
 - A resume of a Copilot worker starts a new run under the same cap, briefed
-  with the previous assignment, never Copilot's own session resume; a worker
-  launched before credit caps is refused.
+  with the launch assignment, the last result, the question it stopped on and
+  the continuation, never Copilot's own session resume; a worker launched
+  before credit caps is refused.
 - The operate-control skill's usage-limit fallback becomes: the other of Claude
   and Codex, then an unattended Copilot worker on `claude-sonnet-5.5` with a
   stated cap, then structured Pi (Keeper, 2026-12-01), on Pi's terms, and the

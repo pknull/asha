@@ -63,12 +63,17 @@ def _label(value):
     return None
 
 
+# No real record comes near these; a larger value is corrupt, and would overflow
+# the float arithmetic below.
+_MAX_COUNT = 10 ** 15
+
+
 def _count(value):
-    return value if type(value) is int and value >= 0 else 0
+    return value if type(value) is int and 0 <= value <= _MAX_COUNT else 0
 
 
 def _nano(value):
-    return value if type(value) in {int, float} and value >= 0 and value == value and value != float('inf') else None
+    return value if type(value) in {int, float} and 0 <= value <= _MAX_COUNT else None
 
 
 def summarize(path, *, deadline=None):
@@ -87,8 +92,8 @@ def summarize(path, *, deadline=None):
                 continue
             try:
                 event = json.loads(line)
-            except ValueError:
-                continue    # a torn final line while Copilot is writing
+            except (ValueError, RecursionError):
+                continue    # a torn final line while Copilot is writing, or a corrupt one
             data = event.get('data') if isinstance(event, dict) else None
             if not isinstance(data, dict):
                 continue
@@ -98,7 +103,7 @@ def summarize(path, *, deadline=None):
                 summary['effort'] = _label(data.get('reasoningEffort')) or summary['effort']
                 limits = data.get('sessionLimits')
                 cap = limits.get('maxAiCredits') if isinstance(limits, dict) else None
-                summary['cap'] = cap if type(cap) is int and cap > 0 else None
+                summary['cap'] = cap if type(cap) is int and 0 < cap <= _MAX_COUNT else None
             elif kind == 'session.usage_record' and isinstance(data.get('usage'), dict):
                 usage = data['usage']
                 total = _count(usage.get('inputTokens'))
@@ -120,9 +125,10 @@ def summarize(path, *, deadline=None):
                 if isinstance(content, str) and content.strip():
                     summary['last_said'] = content
             elif kind == 'session.error':
+                message = data.get('message')
                 summary['error'] = {'type': _label(data.get('errorType')) or 'unknown',
                                     'code': _label(data.get('errorCode')),
-                                    'message': str(data.get('message') or '')[:1000]}
+                                    'message': message[:1000] if isinstance(message, str) else ''}
             elif kind == 'session.shutdown':
                 shutdown_type = _label(data.get('shutdownType'))
                 summary['shutdown'] = shutdown_type if shutdown_type in {'routine', 'error'} else 'unknown'
