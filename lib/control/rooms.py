@@ -781,6 +781,7 @@ def open_room(
     hub_generation: int = 1, resume_id: str | None = None,
     selection: Mapping[str, str] | None = None,
     max_credits: int | None = None, native_id: str | None = None,
+    copilot_home: str | None = None,
 ) -> dict[str, Any]:
     if profile not in {"worker", "room"}:
         raise RoomError("invalid project session profile")
@@ -841,6 +842,9 @@ def open_room(
                     "ASHA_HUB_GENERATION": str(hub_generation)} if hub_session_id else {}),
                 "ASHA_ORCHESTRATOR_STANCE": "0", ROOM_ENV: identity,
                 command_key: harness_command,
+                # An unattended Copilot worker writes its record where the hub will read it,
+                # whatever environment an already running tmux server holds.
+                **({"COPILOT_HOME": copilot_home} if copilot_home else {}),
             },
             holder_argv=["sleep", "3600"],
             session_options={SESSION_ROOM_OPTION: identity},

@@ -333,7 +333,10 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
 - **Session ID.** The run gets a fresh UUID, passed as `--session-id`, stored as
   `copilot_session_id` and added to `native_ids`, so the hub reads that run's
   own record: `$COPILOT_HOME` (default `~/.copilot`)
-  `/session-state/<id>/events.jsonl`.
+  `/session-state/<id>/events.jsonl`. The launch resolves that home once,
+  stores it as `copilot_home` and passes it to the pane as `COPILOT_HOME`; every
+  later read (outcome, usage) uses the stored value, never the reader's
+  environment. A relative `COPILOT_HOME` is refused at launch.
 - **Brief.** The hub appends a short note to the assignment: this is one
   non-interactive run under a credit cap, what is approved and what is
   refused, and that a blocked worker reports needs-input and stops.
@@ -357,33 +360,44 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
   prompt-mode run in progress`), with no hook needed. The pane ends with the
   run, so `session wait ID --until finished,failed,ended` returns. The hub then
   reads the record, from typed fields only, and shows the run's last assistant
-  message as `last_said` (redacted like a Stop's). It stores the outcome on the
-  row once the pane has been seen dead or the record shows a shutdown; a run
-  with no record and no report reads `failed` (`transport`) but is never
-  stored, so a record that appears later still counts. Nothing is read while
-  the run is starting.
+  message as `last_said` (redacted like a Stop's). Nothing is read while the
+  run is starting. One rule decides the outcome:
 
-  | Record | Row |
-  | --- | --- |
-  | routine shutdown, worker reported finished | `finished` |
-  | worker reported needs-input, then exited | `needs-input` with its question (next step `Ended asking: launch a new job to answer`) |
-  | routine shutdown, no report | `exited` (`ended`) |
-  | a `session.error` the run did not carry on past | `failed`, category from `errorType`: `rate_limit` is `quota`; `quota` (HTTP 402, the premium allowance) is `billing`; `authentication` and `authorization` are `authentication`; `session_limits` is `native-budget`; any other (a refused model is a `query` error) is `provider` |
-  | credits at 90% of the cap or more, no finished or needs-input report | `budget-exhausted` (`native-budget`) |
-  | `error` shutdown | `failed`, `provider` |
-  | no record, no shutdown, or an unreadable record, with no report | `failed`, `transport` |
+  1. **An error is never forgiven.** Any `session.error`, an `error`
+     shutdown, or any error or shutdown event that cannot be decoded (wrong
+     type, missing fields, a torn line) reads `failed`, whatever follows it (a
+     later model call, a replayed event, a routine shutdown) and whatever the
+     worker reported, so `session wait --until finished` does not match it. The
+     category is the first error that decodes: `rate_limit` is `quota`; `quota`
+     (HTTP 402, the premium allowance) is `billing`; `authentication` and
+     `authorization` are `authentication`; `session_limits` is `native-budget`;
+     any other (a refused model is a `query` error) is `provider`; an `error`
+     shutdown alone is `provider`; none that decodes is `transport`.
+  2. **Otherwise the worker's report decides** (the Keeper, 2026-12-02: "if the
+     report signifies it was finished it can turn that over as finished"): a
+     finished report reads `finished`, even when the credit cap was nearly or
+     fully used, and a needs-input report reads `needs-input` with its question
+     (next step `Ended asking: launch a new job to answer`). A missing,
+     unfinished or unreadable record says nothing against a report.
+  3. **With no report the run failed.** `budget-exhausted` (`native-budget`)
+     when the unrounded credits used reach 90% of the cap (compared in exact
+     units; the display rounds), else `failed` `transport`: no record, an
+     unreadable record, no shutdown, or a clean shutdown with nothing reported.
+     At 90% Copilot runs its next call without tools and stops, so that work
+     stops short.
 
-  `failure` carries `kind`, `category`, `reason` and `retry_condition`, the
-  recovery guidance for that category. At 90% of the cap Copilot runs its next
-  call without tools and stops, so that work stops short. An error followed by
-  another model call is one the run carried on past, not its outcome. Only
-  Copilot's own typed failure (a session error or an error shutdown) outranks
-  a report, so `session wait --until finished` does not match a run whose
-  record shows one. A reached cap, or a record that is missing, unfinished or
-  unreadable, does not outrank a finished or needs-input report: a worker that
-  reported finished and was then killed reads `finished` (its stored outcome
-  keeps `incomplete`), and a read that fails once says nothing, so the report
-  stands until a later read.
+  `failure` carries `kind`, `category`, `reason` and `retry_condition`. Because
+  these workers are never resumed, `retry_condition` ends in launching a new
+  job that carries the retained context, never in resuming. The outcome is
+  stored once, on the row, only when the hub reads the process as ended and the
+  record is complete (it holds its shutdown), by a write that does nothing if an
+  outcome is already stored: two readers, or a reader that read earlier, cannot
+  change it. A record that never completes (killed, no shutdown) is shown on
+  every read and never stored. The outcome survives close and stop: a closed or
+  stopped row keeps `failed` or `budget-exhausted`, its category, and the
+  `failed` that `session wait` matches. A stopped or closed row whose run ended
+  without a report reads `stopped` or `closed` instead (the stop accounts for
+  it); errors and a reached cap still show.
 - **No resume.** `session resume ID` on a Copilot worker is refused with
   `an unattended Copilot worker cannot be resumed; launch a new job instead`,
   and nothing about the session changes. A worker that stops to ask reads

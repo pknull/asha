@@ -235,18 +235,20 @@ applies 100 when it is omitted). A Copilot worker is one prompt-mode run
   `billing`, `authentication`, `provider`, or `transport` when the run left no
   clean record and no report); `budget-exhausted` (`native-budget`) when the
   credits reached 90% of the cap, where Copilot's last call runs without tools
-  and the work stops short; `needs-input` with the worker's question when it
-  reported one and stopped (a question outranks a reached cap); or `exited`,
-  with no report: read `last_said`. Copilot's own typed failure outranks a
-  report, so `--until finished` does not match a run whose record shows one; a
-  missing, unfinished or unreadable record does not outrank it, so a worker
-  that reported finished and was then killed reads `finished`. The overview
-  counts an asking worker among those needing input. While the pane lives the
-  row reads `working`.
+  and the work stops short; or `needs-input` with the worker's question when
+  it reported one and stopped. One rule: any error in Copilot's record fails
+  the run whatever follows it or the worker reported, so `--until finished`
+  does not match one; otherwise the worker's own report decides, and a finished
+  report reads `finished` even when the cap was nearly used; with no report the
+  run is `failed` (`budget-exhausted` at 90% of the cap, else `transport`):
+  read `last_said`. The failure survives a close or stop. The overview counts
+  an asking worker among those needing input. While the pane lives the row
+  reads `working`.
 - Nothing can answer it mid-run, and it cannot be resumed (`session resume`
   is refused and changes nothing): a blocked worker reports needs-input and
   exits, and the row reads `needs-input` with its question. Answer by launching
-  a new job whose brief carries the assignment, the question and your answer.
+  a new job whose brief carries the assignment, the question and your answer;
+  a failed run's `retry_condition` says the same, never to resume.
   A close never types into its pane: an exited run closes at once, a running
   one is terminated, unsaved, after the close's bounded wait.
 - The cap is Copilot's own: 30 credits at least, and the run stops near 90% of

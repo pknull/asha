@@ -512,6 +512,9 @@ class Hub:
             if type(max_credits) is not int or not COPILOT_MIN_CREDITS <= max_credits <= COPILOT_MAX_CREDITS:
                 raise StoreError(f'max credits must be an integer from {COPILOT_MIN_CREDITS} '
                                  f'through {COPILOT_MAX_CREDITS}')
+            from . import copilot_record
+            if not copilot_record.home(self.env).startswith('/'):
+                raise StoreError('COPILOT_HOME must be an absolute path')
         from .session_selection import normalize
         # Refused before any record, pane or process exists (#95), including
         # values the tmux transport could not carry into the Room pane.
@@ -565,9 +568,12 @@ class Hub:
         from . import session_guidance as guidance
         run = {}
         if one_shot(row):
-            # The run is one Copilot session whose record the hub reads by this ID.
+            # The run is one Copilot session whose record the hub reads by this ID, from the
+            # home the launch resolves here once, passes to the pane and every later read uses.
+            from . import copilot_record
             native = str(uuid.uuid4())
-            run = dict(copilot_session_id=native, native_ids=session_usage.remember(row, native))
+            run = dict(copilot_session_id=native, copilot_home=copilot_record.home(self.env),
+                       native_ids=session_usage.remember(row, native))
         row = self._update(row['session_id'], expected_generation=row['generation'], current_assignment=prompt,
                            assignment_epoch=str(uuid.uuid4()), **run)
         block, manifest = guidance.resolve(self, row, row.get('learning_ids'))
@@ -595,7 +601,8 @@ class Hub:
                       hub_generation=row['generation'], resume_id=row.get('native_id'),
                       selection=requested(row.get('spec')),
                       max_credits=row['spec']['max_credits'] if one_shot(row) else None,
-                      native_id=row['copilot_session_id'] if one_shot(row) else None)
+                      native_id=row['copilot_session_id'] if one_shot(row) else None,
+                      copilot_home=row['copilot_home'] if one_shot(row) else None)
         except BaseException as exc:
             self._update(row['session_id'], lifecycle='interrupted', reason=str(exc)[:1000])
             raise
@@ -719,15 +726,13 @@ class Hub:
             return row
         # A terminal pane reports no provider limit status (only a structured stream does).
         row['provider_warning'] = None
-        pane = None
         if row['lifecycle'] in {'closed', 'stopped'}:
             row.update(process_state='ended', observed='ended', activity=row['lifecycle'])
         else:
             row['process_state'] = 'unknown'
             try:
                 room = RoomStore(self.config).read(row['room_id'])
-                pane = _owned_state(room, self.tmux)
-                state, detail = pane
+                state, detail = _owned_state(room, self.tmux)
                 row['process_state'] = 'ended' if state in {'missing', 'ended'} else 'live' if state == 'open' else 'unknown'
                 if state == 'open' and one_shot(row):
                     # Prompt mode never waits for input: a live pane is a running worker.
@@ -741,12 +746,8 @@ class Hub:
                 row.update(observed='unknown', activity='unknown', reason=str(exc)[:1000])
         _present_axes(row)
         row['failure'] = None
-        if one_shot(row) and row['process_state'] == 'ended' and row['lifecycle'] not in {'closed', 'stopped', 'starting'}:
-            # A pane read as missing may only be unseen yet (a Room still
-            # creating it, a tmux sample taken before it existed); one read as
-            # dead has ended for certain.
-            seen_dead = pane is not None and pane[0] == 'ended'
-            refresh_usage = self._present_run_outcome(row, seen_dead=seen_dead) or refresh_usage
+        if one_shot(row) and row['process_state'] == 'ended' and row['lifecycle'] != 'starting':
+            refresh_usage = self._present_run_outcome(row) or refresh_usage
         with self.database() as db, db.transaction() as c:
             row['pending_messages'] = c.execute("SELECT COUNT(*) FROM hub_messages WHERE session_id=? AND state='queued'", (sid,)).fetchone()[0]
         row['capabilities'] = {'attach': 'native-terminal', 'send': 'queued-until-read',
@@ -755,58 +756,74 @@ class Hub:
         self._present_session(row, refresh_usage=refresh_usage)
         return row
 
-    def _present_run_outcome(self, row, *, seen_dead):
-        """Read an ended Copilot run's own record, show how it ended, and store that once it cannot change.
+    def _present_run_outcome(self, row):
+        """Show how an ended Copilot run went (``copilot_record.outcome``), whatever the row's lifecycle.
 
-        A typed session error or an error shutdown outranks any report; a cap
-        reached at 90%, or a record that is missing, unfinished or unreadable,
-        gives way to a finished or needs-input report; a clean exit without a
-        report stays exited. The outcome is
-        stored only from a record that shut down, or whose pane was seen dead
-        (``seen_dead``); a pane merely not found may be one not created yet.
-        Returns whether this call read the record, so the caller refreshes
-        usage alongside it.
+        The outcome is decided from the run's own record and the worker's
+        report, and stored once: only when the record is complete (it holds
+        its shutdown), by a write that does nothing if an outcome is already
+        stored. A record that never completes is shown on every read and never
+        stored. Returns whether this call read the record, so the caller
+        refreshes usage alongside it.
         """
-        stored = row.get('copilot_outcome') or {}
-        fresh = not stored
+        stored = row.get('copilot_outcome')
+        fresh = stored is None
         if fresh:
-            from . import copilot_record
-            path = copilot_record.locate(row.get('copilot_session_id'), self.env)
-            try:
-                summary = copilot_record.summarize(path) if path is not None and path.is_file() else None
-            except (OSError, copilot_record.Unreadable) as exc:
-                # Not stored: a later show reads again.
-                stored = dict(outcome=dict(kind='unreadable', category='transport',
-                                           reason='Copilot session record unreadable: ' + str(exc)[:200]))
-                fresh = False
-            else:
-                outcome = copilot_record.outcome(summary)
-                if outcome is not None:
-                    # A typed error's message is provider text: redacted like a Stop's last words.
-                    outcome = dict(outcome, reason=_said_text(outcome['reason']) or f"Copilot run failed ({outcome['kind']})")
-                said = _said_text(summary['last_said']) if summary and summary['last_said'] else None
-                stored = dict(outcome=outcome,
-                              last_said=dict(text=said, at=time.time()) if said else None)
-                if summary is not None and (summary['shutdown'] is not None or seen_dead):
-                    try:
-                        self._update(row['session_id'], expected_generation=row['generation'], copilot_outcome=stored,
-                                     **({'last_said': stored['last_said']} if stored['last_said'] else {}))
-                    except StoreError:
-                        pass    # best-effort: the shown row still carries it
+            stored, complete = self._decide_run_outcome(row)
+            if complete:
+                stored = self._store_outcome(row, stored)
         if stored.get('last_said'):
             row['last_said'] = stored['last_said']
         outcome = stored.get('outcome')
-        reported = (report_of(row) or {}).get('state')
-        # Only Copilot's own typed failure outranks a report: a reached cap does
-        # not, nor does a record that is missing, unfinished or unreadable.
-        if outcome is None or (outcome['kind'] in {'cap', 'missing', 'incomplete', 'unreadable'}
-                               and reported in {'finished', 'needs-input'}):
+        if outcome is None:
             return fresh
-        from .provider_recovery import GUIDANCE
-        row['failure'] = dict(outcome, retry_condition=GUIDANCE[outcome['category']])
+        from . import copilot_record
+        row['failure'] = dict(outcome, retry_condition=copilot_record.GUIDANCE[outcome['category']])
         # A finished report stays visible as reported_activity beside the failure.
         row.update(activity='budget-exhausted' if outcome['kind'] == 'cap' else 'failed', reason=outcome['reason'])
         return fresh
+
+    def _native_env(self, row):
+        """The environment to read a row's native records with: a Copilot worker's record is where its launch said."""
+        home = row.get('copilot_home')
+        return dict(self.env, COPILOT_HOME=home) if home else self.env
+
+    def _decide_run_outcome(self, row):
+        """``({outcome, last_said}, complete)`` from the run's record and the worker's report now."""
+        from . import copilot_record
+        path = copilot_record.locate(row.get('copilot_session_id'), self._native_env(row))
+        summary, unreadable = None, None
+        try:
+            if path is not None and path.is_file():
+                summary = copilot_record.summarize(path)
+        except (OSError, copilot_record.Unreadable) as exc:
+            unreadable = str(exc)
+        outcome = copilot_record.outcome(summary, (report_of(row) or {}).get('state'),
+                                         operator_ended=row['lifecycle'] in {'closed', 'stopped'}, unreadable=unreadable)
+        if outcome is not None:
+            # A typed error's message is provider text: redacted like a Stop's last words.
+            outcome = dict(outcome, reason=_said_text(outcome['reason']) or f"Copilot run failed ({outcome['kind']})")
+        said = _said_text(summary['last_said']) if summary and summary['last_said'] else None
+        return (dict(outcome=outcome, last_said=dict(text=said, at=time.time()) if said else None),
+                summary is not None and summary['shutdown'] is not None)
+
+    def _store_outcome(self, row, stored):
+        """Store ``stored`` unless an outcome already is; return the one that stands."""
+        try:
+            with self.database() as db, db.transaction(write=True) as c:
+                found = c.execute('SELECT payload FROM hub_sessions WHERE session_id=?', (row['session_id'],)).fetchone()
+                if found:
+                    current = json.loads(found[0])
+                    if current.get('copilot_outcome') is not None:
+                        return current['copilot_outcome']
+                    if current['generation'] == row['generation']:
+                        current['copilot_outcome'] = stored
+                        if stored['last_said']:
+                            current['last_said'] = stored['last_said']
+                        self._save(c, current)
+        except StoreError:
+            pass    # best-effort: the shown row still carries it
+        return stored
 
     def _present_session(self, row, *, refresh_usage=False, native_ids=None):
         from .session_presentation import present
@@ -843,7 +860,7 @@ class Hub:
         from .session_selection import record_reported
         previous = row.get('usage')
         try:
-            usage = session_usage.read(row['harness'], native_ids, env=self.env, previous=previous)
+            usage = session_usage.read(row['harness'], native_ids, env=self._native_env(row), previous=previous)
         except Exception as exc:  # noqa: BLE001 - a reader defect must never block a close
             usage = session_usage.unknown(row['harness'], 'native record unreadable: ' + type(exc).__name__,
                                           native_ids)

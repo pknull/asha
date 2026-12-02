@@ -15,14 +15,21 @@
 - Once the run's pane has exited, the hub reads Copilot's session record, from
   typed fields only: the model that answered (`reported`, or `requested` when
   none did), tokens, credits spent against the cap, the last assistant message,
-  and how the run ended. A typed error reads `failed` in the existing recovery
-  categories (`rate_limit` is `quota`, HTTP 402 `billing`, a refused model
-  `provider`), credits at 90% of the cap `budget-exhausted`, a missing,
-  unfinished or unreadable record `failed` `transport`, a clean exit
-  `finished` or `exited`, and a run that reported a question `needs-input`.
-  Only Copilot's own typed failure outranks a report. The outcome is stored
-  once the pane was seen dead or the record shut down. A close never types
-  into the pane, and the overview counts an asking worker as needing input.
+  and how the run ended, by one rule. An error in the record (a session error,
+  an error shutdown, or an error or shutdown event that cannot be decoded) is
+  never forgiven by what follows it or by a report: `failed` in the existing
+  recovery categories (`rate_limit` is `quota`, HTTP 402 `billing`, a refused
+  model `provider`, an undecodable one `transport`). Otherwise the worker's
+  own report decides, so a finished report reads `finished` even at the credit
+  cap, and a question reads `needs-input`. With no report the run is `failed`:
+  `budget-exhausted` when the unrounded credits reach 90% of the cap, else
+  `transport`. The outcome is stored once, only when the process has ended and
+  the record shut down, by a write that cannot overwrite a stored outcome, and
+  it survives close and stop. The record is read from the Copilot home the
+  launch resolved, stored with the session and passed to the pane. A failed
+  worker's guidance says to launch a new job carrying the retained context,
+  never to resume. A close never types into the pane, and the overview counts
+  an asking worker as needing input.
 - An unattended Copilot worker cannot be resumed: `session resume` on one is
   refused with a message to launch a new job, and nothing about the session
   changes. A worker that stops to ask reads `needs-input` with its question.
