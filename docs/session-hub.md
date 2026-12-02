@@ -70,7 +70,9 @@ With no `--transport`, `session launch` runs a worker on Claude or Codex as a
 structured session. A Room, or a worker on Copilot, OpenCode or Pi, runs in a
 terminal pane. `--transport terminal|structured` selects explicitly; structured
 execution accepts Claude, Codex and Pi workers, Pi only when asked (see
-"Structured Pi"). Rooms always use a terminal.
+"Structured Pi"). Rooms always use a terminal. A Copilot worker's pane runs one
+unattended prompt-mode run under a credit cap (see "Unattended Copilot
+worker").
 The dashboard's launch form always starts a terminal session. The Python
 `Hub.launch` default remains `transport='terminal'`; the CLI chooses its default
 before calling it.
@@ -112,7 +114,7 @@ the same flags again.
 | --- | --- | --- | --- |
 | Claude | `--model M --effort E` | same flags on `-p` stream-json | `system/init` model; effort not reported |
 | Codex | `-m M -c model_reasoning_effort="E"` (after `resume ID` on resume) | `thread/start`/`thread/resume` model, `turn/start` effort | thread response `model`; its `reasoningEffort` only when no turn effort was requested (it is the thread default); `model/rerouted` updates the model |
-| Copilot | `--model M --effort E` | none | none |
+| Copilot | `--model M --effort E` | none | a worker's session record: the model that answered and its effort (see "Unattended Copilot worker"); a Room: none |
 | Pi | `--model M --thinking E` | none: structured Pi refuses both (local default only) | the `model` option's `currentValue`, attested every turn |
 | OpenCode | `-m provider/model` | none | none |
 
@@ -231,11 +233,14 @@ variables (`ASHA_SEAT`, coordinator, orchestration and verification markers).
 ### Usage-limit fallback (chair rule)
 
 Control still picks no harness or model. The chair's operate-control skill
-carries the Keeper's rule (2026-11-30): when a Claude or Codex job fails on a
-usage limit, the chair relaunches the assignment on the other of the two, then
-on Pi as a structured job (`--transport structured`, no `--model`; Pi's local
-default; Keeper, 2026-12-01) if that one fails on a usage limit too, and tells
-the Keeper. The chair keeps no "out" state between
+carries the Keeper's rule (2026-11-30, Copilot added 2026-12-01): when a
+Claude or Codex job fails on a usage limit, the chair relaunches the
+assignment on the other of the two; if that one fails on a usage limit too, on
+an unattended Copilot worker (`--harness copilot --model claude-sonnet-5.5
+--max-credits N`); and if Copilot fails on a usage limit as well, on Pi as a
+structured job (`--transport structured`, no `--model`; Pi's local default;
+Keeper, 2026-12-01). It tells the Keeper each time. The chair keeps no "out"
+state between
 assignments: each new one is tried on its usual harness first, except that a
 harness is skipped while the reset its provider stated is still ahead, that is
 while [`session availability`](#session-availability) shows a
@@ -280,9 +285,14 @@ display text:
   records `native_failure` (`error`, `at`, `generation`) and the message as
   `last_said`; the row reads [failed](#status-and-input). The payload states
   no reset time. The hub takes `turn-failed` only on a Claude row; other
-  terminal harnesses record no provider status.
+  terminal harnesses record no provider status, except a Copilot worker.
+- **Copilot workers.** Once an unattended Copilot worker's run has exited, the
+  hub reads its own session record: a typed `session.error` with `errorType`
+  `rate_limit` reads `failed` with `failure.category` `quota`. It states no
+  reset time.
 
-Copilot is not a fallback while it waits at its own approval prompts.
+The fallback Copilot job is an unattended Copilot worker (below): one
+prompt-mode run in a pane, under a credit cap, with no prompt to wait at.
 
 The fallback Pi job is a [structured Pi](#structured-pi) job, with no pane: it
 has the turn deadline and turn budget of any structured job, its confirm
@@ -307,6 +317,74 @@ neither flag, so Pi asks in the pane when the project carries such files.
 `--approve` is not used: it would load and execute project extensions and
 install missing project packages.
 
+### Unattended Copilot worker
+
+A Copilot worker (`--harness copilot`, worker profile, terminal transport) runs
+one non-interactive prompt-mode session per generation (Keeper, 2026-12-01).
+Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
+--allow-tool=write --no-ask-user --disable-builtin-mcps --max-ai-credits N
+--session-id ID --prompt=BRIEF`; `--prompt=` keeps a brief that starts with
+`-` from reading as an option. A Copilot Room is unchanged: it starts
+`--interactive` and keeps every native prompt.
+
+- **Credit cap.** `session launch --max-credits N` (30, Copilot's own minimum,
+  to 1000; default 100) becomes Copilot's `--max-ai-credits`. It is refused for
+  any other harness and for a Room. A resume runs a new session under the same
+  cap, so credits are counted per run and summed across runs.
+- **Session ID.** Each generation gets a fresh UUID, passed as `--session-id`,
+  stored as `copilot_session_id` and added to `native_ids`, so the hub reads
+  that run's own record: `$COPILOT_HOME` (default `~/.copilot`)
+  `/session-state/<id>/events.jsonl`.
+- **Brief.** The hub appends a short note to the assignment: this is one
+  non-interactive run under a credit cap, what is approved and what is
+  refused, and that a blocked worker reports needs-input and stops.
+- **Permissions.** Checked live on Copilot CLI 1.0.118 (2026-12-02): shell
+  commands and file writes inside the working folder run without asking. A
+  path outside it other than the system temporary directory, whether given to
+  a file tool or named in a shell command, a URL, and an MCP tool are refused
+  at once (no one is there to approve them) and the run carries on. A jj
+  workspace for the job therefore belongs under the system temporary
+  directory.
+- **Guards.** Asha's `preToolUse` guard still denies under these approvals,
+  sequentially and for eight parallel shell calls, whose hooks Copilot
+  dispatched within 30 ms. Copilot treats a hook that outlasts its timeout (15
+  seconds for the guard) as no objection (upstream copilot-cli#2893); with the
+  shell approved, such a command runs.
+- **Folder trust.** Prompt mode shows no folder-trust prompt and records no
+  trust. In a folder Copilot does not trust it skips the repository's own hooks
+  and MCP configuration; user-level hooks (Asha's), `AGENTS.md` and `CLAUDE.md`
+  still load. Control never passes `--trust-folder`.
+- **Status.** While the pane lives the row reads `working` (reason `Copilot
+  prompt-mode run in progress`), with no hook needed. The pane ends with the
+  run, so `session wait ID --until finished,failed,ended` returns. The hub then
+  reads the record once, from typed fields only, stores the outcome on the row
+  and shows the run's last assistant message as `last_said` (redacted like a
+  Stop's):
+
+  | Record | Row |
+  | --- | --- |
+  | routine shutdown, worker reported finished | `finished` |
+  | routine shutdown, no report | `exited` (`ended`) |
+  | a `session.error` the run did not carry on past | `failed`, category from `errorType`: `rate_limit` is `quota`; `quota` (HTTP 402, the premium allowance) is `billing`; `authentication` and `authorization` are `authentication`; `session_limits` is `native-budget`; any other (a refused model is a `query` error) is `provider` |
+  | credits at 90% of the cap or more, no finished report | `budget-exhausted` (`native-budget`) |
+  | `error` shutdown | `failed`, `provider` |
+  | no record, no shutdown, or an unreadable record | `failed`, `transport` |
+
+  `failure` carries `kind`, `category`, `reason` and `retry_condition`, the
+  recovery guidance for that category. At 90% of the cap Copilot runs its next
+  call without tools and stops, so that work stops short. An error followed by
+  another model call is one the run carried on past, not its outcome.
+- **Model and credits.** The record's `usage.model` enters
+  `selection_reported` (provenance `reported`); a run in which no model
+  answered, such as a refused model, stays `requested`. `usage.credits` holds
+  `used`, `cap` and `runs`, and `usage_line` shows `credits USED/CAP`.
+- **Close.** A close never types into the pane: an exited run closes at once,
+  and a running one is terminated, unsaved, when the close's wait ends.
+- **Limits.** A hung run reads `working` with nothing to show it stalled, and
+  nothing but the credit cap bounds it: give `session wait` a `--timeout`. The
+  `quota` mapping follows Copilot's typed error schema; no live usage limit was
+  observed.
+
 ### Token use (#111)
 
 `session show` and every stop or close read the worker's native records,
@@ -324,7 +402,8 @@ has known usage). Tokens only, never prices.
 | --- | --- | --- |
 | Claude | `~/.claude/projects/*/<native_id>.jsonl` (`CLAUDE_CONFIG_DIR`) | `message.usage` counted once per `message.id` (one line per content block repeats it); top-level `effort`; `<native_id>/subagents/` transcripts are added to the totals |
 | Codex | `~/.codex/sessions/*/*/*/rollout-*-<thread>.jsonl` or `archived_sessions/` (`CODEX_HOME`) | cumulative `token_count` totals restart when a thread is resumed into the same file, so each run's final total is summed; `input_tokens` includes cached input; `turn_context` model and effort; spawned subagent threads are not counted |
-| Copilot, OpenCode | not checked yet | always `unknown` |
+| Copilot | `$COPILOT_HOME/session-state/<id>/events.jsonl` (default `~/.copilot`) | `session.usage_record` per model call: `inputTokens` include cache reads and writes, `usage.model` is the model that answered, with its `reasoningEffort` (else `session.start`'s); the credit cap from `session.start`; AI credits from `totalNanoAiu` (10^9 per credit), the shutdown total when present; checked live for prompt-mode workers |
+| OpenCode | not checked yet | always `unknown` |
 
 Every native conversation a session bound (`native_ids`, across resumes and
 `/clear`) is summed. Records are reread only when their size or mtime changed.
@@ -474,9 +553,10 @@ plugin reports session start, tool start/end and idle (as a guarded Stop)
 through the same bridge; it is not live-proven, and OpenCode has no Stop block
 seam, so its close requests are queued-only. Copilot's recovery hook file
 reports session start, prompt submission, tool completion and session end the
-same way; Copilot has no turn-end hook, so a finished turn reads working until
-the next event or the staleness rules, and explicit reports remain the reliable
-activity signal. Neither bridge is live-proven.
+same way; Copilot has no turn-end hook, so a Copilot Room's finished turn
+reads working until the next event or the staleness rules, and explicit reports
+remain the reliable activity signal. Neither bridge is live-proven. A Copilot
+worker reads working until its run exits (see "Unattended Copilot worker").
 Missing or stale telemetry shows `unknown`; it never stops a worker. An idle
 native turn is not a completed assignment. An explicit finished report or
 successful structured utility yields `finished`.
@@ -518,8 +598,9 @@ finished` (#109). The report is **settled** only by a turn-ending Stop (one
 that lists no background work) emitted after the report; a Stop emitted
 before it, however late it applies, does not count. Only a settled report lets
 a close terminate at once (D7, below). Harnesses without a turn-end event
-never settle: Copilot (no turn-end hook) reads finished once its observation
-is stale, and a close asks and waits. Structured sessions report finished at
+never settle: a Copilot Room (no turn-end hook) reads finished once its
+observation is stale, and a close asks and waits. A Copilot worker reads
+finished once its run exits, and a close then finalizes at once. Structured sessions report finished at
 their managed turn boundary and settle at once. Completed structured utilities
 leave the current list; their results remain under `show ID` and `list --all`.
 
@@ -583,8 +664,9 @@ discarded. A live terminal session reads `Starting` until its first native
 hook event (observed `launched`). A live Claude or Codex session still without
 one 90 seconds after launch reads `Hooks not reporting: attach`, with the
 silent minutes in its reason; worker reports do not count as hook evidence.
-Copilot and OpenCode sessions, whose bridges are not live-proven, read
-`unknown` instead.
+A Copilot Room and an OpenCode session, whose bridges are not live-proven,
+read `unknown` instead; a Copilot worker reads `working` while its pane
+lives.
 A terminal PermissionRequest makes the session `needs-input` (observed
 `waiting`) with a one-line, 300-character summary of the request (tool and
 command, path or URL) as its question, so Control shows what is being asked;
@@ -654,7 +736,9 @@ observations exist, both on 2026-11-29: a Claude Code 2.1.332 terminal Room's
 Stop and a Codex 0.172.0 terminal worker's Stop each stored the reply as
 `last_said`.
 Copilot has no turn-end hook; the OpenCode plugin bridge and Pi extension send
-no such field. Those harnesses never carry a last reply.
+no such field. Those harnesses never carry a last reply, except a Copilot
+worker, whose last assistant message is read from its own record once its run
+has exited.
 
 ### Background work and reporting
 
@@ -1015,7 +1099,8 @@ save project Memory, waits a bounded time, then terminates:
    8 ms of it as a newline in that paste (it keeps a 120 ms Enter window on
    other paths), so the line sat unsubmitted (#150). At most one pointer is
    typed per request, and only by the close's own waiter after it verified
-   Room ownership; a refresh never types.
+   Room ownership; a refresh never types. An unattended Copilot worker gets
+   no pointer: its prompt-mode run reads no typed input.
    Before it checks Room ownership and types, the waiter re-reads the row under
    the session's lock: a request whose Stop decision delivery is already
    recorded, or a question reported by then, gets no pointer (#148). A Stop

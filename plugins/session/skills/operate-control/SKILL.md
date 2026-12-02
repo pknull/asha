@@ -30,10 +30,11 @@ asha control session launch --project PROJECT --prompt ASSIGNMENT --harness clau
 
 With no `--transport`, a worker on Claude or Codex runs **structured**: no
 pane, and its events, questions and result arrive on its row. A Room, and a
-worker on Copilot, OpenCode or Pi, runs in a terminal pane. Pass `--transport
-terminal` when the Keeper wants to watch or steer a job himself. A structured
-turn is cancelled after 1,800 seconds of work; for a long build or test run
-add `--turn-timeout SECONDS` (60 to 43200). A structured job cannot be steered
+worker on Copilot, OpenCode or Pi, runs in a terminal pane; a Copilot worker is
+one unattended prompt-mode run under a credit cap (see the fallback section).
+Pass `--transport terminal` when the Keeper wants to watch or steer a job
+himself. A structured turn is cancelled after 1,800 seconds of work; for a long
+build or test run add `--turn-timeout SECONDS` (60 to 43200). A structured job cannot be steered
 mid-turn. It also has a budget of 12 turns: the assignment, each follow-up,
 each answer and the close each use one. Launch with `--max-turns N` (up to
 100) for work that needs more; a job at its budget reads `budget-exhausted`
@@ -98,13 +99,15 @@ inspection; an error does not prove that no process ran.
 
 ## Fall back when Claude or Codex is out of usage
 
-The Keeper's rule (2026-11-30): try, then fall back. Launch each assignment on
-the harness you would normally choose. When a Claude or Codex job fails on a
-usage limit, relaunch the assignment on the other of the two; if that one
-fails on a usage limit too, relaunch it on Pi as a structured job (`--harness
-pi --transport structured`, no `--model`, so Pi's local default applies). This
-is the only case in which you move a job to another harness on your own. On
-the other harness keep to the table: with Claude out, a build goes to codex
+The Keeper's rule (2026-11-30, Copilot added 2026-12-01): try, then fall back.
+Launch each assignment on the harness you would normally choose. When a Claude
+or Codex job fails on a usage limit, relaunch the assignment on the other of
+the two; if that one fails on a usage limit too, relaunch it on Copilot as an
+unattended worker (`--harness copilot --model claude-sonnet-5.5 --max-credits
+N`, the cap stated); if Copilot fails on a usage limit too, relaunch it on Pi
+as a structured job (`--harness pi --transport structured`, no `--model`, so
+Pi's local default applies). This is the only case in which you move a job to
+another harness on your own. On the other harness keep to the table: with Claude out, a build goes to codex
 `gpt-6.2-sol` and a review stays on `gpt-6-astra`; with Codex out, a build goes
 to claude `claude-sonnet-5-5` and a review to a fresh `claude-opus-5-5` session,
 reported as reduced assurance because builder and reviewer share a vendor.
@@ -127,11 +130,17 @@ High-consequence work waits for the Keeper when both are out.
 - A terminal Claude row: `activity` reads `failed` and
   `native_failure.error` is `rate_limit` (Claude's `StopFailure` hook, live
   once the Keeper reinstalls Claude). It states no reset time.
+- A Copilot worker row, once its run has exited: `activity` reads `failed`
+  and `failure.category` is `quota`. Control writes it only from a typed
+  `session.error` with `errorType: "rate_limit"` in Copilot's own session
+  record (`lib/control/copilot_record.py`). It states no reset time.
 - Any other category or error (`billing`, `authentication`,
   `native-budget`, `provider`, `transport`, `cancelled`; a terminal
   `model_not_found`, `overloaded` or `server_error`) is not a usage limit: tell
-  the Keeper instead of falling back. Codex, Copilot, OpenCode and Pi terminal
-  rows record no provider status.
+  the Keeper instead of falling back. For a Copilot worker that includes
+  `billing` (its premium allowance is used up, HTTP 402) and `native-budget`
+  (`budget-exhausted`: it reached its own credit cap). Codex, OpenCode and Pi
+  terminal rows record no provider status.
 
 **Read who is out before you launch.**
 
@@ -168,6 +177,7 @@ failed one may have left partial edits. Leave the failed job as it is;
 resuming it before its reset (`--quota-reset-override`) is the Keeper's.
 
 ```bash
+asha control session launch --project PROJECT --prompt BRIEF --harness copilot --model claude-sonnet-5.5 --max-credits 100 --json
 asha control session launch --project PROJECT --prompt BRIEF --harness pi --transport structured --json
 ```
 
@@ -195,18 +205,60 @@ available with `--transport terminal`: it runs in a pane with no turn deadline
 or budget and launches with `--no-approve`. Never name or pass a hosted Pi
 model; Pi's model choice is a later decision of the Keeper's.
 
+Copilot's terms (Keeper, 2026-12-01) are Pi's: the user's full permissions, no
+sandbox, Asha's deny guards as the only check, low-stakes tasks only, a jj
+workspace and never the main working copy, a brief that forbids installs,
+pushes and publishing, and your review of the diff before anything lands. Every
+Copilot job also has a credit cap: state `--max-credits` (30 to 1000; Control
+applies 100 when it is omitted). A Copilot worker is one prompt-mode run
+(`copilot --prompt`) in a pane; checked live on Copilot CLI 1.0.118:
+
+- It never waits at a prompt. Shell commands and file writes inside the
+  project folder are approved. Anything else is refused and the run carries
+  on: a path outside the folder other than the system temporary directory,
+  whether given to a file tool or named in a shell command; a URL; an MCP
+  tool (the built-in GitHub servers are off). So the brief has it create its jj
+  workspace under the system temporary directory (`jj workspace add
+  /tmp/NAME`), never beside the project; review and land from there before a
+  reboot clears it.
+- Asha's deny guards hold: a denied command is refused although the shell is
+  approved, also among eight parallel calls. Copilot treats a guard that
+  outlasts its 15-second timeout as no objection (upstream copilot-cli#2893),
+  and the command then runs: another reason to keep these jobs low-stakes.
+- It shows no folder-trust prompt and records no trust. In a folder Copilot
+  does not trust it skips the repository's own hooks and MCP configuration;
+  Asha's user-level hooks, `AGENTS.md` and `CLAUDE.md` still load. Never pass
+  `--trust-folder` or change the live Copilot configuration for it.
+- The pane exits when the run ends, so `session wait ID --until
+  finished,failed,ended` returns. It reads `finished` with the worker's
+  report; `failed` with `failure.category` from Copilot's record (`quota`,
+  `billing`, `authentication`, `provider`, or `transport` when the run left no
+  clean record); `budget-exhausted` (`native-budget`) when the credits reached
+  90% of the cap, where Copilot's last call runs without tools and the work
+  stops short; or `exited`, with no report: read `last_said`. While the pane
+  lives the row reads `working`.
+- Nothing can answer it mid-run: a blocked worker reports needs-input and
+  exits. A close never types into its pane: an exited run closes at once, a
+  running one is terminated, unsaved, after the close's bounded wait.
+- The cap is Copilot's own: 30 credits at least, and the run stops near 90% of
+  it.
+- A run that hangs reads `working` with nothing to show it stalled: give
+  `session wait` a `--timeout`, and attach when it passes.
+
 Tell the Keeper that a fallback happened, why (the failed job's ID and its
-`recovery` or `native_failure`), and which harness and model ran. When a reset
-is stated, say "Claude (or Codex) is out until T", with T from
+`recovery`, `native_failure` or `failure`), and which harness and model ran.
+When a reset is stated, say "Claude (or Codex) is out until T", with T from
 `retry_not_before`. The structured Pi row reports the model Pi's session
 stated (`selection.model`, `provenance: "reported"`): name that model. A Pi
 job that hits a usage limit (HTTP 429 in Pi's own session record) reads
 `quota` like the others. Only a terminal Pi row cannot attest its model
 (`provenance: "unknown"`): for one, name the `defaultProvider` and
 `defaultModel` in `~/.pi/agent/settings.json` and say it is the configured
-default, not a reported one. Copilot is not an unattended fallback yet: it
-waits at its own approval prompts. A chair running on Claude cannot apply this
-rule while Claude itself is out.
+default, not a reported one. For a Copilot job, name the model its record
+reports (`selection.model`, `provenance: "reported"`; `requested` means no
+model ran) and the credits it spent (`credits USED/CAP` in the `usage_line` of
+`session show ID --json`). A chair running on Claude cannot apply this rule
+while Claude itself is out.
 
 ## Inspect and communicate
 
@@ -324,10 +376,10 @@ ended, and `finished` means an explicit worker report, or a completed
 structured utility. A finished report whose observed turn still runs reads
 `working` with `reported_activity: finished` (`Working: reported finished`). A
 close terminates at once only when a clean Stop emitted after the report ended
-that turn; otherwise it asks and waits (always for Copilot, which has no
-turn-end event). A later turn with no new report (a background notification
-waking the worker) keeps the report and reads finished again when it ends.
-Silence proves none of these. Read results
+that turn; otherwise it asks and waits (always for a Copilot Room, which has
+no turn-end event; a Copilot worker's run exits instead). A later turn with no
+new report (a background notification waking the worker) keeps the report and
+reads finished again when it ends. Silence proves none of these. Read results
 before conveying them as conclusions. Message pages expose `complete` and
 `next_offset`; use `messages --offset N` to read subsequent pages.
 
@@ -412,12 +464,13 @@ dashboard. A failed telemetry hook must not block native work.
   once. Read the row's `last_said` and `session read ID` first; attach to the pane
   only for what no record holds, such as a dialog on screen or a command that
   has run silently for a long time.
-- Copilot has no turn-end hook: a Copilot row stays working after its turn until
+- A Copilot Room has no turn-end hook: it stays working after its turn until
   the next event or the staleness rule, and its close always asks and waits.
-- Codex and Copilot ask to trust a new folder before their first turn; the row
-  shows no activity (Codex: "Hooks not reporting") until someone answers in the
-  pane. Accepting Codex's "remember" choice writes to the live
-  `~/.codex/config.toml`.
+  A Copilot worker's pane exits when its run ends.
+- Codex and a Copilot Room ask to trust a new folder before their first turn;
+  the row shows no activity (Codex: "Hooks not reporting") until someone
+  answers in the pane. A Copilot worker never asks. Accepting Codex's
+  "remember" choice writes to the live `~/.codex/config.toml`.
 - A Pi worker launches with `--no-approve`, so Pi never asks to trust the
   project: it skips the project's `.pi` settings, extensions, skills and
   prompts and its `.agents/skills`, but still reads `AGENTS.md` and

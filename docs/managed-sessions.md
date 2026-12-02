@@ -20,7 +20,9 @@ the initiative engine on 2026-10-05 ([Control](control.md)).
 `asha control session launch --project PROJECT --prompt TEXT
 [--harness claude|codex] --json` starts a structured worker by default through
 the [session hub](session-hub.md). Rooms and workers on Copilot, OpenCode or Pi
-use terminal panes. `--transport terminal|structured` overrides the default;
+use terminal panes. A Copilot worker is one unattended prompt-mode run under
+Copilot's own credit cap, `--max-credits N` (30 to 1000, default 100; refused
+for other harnesses and for Rooms). `--transport terminal|structured` overrides the default;
 structured execution accepts only Claude/Codex workers. `--turn-timeout
 SECONDS` (60 to 43200, default 1,800) applies to every structured turn and
 excludes native permission waiting; terminal sessions refuse it.
