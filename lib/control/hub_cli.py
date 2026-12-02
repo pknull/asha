@@ -330,6 +330,8 @@ def dispatch(argv, *, env):
                             help='structured turn deadline, 60 to 43200 seconds (default: 1800)')
         parser.add_argument('--model', help='native model for this session; omitted means the harness default')
         parser.add_argument('--effort', help='native reasoning effort; omitted means the harness default')
+        parser.add_argument('--max-credits', metavar='CREDITS',
+                            help='unattended Copilot worker only: its AI credit cap, 30 to 1000 (default: 100)')
     elif verb == 'wait':
         parser.add_argument('session_ids', nargs='+', help='one to 32 session IDs, or unique prefixes')
         parser.add_argument('--until', default='needs-input,finished,failed,ended')
@@ -435,6 +437,9 @@ def dispatch(argv, *, env):
             if args.turn_timeout is not None:
                 args.turn_timeout = _bounded_integer(args.turn_timeout, 60, 43200,
                                                      'turn timeout must be an integer from 60 through 43200 seconds')
+            if args.max_credits is not None:
+                args.max_credits = _bounded_integer(args.max_credits, 30, 1000,
+                                                    'max credits must be an integer from 30 through 1000')
             result = hub.launch(**{k: v for k, v in vars(args).items() if k != 'json'})
         elif verb == 'list':
             result = overview(config, env=env, include_closed=args.all)

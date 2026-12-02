@@ -111,16 +111,20 @@ class ReportThenTurnEndTests(FastClose):
         row = self.hub.get(sid)
         self.hub._update(sid, native_observed_at=row['native_observed_at'] - seconds)
 
-    def test_copilot_without_turn_end_reads_finished_but_closes_by_asking(self):
-        # Copilot has no turn-end hook, so nothing ends the reporting turn:
-        # once the observation is stale the report reads finished, but a close
-        # asks and waits instead of terminating at once.
-        sid = self.launch(harness='copilot')['session_id']
+    def test_copilot_room_without_turn_end_reads_ready_but_closes_by_asking(self):
+        # A Copilot Room has no turn-end hook, so nothing ends the reporting
+        # turn: once the observation is stale the report reads as a Room's
+        # checkpoint, but a close asks and waits instead of terminating at once.
+        # (A Copilot worker is one prompt-mode run whose pane exits instead:
+        # test_control_copilot_worker.)
+        sid = self.launch(harness='copilot', profile='room')['session_id']
         self.reported_mid_turn(sid)
         self.assert_reported_working(self.hub.show(sid))
         self.quiet(sid)
-        self.assert_finished(self.hub.show(sid))
-        self.assertEqual(self.hub.show(sid)['observed'], 'unknown')
+        shown = self.hub.show(sid)
+        self.assertEqual((shown['activity'], shown['reported_activity']), ('idle', 'finished'))
+        self.assertTrue(shown['next_step'].startswith('Saved '), shown['next_step'])
+        self.assertEqual(shown['observed'], 'unknown')
         self.assertEqual(self.request(sid)['lifecycle'], 'closing')
         self.hub.close(sid, force=True)
 

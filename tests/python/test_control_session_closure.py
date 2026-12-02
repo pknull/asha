@@ -299,13 +299,14 @@ class PointerTests(FastClose):
         self.assertEqual(len(self.tmux.sent), 1)
 
     def test_an_unobserved_session_gets_the_pointer(self):
-        sid = self.launch(harness='copilot')['session_id']
+        # A Copilot Room reports no hook events; an unattended Copilot worker gets no pointer at all.
+        sid = self.launch(harness='copilot', profile='room')['session_id']
         self.hub._point(self.hub.get(sid), self.request(sid)['closure'])
         self.assertEqual(len(self.tmux.sent), 1)
 
-    def pointer_keys(self, harness, **sleep):
+    def pointer_keys(self, harness, profile='worker', **sleep):
         self.tmux.keys.clear()
-        sid = self.launch(harness=harness, session_id=str(uuid.uuid4()))['session_id']
+        sid = self.launch(harness=harness, profile=profile, session_id=str(uuid.uuid4()))['session_id']
         record = self.request(sid)['closure']
         with mock.patch.object(tmux_module.time, 'sleep', **(sleep or dict(wraps=time.sleep))) as slept:
             self.hub._point(self.hub.get(sid), record)
@@ -320,9 +321,9 @@ class PointerTests(FastClose):
         self.assertGreaterEqual(gap, 2 * 0.12)
 
     def test_other_harnesses_enter_at_once(self):
-        for harness in ('claude', 'copilot', 'opencode'):
+        for harness, profile in (('claude', 'worker'), ('copilot', 'room'), ('opencode', 'worker')):
             with self.subTest(harness=harness):
-                self.assertEqual(self.pointer_keys(harness)[1], [])
+                self.assertEqual(self.pointer_keys(harness, profile)[1], [])
 
     def test_an_interrupted_pause_still_enters(self):
         with self.assertRaises(KeyboardInterrupt):

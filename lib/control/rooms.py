@@ -163,6 +163,14 @@ def _room_name(value: Any) -> tuple[str, str]:
     return name, slug
 
 
+# An unattended Copilot worker (Copilot CLI 1.0.118, -p mode): the least
+# approval that lets it work in its folder. Copilot refuses the minimum cap
+# below 30 credits itself; the maximum is Asha's bound on one fallback job.
+COPILOT_UNATTENDED_FLAGS = ("--allow-tool=shell", "--allow-tool=write", "--no-ask-user",
+                            "--disable-builtin-mcps")
+COPILOT_MIN_CREDITS, COPILOT_DEFAULT_CREDITS, COPILOT_MAX_CREDITS = 30, 100, 1000
+
+
 def _prompt(value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         raise RoomError("room prompt must not be empty")
@@ -180,14 +188,23 @@ def _prompt(value: Any) -> str:
 def room_launch_argv(
     asha_root: Path, harness: str, prompt: str, *,
     selection: Mapping[str, str] | None = None, resume_id: str | None = None,
-    profile: str = "room",
+    profile: str = "room", max_credits: int | None = None, native_id: str | None = None,
 ) -> list[str]:
-    """Exact full-persona interactive argv for each supported harness.
+    """Exact full-persona argv for each supported harness.
 
     Model/effort flags (#95) and a native resume precede the prompt, which
     stays the final argument. Omitted selection adds nothing. An unattended
     Pi worker passes ``--no-approve`` so Pi's project-trust prompt cannot hold
     its pane; an attended Room keeps that prompt.
+
+    An unattended Copilot worker runs one prompt-mode session
+    (``--prompt=TEXT``), which never shows a folder-trust prompt and refuses,
+    rather than waits at, any approval it was not given: shell and file
+    writes inside the folder are pre-approved, everything else (paths outside
+    the folder and the system temporary directory, URLs, MCP tools) is
+    refused. ``max_credits`` is Copilot's own session cap and ``native_id``
+    names the session record the hub later reads. A Copilot Room stays
+    interactive and keeps every prompt.
     """
     try:
         selected = validate_harness(harness)
@@ -196,6 +213,18 @@ def room_launch_argv(
     if profile not in {"worker", "room"}:
         raise RoomError("invalid project session profile")
     text = _prompt(prompt)
+    one_shot = selected == "copilot" and profile == "worker"
+    if one_shot:
+        if (type(max_credits) is not int
+                or not COPILOT_MIN_CREDITS <= max_credits <= COPILOT_MAX_CREDITS):
+            raise RoomError(f"a Copilot worker needs a credit cap from {COPILOT_MIN_CREDITS} "
+                            f"through {COPILOT_MAX_CREDITS}")
+        try:
+            canonical_uuid(native_id)
+        except ModelError as exc:
+            raise RoomError("a Copilot worker needs a canonical session UUID") from exc
+    elif max_credits is not None or native_id is not None:
+        raise RoomError("a credit cap and session ID apply only to an unattended Copilot worker")
     from .session_selection import terminal_flags
     flags = terminal_flags(selected, selection)
     root = Path(asha_root)
@@ -225,7 +254,9 @@ def room_launch_argv(
         # under another session's identity (#100). bin/asha drops the flag
         # for a Codex too old to know it.
         "codex": [*(resume or ['--no-daemon']), *flags, text],
-        "copilot": [*flags, "--interactive", text],
+        "copilot": [*flags, *COPILOT_UNATTENDED_FLAGS, "--max-ai-credits", str(max_credits),
+                    "--session-id", str(native_id), "--prompt=" + text]
+                   if one_shot else [*flags, "--interactive", text],
         "opencode": [*flags, "--prompt", text],
         "pi": [*(["--no-approve"] if profile == "worker" else []), *flags, *resume,
                "--", "\n" + text if text.startswith("@") else text],
@@ -236,12 +267,12 @@ def room_launch_argv(
 def room_tmux_argv(
     asha_root: Path, harness: str, prompt: str, *,
     selection: Mapping[str, str] | None = None, resume_id: str | None = None,
-    profile: str = "room",
+    profile: str = "room", max_credits: int | None = None, native_id: str | None = None,
 ) -> list[str]:
     """Transport a prompt through tmux without exposing its grammar to tmux."""
     logical = room_launch_argv(
         asha_root, harness, prompt, selection=selection, resume_id=resume_id,
-        profile=profile,
+        profile=profile, max_credits=max_credits, native_id=native_id,
     )
     encoded = base64.b64encode(logical[-1].encode("utf-8")).decode("ascii")
     return [
@@ -712,7 +743,7 @@ def _result(
 def room_respawn_argv(
     asha_root: Path, harness: str, prompt: str, *, hub_session: bool,
     selection: Mapping[str, str] | None = None, resume_id: str | None = None,
-    profile: str = "room",
+    profile: str = "room", max_credits: int | None = None, native_id: str | None = None,
 ) -> list[str]:
     """The complete argv respawned into a Room pane, validated as tmux argv data.
 
@@ -729,7 +760,7 @@ def room_respawn_argv(
     # selection travel as exact argv entries, never shell text.
     argv.extend(room_tmux_argv(
         asha_root, harness, prompt, selection=selection, resume_id=resume_id or None,
-        profile=profile,
+        profile=profile, max_credits=max_credits, native_id=native_id,
     ))
     try:
         return validate_command_argv(argv)
@@ -749,6 +780,7 @@ def open_room(
     profile: str = "room", hub_session_id: str | None = None,
     hub_generation: int = 1, resume_id: str | None = None,
     selection: Mapping[str, str] | None = None,
+    max_credits: int | None = None, native_id: str | None = None,
 ) -> dict[str, Any]:
     if profile not in {"worker", "room"}:
         raise RoomError("invalid project session profile")
@@ -766,6 +798,7 @@ def open_room(
     argv = room_respawn_argv(
         asha_root, selected_harness, text, hub_session=bool(hub_session_id),
         selection=selection, resume_id=resume_id, profile=profile,
+        max_credits=max_credits, native_id=native_id,
     )
     command_key, harness_command = room_harness_command(selected_harness, env)
     if executable_finder(harness_command) is None:

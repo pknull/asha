@@ -41,7 +41,8 @@ class PiControlTests(unittest.TestCase):
                           '--session', 'native-id', '--', 'P'])
         self.assertEqual(room_launch_argv(ROOT, 'pi', 'P'), [launcher, 'pi', '--', 'P'])
         self.assertEqual(room_launch_argv(ROOT, 'pi', 'P', profile='room'), [launcher, 'pi', '--', 'P'])
-        for harness in ('claude', 'codex', 'copilot', 'opencode'):
+        # An unattended Copilot worker has its own prompt-mode argv (test_control_copilot_worker).
+        for harness in ('claude', 'codex', 'opencode'):
             with self.subTest(harness=harness):
                 self.assertEqual(room_launch_argv(ROOT, harness, 'P', profile='worker'),
                                  room_launch_argv(ROOT, harness, 'P', profile='room'))

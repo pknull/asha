@@ -68,6 +68,14 @@ HOOK_SILENCE_SECONDS = 90
 # Only these harnesses have a native hook bridge into the hub; Copilot and
 # OpenCode sessions report explicitly and are never "hooks not reporting".
 HOOK_REPORTING_HARNESSES = frozenset({'claude', 'codex', 'pi'})
+# An unattended Copilot worker types nothing and is typed nothing: one
+# prompt-mode run per generation that exits when done.
+ONE_SHOT_BRIEF = (
+    'This is one non-interactive Copilot run under a credit cap: nothing can answer a question while it runs, and '
+    'the run ends when you stop. Shell commands and file writes inside this folder are approved; paths outside '
+    'it (other than the system temporary directory), URLs and MCP tools are refused, so never work around a '
+    'refusal. If you are blocked, report needs-input with the question, then stop.'
+)
 # A SessionStart whose payload names one of these sources starts a new native
 # conversation in the pane (Claude and Codex /clear), so it may take over the
 # generation's binding (F6). A nested `claude -p` starts as ``startup``.
@@ -157,6 +165,12 @@ def _observed(row, now):
         return 'waiting', 'failed', f"Turn failed: {failure['error']}"
     observed = OBSERVED.get(native, 'unknown')
     return observed, native if observed != 'unknown' else 'unknown', row.get('reason')
+
+
+def one_shot(row):
+    """Whether ``row`` is an unattended Copilot worker: a terminal run launched with a credit cap."""
+    return (row.get('harness') == 'copilot' and row.get('transport') == 'terminal'
+            and (row.get('spec') or {}).get('max_credits') is not None)
 
 
 def current_failure(row):
@@ -454,7 +468,7 @@ class Hub:
             return c.execute('SELECT 1 FROM hub_sessions WHERE session_id=?', (sid,)).fetchone() is not None
 
     def launch(self, *, project, prompt, name=None, harness='claude', profile='worker', session_id=None, transport='terminal', learning_ids=None,
-               model=None, effort=None, turn_timeout=None, max_turns=None):
+               model=None, effort=None, turn_timeout=None, max_turns=None, max_credits=None):
         from .sessions import refuse_managed_operator
         refuse_managed_operator(self.config, self.env)
         if turn_timeout is not None:
@@ -485,6 +499,15 @@ class Hub:
             require_default_session_directory(self.env, selected['root'])
         if transport == 'structured' and profile != 'worker':
             raise StoreError('Rooms use interactive terminal sessions')
+        unattended = harness == 'copilot' and profile == 'worker' and transport == 'terminal'
+        if max_credits is not None and not unattended:
+            raise StoreError('a credit cap applies only to an unattended Copilot worker')
+        if unattended:
+            from .rooms import COPILOT_DEFAULT_CREDITS, COPILOT_MAX_CREDITS, COPILOT_MIN_CREDITS
+            max_credits = COPILOT_DEFAULT_CREDITS if max_credits is None else max_credits
+            if type(max_credits) is not int or not COPILOT_MIN_CREDITS <= max_credits <= COPILOT_MAX_CREDITS:
+                raise StoreError(f'max credits must be an integer from {COPILOT_MIN_CREDITS} '
+                                 f'through {COPILOT_MAX_CREDITS}')
         from .session_selection import normalize
         # Refused before any record, pane or process exists (#95), including
         # values the tmux transport could not carry into the Room pane.
@@ -493,7 +516,9 @@ class Hub:
             from .rooms import RoomError, room_respawn_argv
             try:
                 room_respawn_argv(Path(__file__).resolve().parents[2], harness, prompt,
-                                  hub_session=True, selection=selection, profile=profile)
+                                  hub_session=True, selection=selection, profile=profile,
+                                  max_credits=max_credits if unattended else None,
+                                  native_id=str(uuid.UUID(int=0)) if unattended else None)
             except RoomError as exc:
                 raise StoreError(str(exc)) from exc
         sid = identifier(session_id) if session_id else str(uuid.uuid4())
@@ -502,6 +527,8 @@ class Hub:
         # Only requested values enter the spec, so an omitted selection keeps
         # the idempotency key and every native argv exactly as before.
         spec.update(selection)
+        if unattended:
+            spec['max_credits'] = max_credits
         if turn_timeout is not None:
             spec['turn_timeout'] = turn_timeout
         if max_turns is not None:
@@ -532,8 +559,13 @@ class Hub:
 
     def _start(self, row, prompt, *, closing=False, max_turns=None):
         from . import session_guidance as guidance
+        run = {}
+        if one_shot(row):
+            # Each generation is a new Copilot session whose record the hub reads by this ID.
+            native = str(uuid.uuid4())
+            run = dict(copilot_session_id=native, native_ids=session_usage.remember(row, native))
         row = self._update(row['session_id'], expected_generation=row['generation'], current_assignment=prompt,
-                           assignment_epoch=str(uuid.uuid4()))
+                           assignment_epoch=str(uuid.uuid4()), **run)
         block, manifest = guidance.resolve(self, row, row.get('learning_ids'))
         key = 'opening' if row['generation'] == 1 or row['transport'] == 'structured' else 'resume:' + str(row['generation'])
         guidance.retain(self, row, key, guidance.planned(manifest, prompt, block))
@@ -547,6 +579,8 @@ class Hub:
             brief += ('\n\nOptional session tools: `asha control session report --state needs-input --text "question"` '
                       'or `--state finished --text "result"`; `asha control session messages` reads queued context. '
                       'Work normally using this repository and your native harness. No initiative or per-turn report is required.')
+        if one_shot(row):
+            brief += '\n\n' + ONE_SHOT_BRIEF
         try:
             # Friendly labels may repeat. Rooms retain every incarnation.
             room_name = f"session-{row['session_id']}-{row['generation']}"
@@ -555,7 +589,9 @@ class Hub:
                       asha_root=Path(__file__).resolve().parents[2], room_id=row['room_id'],
                       profile=row['profile'], hub_session_id=row['session_id'],
                       hub_generation=row['generation'], resume_id=row.get('native_id'),
-                      selection=requested(row.get('spec')))
+                      selection=requested(row.get('spec')),
+                      max_credits=row['spec']['max_credits'] if one_shot(row) else None,
+                      native_id=row['copilot_session_id'] if one_shot(row) else None)
         except BaseException as exc:
             self._update(row['session_id'], lifecycle='interrupted', reason=str(exc)[:1000])
             raise
@@ -687,7 +723,10 @@ class Hub:
                 room = RoomStore(self.config).read(row['room_id'])
                 state, detail = _owned_state(room, self.tmux)
                 row['process_state'] = 'ended' if state in {'missing', 'ended'} else 'live' if state == 'open' else 'unknown'
-                if state == 'open':
+                if state == 'open' and one_shot(row):
+                    # Prompt mode never waits for input: a live pane is a running worker.
+                    row.update(observed='working', activity='working', reason='Copilot prompt-mode run in progress')
+                elif state == 'open':
                     row['observed'], row['activity'], row['reason'] = _observed(row, time.time())
                 else:
                     row.update(observed='ended' if state in {'missing', 'ended'} else 'unknown',
@@ -1031,7 +1070,7 @@ class Hub:
         decision instead, and any other working session gets the pointer once
         it is observed idle. Only the close's own waiter types.
         """
-        if (row['transport'] != 'terminal' or record.get('pointer_at') is not None
+        if (row['transport'] != 'terminal' or one_shot(row) or record.get('pointer_at') is not None
                 or record['delivery'].get('delivered_at') is not None or closure.withheld(row) is not None):
             return
         try:

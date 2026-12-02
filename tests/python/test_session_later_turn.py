@@ -8,8 +8,8 @@ it runs the row reads reported-but-working and a close asks instead of
 terminating; when it ends without a new report the row is finished again. Only
 a new report, a new Control assignment or a resume replaces the report. Each
 harness is driven with the events its hooks actually emit: Claude (Stop with a
-background task count), Codex (Stop, no background count) and Copilot (no
-turn-end event: its report reads finished once the observation is stale, and a
+background task count), Codex (Stop, no background count) and a Copilot Room
+(no turn-end event: its report reads ready once the observation is stale, and a
 close always asks).
 """
 from lib.control import session_view
@@ -49,6 +49,14 @@ class LaterTurnFixture(FastClose):
         self.assertEqual(session_view.state_section(shown), 'state:ready')
         self.assertEqual(shown['report']['state'], 'finished')
         self.assertEqual(shown['result'], 'Done')
+        return shown
+
+    def assert_ready_room(self, sid):
+        """An open Room's finished report is a checkpoint: idle, waiting for the operator (#105)."""
+        shown = self.hub.show(sid)
+        self.assertEqual((shown['activity'], shown.get('reported_activity')), ('idle', 'finished'), shown['next_step'])
+        self.assertTrue(shown['next_step'].startswith('Saved '), shown['next_step'])
+        self.assertEqual(shown['report']['state'], 'finished')
         return shown
 
     def assert_reported_working(self, sid):
@@ -132,15 +140,17 @@ class LaterTurnTests(LaterTurnFixture):
         self.assert_finished(sid)
         self.assertEqual(self.request(sid)['lifecycle'], 'closed')
 
-    def test_copilot_wake_without_a_report_reads_finished_but_closes_by_asking(self):
-        sid = self.launch(harness='copilot')['session_id']
+    def test_copilot_room_wake_without_a_report_reads_ready_but_closes_by_asking(self):
+        # A Copilot worker is one prompt-mode run whose pane exits when it ends
+        # (test_control_copilot_worker); a Copilot Room keeps the no-turn-end rule.
+        sid = self.launch(harness='copilot', profile='room')['session_id']
         self.finish(sid, stop=False)
         self.quiet(sid)
-        self.assert_finished(sid)
+        self.assert_ready_room(sid)
         self.wake(sid, 'tool-completed')
         self.assert_reported_working(sid)
         self.quiet(sid)
-        self.assert_finished(sid)
+        self.assert_ready_room(sid)
         # Copilot never shows the turn ending, so a close asks (subtraction B2).
         self.assertEqual(self.request(sid)['lifecycle'], 'closing')
         self.hub.close(sid, force=True)
