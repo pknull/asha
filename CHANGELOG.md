@@ -3,15 +3,15 @@
 ## Unreleased — session 3.5.0: Copilot as an unattended fallback worker
 
 - A Control Copilot worker runs one non-interactive `copilot --prompt=BRIEF`
-  per generation instead of an interactive session, so it never waits at a
+  instead of an interactive session, so it never waits at a
   folder-trust or approval prompt: shell commands and file writes inside the
   folder are approved; paths outside it (other than the system temporary
   directory), URLs and MCP tools are refused and the run carries on. Asha's
   deny guards still deny. A Copilot Room is unchanged.
 - Every Copilot worker runs under Copilot's own `--max-ai-credits`:
   `session launch --max-credits N` (30 to 1000, default 100), refused for other
-  harnesses and for Rooms. Each generation gets a fresh `--session-id`, so the
-  hub reads that run's own record.
+  harnesses and for Rooms. The run gets a fresh `--session-id`, so the hub
+  reads its own record.
 - Once the run's pane has exited, the hub reads Copilot's session record, from
   typed fields only: the model that answered (`reported`, or `requested` when
   none did), tokens, credits spent against the cap, the last assistant message,
@@ -23,12 +23,9 @@
   Only Copilot's own typed failure outranks a report. The outcome is stored
   once the pane was seen dead or the record shut down. A close never types
   into the pane, and the overview counts an asking worker as needing input.
-- A resume of a Copilot worker starts a new run under the same cap, briefed
-  with the launch assignment, the last result, the question it stopped on and
-  the continuation, never Copilot's own session resume. The reported text is
-  cleaned and cut to what a pane can take, and a brief it still could not
-  take is refused before anything is stopped. A worker launched before credit
-  caps is refused.
+- An unattended Copilot worker cannot be resumed: `session resume` on one is
+  refused with a message to launch a new job, and nothing about the session
+  changes. A worker that stops to ask reads `needs-input` with its question.
 - The operate-control skill's usage-limit fallback becomes: the other of Claude
   and Codex, then an unattended Copilot worker on `claude-sonnet-5.5` with a
   stated cap, then structured Pi (Keeper, 2026-12-01), on Pi's terms, and the

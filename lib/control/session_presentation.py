@@ -52,7 +52,7 @@ def present(row):
         hint = 'Failed: check work' if activity == 'failed' else 'Budget exhausted: inspect'
     elif ended and activity == 'needs-input':
         # An unattended Copilot run that reported its question and stopped.
-        hint = 'Ended asking: resume to answer'
+        hint = 'Ended asking: launch a new job to answer'
     elif ended:
         hint = 'Done: close record' if finished else 'Ended unreported: check work'
     elif activity in {'needs-input', 'waiting-input'}:

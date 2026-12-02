@@ -320,7 +320,7 @@ install missing project packages.
 ### Unattended Copilot worker
 
 A Copilot worker (`--harness copilot`, worker profile, terminal transport) runs
-one non-interactive prompt-mode session per generation (Keeper, 2026-12-01).
+one non-interactive prompt-mode session (Keeper, 2026-12-01), and is never resumed.
 Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
 --allow-tool=write --no-ask-user --disable-builtin-mcps --max-ai-credits N
 --session-id ID --prompt=BRIEF`; `--prompt=` keeps a brief that starts with
@@ -329,11 +329,10 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
 
 - **Credit cap.** `session launch --max-credits N` (30, Copilot's own minimum,
   to 1000; default 100) becomes Copilot's `--max-ai-credits`. It is refused for
-  any other harness and for a Room. A resume runs a new session under the same
-  cap, so credits are counted per run and summed across runs.
-- **Session ID.** Each generation gets a fresh UUID, passed as `--session-id`,
-  stored as `copilot_session_id` and added to `native_ids`, so the hub reads
-  that run's own record: `$COPILOT_HOME` (default `~/.copilot`)
+  any other harness and for a Room.
+- **Session ID.** The run gets a fresh UUID, passed as `--session-id`, stored as
+  `copilot_session_id` and added to `native_ids`, so the hub reads that run's
+  own record: `$COPILOT_HOME` (default `~/.copilot`)
   `/session-state/<id>/events.jsonl`.
 - **Brief.** The hub appends a short note to the assignment: this is one
   non-interactive run under a credit cap, what is approved and what is
@@ -367,7 +366,7 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
   | Record | Row |
   | --- | --- |
   | routine shutdown, worker reported finished | `finished` |
-  | worker reported needs-input, then exited | `needs-input` with its question (next step `Ended asking: resume to answer`) |
+  | worker reported needs-input, then exited | `needs-input` with its question (next step `Ended asking: launch a new job to answer`) |
   | routine shutdown, no report | `exited` (`ended`) |
   | a `session.error` the run did not carry on past | `failed`, category from `errorType`: `rate_limit` is `quota`; `quota` (HTTP 402, the premium allowance) is `billing`; `authentication` and `authorization` are `authentication`; `session_limits` is `native-budget`; any other (a refused model is a `query` error) is `provider` |
   | credits at 90% of the cap or more, no finished or needs-input report | `budget-exhausted` (`native-budget`) |
@@ -385,23 +384,15 @@ Its pane runs `copilot [--model M] [--effort E] --allow-tool=shell
   reported finished and was then killed reads `finished` (its stored outcome
   keeps `incomplete`), and a read that fails once says nothing, so the report
   stands until a later read.
-- **Resume.** `session resume ID --prompt TEXT` stops an ended run (one
-  already stopped or closed is not stopped again) and starts a new run under
-  the same cap. Its brief carries the launch assignment, the last reported
-  result, the question the previous run stopped on, and the continuation;
-  earlier continuations are not carried, so restate any that still apply. The
-  reported text is cut to 2,000 characters and cleaned of the control and
-  format characters a pane refuses. A brief the pane could not take is refused
-  before anything is stopped. A `session send` withdraws the question, so
-  answer with the resume. It never asks Copilot to resume its own session,
-  even when Asha's hooks bound that session's ID. A Copilot worker launched
-  before credit caps has no cap to reuse and is refused, untouched: launch a
-  new session.
+- **No resume.** `session resume ID` on a Copilot worker is refused with
+  `an unattended Copilot worker cannot be resumed; launch a new job instead`,
+  and nothing about the session changes. A worker that stops to ask reads
+  `needs-input` with its question; the operator answers by launching a new
+  job.
 - **Model and credits.** The record's `usage.model` enters
   `selection_reported` (provenance `reported`); a run in which no model
   answered, such as a refused model, stays `requested`. `usage.credits` holds
-  `used`, `cap` and `runs`, and `usage_line` shows `credits USED/CAP`, or
-  `credits USED over N runs (cap CAP each)` once a resume has added a run.
+  `used` and `cap`, and `usage_line` shows `credits USED/CAP`.
 - **Close.** A close never types into the pane: an exited run closes at once,
   and a running one is terminated, unsaved, when the close's wait ends.
 - **Limits.** A hung run reads `working` with nothing to show it stalled, and

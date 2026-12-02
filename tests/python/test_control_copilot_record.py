@@ -71,7 +71,7 @@ class CopilotUsageTests(unittest.TestCase):
         self.assertEqual(result['tokens'], {'input': 200, 'cache_read': 1200, 'cache_write': 600, 'output': 120,
                                             'reasoning': 0, 'total': 2120})
         self.assertEqual((result['model'], result['effort']), (MODEL, 'medium'))
-        self.assertEqual(result['credits'], {'used': 3.75, 'cap': 30, 'runs': 1})
+        self.assertEqual(result['credits'], {'used': 3.75, 'cap': 30})
         self.assertIn('credits 3.75/30', session_usage.line(result))
 
     def test_the_shutdown_total_is_final(self):
@@ -98,7 +98,7 @@ class CopilotUsageTests(unittest.TestCase):
 
     def test_a_live_record_counts_its_usage_records(self):
         write_record(self.home / 'copilot', NATIVE, [start(cap=100), usage(2.5), usage(1.25)])
-        self.assertEqual(self.read()['credits'], {'used': 3.75, 'cap': 100, 'runs': 1})
+        self.assertEqual(self.read()['credits'], {'used': 3.75, 'cap': 100})
 
     def test_default_home_and_a_missing_record(self):
         write_record(self.home / '.copilot', NATIVE, [start(), usage(1)])
@@ -106,10 +106,9 @@ class CopilotUsageTests(unittest.TestCase):
         missing = session_usage.read('copilot', ['33333333-0000-4000-8000-000000000001'], env={'HOME': str(self.home)})
         self.assertEqual((missing['status'], missing['reason']), ('unknown', 'native record not found'))
 
-    def test_credits_over_several_runs(self):
-        usage = {'credits': {'used': 7.5, 'cap': 100, 'runs': 2}}
-        self.assertEqual(session_usage.credits_label(usage), 'credits 7.5 over 2 runs (cap 100 each)')
-        self.assertEqual(session_usage.credits_label({'credits': {'used': 3, 'cap': 30, 'runs': 1}}), 'credits 3/30')
+    def test_credits_label(self):
+        self.assertEqual(session_usage.credits_label({'credits': {'used': 3, 'cap': 30}}), 'credits 3/30')
+        self.assertEqual(session_usage.credits_label({'credits': {'used': 3.5, 'cap': None}}), 'credits 3.5')
         self.assertEqual(session_usage.credits_label({'tokens': {}}), '')
 
     def test_a_refused_model_spent_nothing_and_ran_no_model(self):
@@ -117,7 +116,7 @@ class CopilotUsageTests(unittest.TestCase):
                                                      error('query', 'Execution failed: Model "unknown-model" is not available.'),
                                                      shutdown()])
         result = self.read()
-        self.assertEqual((result['model'], result['credits']), (None, {'used': 0.0, 'cap': 30, 'runs': 1}))
+        self.assertEqual((result['model'], result['credits']), (None, {'used': 0.0, 'cap': 30}))
 
 
 class CopilotRunOutcomeTests(ClosureFixture):
@@ -202,7 +201,7 @@ class CopilotRunOutcomeTests(ClosureFixture):
         shown = self.hub.show(sid)
         self.assertEqual((shown['activity'], shown['question']), ('needs-input', 'Which branch should I use?'))
         self.assertEqual(states_of(shown), {'needs-input', 'ended'})
-        self.assertEqual(shown['next_step'], 'Ended asking: resume to answer')
+        self.assertEqual(shown['next_step'], 'Ended asking: launch a new job to answer')
 
     def test_a_question_outranks_an_engaged_cap(self):
         row = self.launch(harness='copilot', model=MODEL, max_credits=30)
@@ -284,7 +283,6 @@ class CopilotRunOutcomeTests(ClosureFixture):
                      [start(), usage(1), error('rate_limit', 'Rate limited.'), shutdown()])
         self.tmux.dead = True
         self.assertEqual(self.hub.show(sid)['failure']['category'], 'quota')
-        self.assertEqual(self.hub.get(sid)['copilot_outcome']['session_id'], row['copilot_session_id'])
         # Stored once: the record is not read again.
         write_record(self.copilot_home, row['copilot_session_id'],
                      [start(), usage(1), said('Done.'), shutdown(credits=1)])

@@ -69,7 +69,7 @@ HOOK_SILENCE_SECONDS = 90
 # OpenCode sessions report explicitly and are never "hooks not reporting".
 HOOK_REPORTING_HARNESSES = frozenset({'claude', 'codex', 'pi'})
 # An unattended Copilot worker types nothing and is typed nothing: one
-# prompt-mode run per generation that exits when done.
+# prompt-mode run that exits when done, and is never resumed.
 ONE_SHOT_BRIEF = (
     'This is one non-interactive Copilot run under a credit cap: nothing can answer a question while it runs, and '
     'the run ends when you stop. Shell commands and file writes inside this folder are approved; paths outside '
@@ -171,31 +171,6 @@ def one_shot(row):
     """Whether ``row`` is an unattended Copilot worker: a terminal run launched with a credit cap."""
     return (row.get('harness') == 'copilot' and row.get('transport') == 'terminal'
             and (row.get('spec') or {}).get('max_credits') is not None)
-
-
-BRIEF_PART_CHARS = 2000    # report text carried into a Copilot worker's next brief
-
-
-def _brief_part(value):
-    """Report text as a pane brief can carry it: a Room prompt refuses control and
-    format characters, so they are dropped, line by line; long text is cut."""
-    from .text import sanitize
-    cleaned = '\n'.join(sanitize(line) for line in str(value).splitlines()).strip()
-    return cleaned if len(cleaned) <= BRIEF_PART_CHARS else cleaned[:BRIEF_PART_CHARS] + ' [cut]'
-
-
-def room_brief(row, prompt):
-    """What a terminal session's pane is given: ``prompt``, then the completion
-    instruction and, for a worker, the session tools and any unattended-run note."""
-    from .session_completion import instruction
-    brief = prompt + '\n\n' + instruction(row['profile'])
-    if row['profile'] == 'worker':
-        brief += ('\n\nOptional session tools: `asha control session report --state needs-input --text "question"` '
-                  'or `--state finished --text "result"`; `asha control session messages` reads queued context. '
-                  'Work normally using this repository and your native harness. No initiative or per-turn report is required.')
-    if one_shot(row):
-        brief += '\n\n' + ONE_SHOT_BRIEF
-    return brief
 
 
 def current_failure(row):
@@ -590,7 +565,7 @@ class Hub:
         from . import session_guidance as guidance
         run = {}
         if one_shot(row):
-            # Each generation is a new Copilot session whose record the hub reads by this ID.
+            # The run is one Copilot session whose record the hub reads by this ID.
             native = str(uuid.uuid4())
             run = dict(copilot_session_id=native, native_ids=session_usage.remember(row, native))
         row = self._update(row['session_id'], expected_generation=row['generation'], current_assignment=prompt,
@@ -601,7 +576,15 @@ class Hub:
         prompt = text(prompt + block, 'assignment with selected guidance')
         if row['transport'] == 'structured':
             return self._start_structured(row, prompt, max_turns=max_turns)
-        brief = room_brief(row, prompt)
+        from .session_completion import instruction
+        prompt += '\n\n' + instruction(row['profile'])
+        brief = prompt
+        if row['profile'] == 'worker':
+            brief += ('\n\nOptional session tools: `asha control session report --state needs-input --text "question"` '
+                      'or `--state finished --text "result"`; `asha control session messages` reads queued context. '
+                      'Work normally using this repository and your native harness. No initiative or per-turn report is required.')
+        if one_shot(row):
+            brief += '\n\n' + ONE_SHOT_BRIEF
         try:
             # Friendly labels may repeat. Rooms retain every incarnation.
             room_name = f"session-{row['session_id']}-{row['generation']}"
@@ -766,9 +749,8 @@ class Hub:
             refresh_usage = self._present_run_outcome(row, seen_dead=seen_dead) or refresh_usage
         with self.database() as db, db.transaction() as c:
             row['pending_messages'] = c.execute("SELECT COUNT(*) FROM hub_messages WHERE session_id=? AND state='queued'", (sid,)).fetchone()[0]
-        row['capabilities'] = {'attach': 'native-terminal', 'send': 'queued-until-read', 'permissions': 'native',
-                               # A Copilot worker resumes as a new run with the previous assignment as context.
-                               'resume': row['harness'] in {'claude', 'codex', 'pi'} or one_shot(row),
+        row['capabilities'] = {'attach': 'native-terminal', 'send': 'queued-until-read',
+                               'permissions': 'native', 'resume': row['harness'] in {'claude', 'codex', 'pi'},
                                'close': 'stop-hook-final-turn' if row['harness'] in closure.STOP_HOOK_HARNESSES else 'queued-request-only'}
         self._present_session(row, refresh_usage=refresh_usage)
         return row
@@ -786,7 +768,7 @@ class Hub:
         usage alongside it.
         """
         stored = row.get('copilot_outcome') or {}
-        fresh = stored.get('session_id') != row.get('copilot_session_id')
+        fresh = not stored
         if fresh:
             from . import copilot_record
             path = copilot_record.locate(row.get('copilot_session_id'), self.env)
@@ -803,7 +785,7 @@ class Hub:
                     # A typed error's message is provider text: redacted like a Stop's last words.
                     outcome = dict(outcome, reason=_said_text(outcome['reason']) or f"Copilot run failed ({outcome['kind']})")
                 said = _said_text(summary['last_said']) if summary and summary['last_said'] else None
-                stored = dict(session_id=row.get('copilot_session_id'), outcome=outcome,
+                stored = dict(outcome=outcome,
                               last_said=dict(text=said, at=time.time()) if said else None)
                 if summary is not None and (summary['shutdown'] is not None or seen_dead):
                     try:
@@ -1352,6 +1334,9 @@ class Hub:
         row = self.get(sid)
         if max_turns is not None and row['transport'] == 'terminal':
             raise StoreError('a terminal session has no turn budget')
+        if row['harness'] == 'copilot' and row['profile'] == 'worker' and row['transport'] == 'terminal':
+            # One prompt-mode run that exits when done: nothing to continue, and a new run would not know this one.
+            raise StoreError('an unattended Copilot worker cannot be resumed; launch a new job instead')
         if row['lifecycle'] == 'closing':
             raise StoreError('a close is pending; let it finish, or force-close first')
         if row['transport'] == 'structured':
@@ -1384,64 +1369,25 @@ class Hub:
             self._update(sid, lifecycle='open')
             self._wake_structured(sid)
             return self.show(sid)
-        if row['harness'] == 'copilot' and row['profile'] == 'worker' and not one_shot(row):
-            raise StoreError('this Copilot worker predates unattended prompt-mode runs; launch a new session')
-        # Composed and checked before anything is stopped or the generation moves.
-        brief = self._next_run_brief(row, prompt) if one_shot(row) else None
-        if row['lifecycle'] in {'starting', 'interrupted'}:
-            ended = True
-        else:
-            shown = self.show(sid)
-            # An unattended Copilot run that ended reads exited, finished, failed,
-            # budget-exhausted or asking: each is over, so the resume stops it.
-            # One already stopped or closed is not stopped again.
-            ended = shown['activity'] == 'exited' or (one_shot(row) and row['lifecycle'] not in {'stopped', 'closed'}
-                                                      and shown['process_state'] == 'ended')
-        if ended:
+        if row['lifecycle'] in {'starting', 'interrupted'} or self.show(sid)['activity'] == 'exited':
             self._stop(row, close=False)
             row = self.get(sid)
         if row['lifecycle'] not in {'stopped', 'closed'}:
             raise StoreError('stop the previous session before resuming')
-        # Each Copilot worker run is a new Copilot session: the ID its hooks
-        # reported is never resumed, and the previous assignment goes in the brief.
-        native = None if one_shot(row) else row['native_id']
-        if native and row['harness'] not in {'claude', 'codex', 'pi'}:
+        if row['native_id'] and row['harness'] not in {'claude', 'codex', 'pi'}:
             raise StoreError('native resume unavailable for this harness; launch a new conversation')
-        if brief is not None:
-            prompt = brief
-        elif not native:
+        if not row['native_id']:
             prompt = ('Previous assignment:\n' + row['prompt'] +
                       ('\nPrevious reported result:\n' + row['result'] if row.get('result') else '') +
                       '\nOperator continuation:\n' + prompt)
-        row = self._update(sid, lifecycle='starting', room_id=str(uuid.uuid4()), native_id=native,
+        row = self._update(sid, lifecycle='starting', room_id=str(uuid.uuid4()),
                            room_history=row.get('room_history', []) + [row['room_id']],
                            closure=None, closure_history=row.get('closure_history', []) + ([row['closure']] if row.get('closure') else []),
                            generation=row['generation'] + 1, learning_ids=learning_ids,
                            report=None, prompt_since_report=False, asks=None, waiting_since=None,
                            native_activity='unknown', native_observed_at=None, native_emitted_at=None, background_tasks=None, last_said=None,
-                           reason='Resuming native conversation' if native else 'Starting with explicit continuation context; native resume ID unavailable')
+                           reason='Resuming native conversation' if row['native_id'] else 'Starting with explicit continuation context; native resume ID unavailable')
         return self._start(row, text(prompt, 'continuation'))
-
-    def _next_run_brief(self, row, continuation):
-        """A Copilot worker's next run starts with no memory of the last, so its brief
-        carries the assignment, the last reported result, the question the last run
-        stopped on, and the continuation. Refused here, before anything changes, when
-        the pane could not take it (the selected guidance is added later, unchecked)."""
-        asked = report_of(row) or {}
-        question = _brief_part(asked['text']) if asked.get('state') == 'needs-input' and asked.get('text') else ''
-        result = _brief_part(row['result']) if row.get('result') else ''
-        brief = ('Previous assignment:\n' + row['prompt'] +
-                 ('\nPrevious reported result:\n' + result if result else '') +
-                 ('\nThe previous run stopped to ask:\n' + question if question else '') +
-                 '\nOperator continuation:\n' + continuation)
-        from .rooms import RoomError, room_respawn_argv
-        try:
-            room_respawn_argv(Path(__file__).resolve().parents[2], row['harness'], room_brief(row, brief),
-                              hub_session=True, selection=requested(row.get('spec')), profile=row['profile'],
-                              max_credits=row['spec']['max_credits'], native_id=str(uuid.UUID(int=0)))
-        except RoomError as exc:
-            raise StoreError(f'cannot resume: {exc}; launch a new session with a shorter assignment') from exc
-        return brief
 
     def send(self, sid, body, *, key, learning_ids=None):
         from .sessions import refuse_managed_operator

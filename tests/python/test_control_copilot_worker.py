@@ -1,4 +1,4 @@
-"""Unattended Copilot worker: one prompt-mode run per generation under a credit cap.
+"""Unattended Copilot worker: one prompt-mode run under a credit cap, never resumed.
 
 An attended Copilot Room is unchanged and keeps every prompt. The run's own
 record (model, credits, how it ended) is covered in test_control_copilot_record.
@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from lib.control.rooms import MAX_PROMPT_BYTES, RoomError, room_launch_argv, room_tmux_argv
-from lib.control.session_hub import report_of, room_brief
+from lib.control.rooms import RoomError, room_launch_argv, room_tmux_argv
+from lib.control.session_hub import report_of
 from lib.control.session_wait import states_of
 from lib.control.store import StoreError
 from tests.python.test_control_copilot_record import error, said, shutdown, start, usage, write_record
@@ -78,17 +78,6 @@ class CopilotWorkerHubTests(ClosureFixture):
         args = self.copilot_args()
         return args[args.index(name) + 1]
 
-    def brief(self):
-        argv = self.tmux.respawned[-1][1]
-        return base64.b64decode(argv[argv.index(LAUNCHER) - 1]).decode()
-
-    def reported(self, state, body, **launch):
-        sid = self.launch(harness='copilot', **launch)['session_id']
-        with self.acting_as(sid):
-            self.hub.report(state=state, body=body)
-        self.tmux.dead = True
-        return sid
-
     # Launch
 
     def test_a_worker_defaults_to_a_cap_of_100_and_a_fresh_session_id(self):
@@ -124,139 +113,44 @@ class CopilotWorkerHubTests(ClosureFixture):
         self.assertNotIn('max_credits', row['spec'])
         self.assertIsNone(row.get('copilot_session_id'))
 
-    def test_a_resumed_worker_runs_a_new_session_under_the_same_cap(self):
-        row = self.launch(harness='copilot', max_credits=40)
-        first = row['copilot_session_id']
-        self.tmux.dead = True
-        self.hub.stop(row['session_id'])
-        self.tmux.dead = False
-        resumed = self.hub.resume(row['session_id'], prompt='Continue')
-        self.assertNotEqual(resumed['copilot_session_id'], first)
-        self.assertEqual(self.flag('--session-id'), resumed['copilot_session_id'])
-        self.assertEqual(self.flag('--max-ai-credits'), '40')
-        self.assertEqual(resumed['native_ids'], [first, resumed['copilot_session_id']])
+    # Resume
 
-    def test_a_worker_whose_hook_bound_its_run_resumes_as_a_new_run(self):
-        # Asha's Copilot hooks report the run's session ID; a resume never asks
-        # Copilot to continue that session, it starts a new one with the context.
-        row = self.launch(harness='copilot', max_credits=40)
-        sid, first = row['session_id'], row['copilot_session_id']
-        with self.acting_as(sid):
-            self.hub.observe('session-start', native_id=first, cwd=str(self.project))
-        self.assertEqual(self.hub.get(sid)['native_id'], first)
-        self.tmux.dead = True
-        resumed = self.hub.resume(sid, prompt='Continue with the tests')
-        self.assertNotEqual(resumed['copilot_session_id'], first)
-        self.assertEqual(self.flag('--session-id'), resumed['copilot_session_id'])
-        self.assertFalse(any(arg.startswith('--resume') for arg in self.copilot_args()))
-        argv = self.tmux.respawned[-1][1]
-        brief = base64.b64decode(argv[argv.index(LAUNCHER) - 1]).decode()
-        self.assertTrue(brief.startswith('--prompt=Previous assignment:'), brief[:80])
-        self.assertIn('Continue with the tests', brief)
-
-    def test_an_ended_run_resumes_whatever_its_outcome(self):
-        # An exited, failed, budget-exhausted or asking run is stopped by the resume itself.
-        cases = (('exited', [start(), usage(1), said('Done.'), shutdown(credits=1)], None),
-                 ('failed', [start(), usage(1), error('rate_limit', 'Rate limited.'), shutdown()], None),
-                 ('budget-exhausted', [start(cap=30), usage(28), shutdown(credits=28)], None),
-                 ('needs-input', [start(), usage(1), shutdown(credits=1)], 'needs-input'))
-        for index, (activity, events, report) in enumerate(cases):
-            with self.subTest(activity=activity):
-                self.tmux.dead = False
-                row = self.launch(harness='copilot', max_credits=30,
-                                  session_id=f'55555555-0000-4000-8000-00000000000{index}')
-                sid = row['session_id']
-                write_record(self.root / 'copilot-home', row['copilot_session_id'], events)
-                if report:
-                    with self.acting_as(sid):
-                        self.hub.report(state=report, body='Which branch?')
-                self.tmux.dead = True
-                self.assertEqual(self.hub.show(sid)['activity'], activity)
-                self.assertEqual(self.hub.resume(sid, prompt='Use main')['lifecycle'], 'open')
-
-    def test_resuming_a_stopped_or_closed_worker_stops_nothing_again(self):
-        for index, final in enumerate(('stopped', 'closed')):
-            with self.subTest(final=final):
-                self.tmux.dead = False
-                sid = self.launch(harness='copilot', session_id=f'66666666-0000-4000-8000-00000000000{index}')['session_id']
-                self.tmux.dead = True
-                if final == 'stopped':
-                    self.hub.stop(sid)
-                else:
-                    self.hub.close(sid, wait=1)
-                self.assertEqual(self.hub.get(sid)['lifecycle'], final)
-                with mock.patch.object(self.hub, '_stop', wraps=self.hub._stop) as stop:
-                    self.assertEqual(self.hub.resume(sid, prompt='Continue')['lifecycle'], 'open')
-                stop.assert_not_called()
-
-    def test_a_resume_after_a_question_briefs_that_question(self):
-        row = self.launch(harness='copilot', max_credits=40)
-        sid = row['session_id']
-        with self.acting_as(sid):
-            self.hub.report(state='needs-input', body='Which branch should I use?')
-        self.tmux.dead = True
-        self.hub.resume(sid, prompt='Use main')
-        argv = self.tmux.respawned[-1][1]
-        brief = base64.b64decode(argv[argv.index(LAUNCHER) - 1]).decode()
-        self.assertIn('Which branch should I use?', brief)
-        self.assertLess(brief.index('Which branch should I use?'), brief.index('Use main'))
-
-    def test_report_text_a_pane_cannot_take_is_cleaned_for_the_brief(self):
-        # A Room prompt refuses control and format characters; report text may hold them.
-        cases = (('needs-input', 'Which branch\u200b should I use?', 'Which branch should I use?'),
-                 ('needs-input', '\x1b[31mWhich branch?\x1b[0m', 'Which branch?'),
-                 ('needs-input', 'Ship it? \U0001F469\u200d\U0001F4BB', 'Ship it?'),
-                 ('finished', 'Done\u200b, see\tthe notes', 'Done, see the notes'))
-        for index, (state, body, shown) in enumerate(cases):
-            with self.subTest(body=body):
-                self.tmux.dead = False
-                sid = self.reported(state, body, session_id=f'77777777-0000-4000-8000-00000000000{index}')
-                self.assertEqual(self.hub.resume(sid, prompt='Use main')['lifecycle'], 'open')
-                self.assertIn(shown, self.brief())
-
-    def test_a_finished_report_adds_no_question(self):
-        sid = self.reported('finished', 'Done')
-        self.hub.resume(sid, prompt='Also add tests')
-        self.assertIn('Previous reported result:\nDone', self.brief())
-        self.assertNotIn('stopped to ask', self.brief())
-
-    def test_a_long_question_is_cut(self):
-        sid = self.reported('needs-input', 'Q' * 9000)
-        self.hub.resume(sid, prompt='Use main')
-        self.assertLess(self.brief().count('Q'), 2100)
-
-    def test_a_brief_too_large_for_the_pane_is_refused_before_anything_changes(self):
-        suffix = len(room_brief(dict(profile='worker', harness='copilot', transport='terminal',
-                                     spec={'max_credits': 100}), '').encode())
-        sid = self.reported('needs-input', 'Q' * 1900 + '?', prompt='A' * (MAX_PROMPT_BYTES - suffix - 200))
-        before = self.hub.get(sid)
+    def assert_refused_untouched(self, sid):
+        before, respawns = self.hub.get(sid), len(self.tmux.respawned)
         with mock.patch.object(self.hub, '_stop', wraps=self.hub._stop) as stop, \
-                self.assertRaisesRegex(StoreError, 'exceeds'):
-            self.hub.resume(sid, prompt='Use main')
+                self.assertRaisesRegex(StoreError, 'cannot be resumed; launch a new job instead'):
+            self.hub.resume(sid, prompt='Continue')
         stop.assert_not_called()
         after = self.hub.get(sid)
-        self.assertEqual((after['generation'], after['lifecycle'], report_of(after)),
-                         (before['generation'], before['lifecycle'], report_of(before)))
+        for field in ('generation', 'lifecycle', 'room_id', 'copilot_session_id', 'native_ids', 'closure'):
+            self.assertEqual(after.get(field), before.get(field), field)
+        self.assertEqual((report_of(after), len(self.tmux.respawned)), (report_of(before), respawns))
 
-    def test_a_copilot_room_brief_gains_no_question(self):
-        sid = self.launch(harness='copilot', profile='room')['session_id']
-        with self.acting_as(sid):
-            self.hub.report(state='needs-input', body='Which branch should I use?')
-        self.tmux.dead = True
-        self.hub.stop(sid)
-        self.hub.resume(sid, prompt='Use main')
-        self.assertNotIn('stopped to ask', self.brief())
+    def test_an_unattended_worker_cannot_be_resumed_in_any_state(self):
+        for index, state in enumerate(('running', 'exited', 'asking', 'stopped', 'closed')):
+            with self.subTest(state=state):
+                self.tmux.dead = False
+                sid = self.launch(harness='copilot', session_id=f'55555555-0000-4000-8000-00000000000{index}')['session_id']
+                if state == 'asking':
+                    with self.acting_as(sid):
+                        self.hub.report(state='needs-input', body='Which branch?')
+                self.tmux.dead = state != 'running'
+                if state == 'stopped':
+                    self.hub.stop(sid)
+                elif state == 'closed':
+                    self.hub.close(sid, wait=1)
+                self.assert_refused_untouched(sid)
 
-    def test_an_exited_worker_from_before_credit_caps_is_refused_untouched(self):
+    def test_a_worker_from_before_credit_caps_cannot_be_resumed_either(self):
         row = self.launch(harness='copilot')
         sid = row['session_id']
         self.hub._update(sid, spec={k: v for k, v in row['spec'].items() if k != 'max_credits'})
         self.tmux.dead = True
-        with mock.patch.object(self.hub, '_stop', wraps=self.hub._stop) as stop, \
-                self.assertRaisesRegex(StoreError, 'predates'):
-            self.hub.resume(sid, prompt='Continue')
-        stop.assert_not_called()
-        self.assertEqual(self.hub.get(sid)['lifecycle'], 'open')
+        self.assert_refused_untouched(sid)
+
+    def test_a_worker_does_not_offer_resume(self):
+        sid = self.launch(harness='copilot')['session_id']
+        self.assertFalse(self.hub.show(sid)['capabilities']['resume'])
 
     # Other sessions resume as before.
 
@@ -285,20 +179,6 @@ class CopilotWorkerHubTests(ClosureFixture):
         self.hub.stop(sid)
         with self.assertRaisesRegex(StoreError, 'native resume unavailable'):
             self.hub.resume(sid, prompt='Continue')
-
-    def test_a_copilot_worker_from_before_credit_caps_cannot_resume(self):
-        row = self.launch(harness='copilot')
-        sid = row['session_id']
-        self.hub._update(sid, spec={k: v for k, v in row['spec'].items() if k != 'max_credits'})
-        self.tmux.dead = True
-        self.hub.stop(sid)
-        with self.assertRaisesRegex(StoreError, 'predates'):
-            self.hub.resume(sid, prompt='Continue')
-        self.assertEqual(self.hub.get(sid)['lifecycle'], 'stopped')
-
-    def test_a_worker_can_be_resumed(self):
-        sid = self.launch(harness='copilot')['session_id']
-        self.assertTrue(self.hub.show(sid)['capabilities']['resume'])
 
     # Running
 

@@ -26,7 +26,7 @@ Native records (shapes checked against live records, 2026-10-02):
   ``/session-state/<session id>/events.jsonl`` (``copilot_record``): each
   ``session.usage_record`` is one model call, its ``inputTokens`` including the
   cache reads and writes. A Copilot reading also carries ``credits``: the AI
-  credits spent across the session's runs and the per-run cap.
+  credits spent and the run's cap.
 
 Normalised totals: ``input`` (uncached), ``cache_read``, ``cache_write``,
 ``output`` and ``reasoning``, where reasoning is part of output for both
@@ -193,7 +193,7 @@ def _codex(records, deadline):
 
 
 def _copilot(records, deadline):
-    """Totals across the session's runs; model and effort from the newest run that called a model."""
+    """Totals, model, effort and credits from the run's record."""
     totals, model, effort, used, cap = dict.fromkeys(FIELDS, 0), None, None, 0.0, None
     for record in records:
         try:
@@ -206,7 +206,7 @@ def _copilot(records, deadline):
             model, effort = summary['model'] or model, summary['effort'] or effort
         used += copilot_record.credits_used(summary)
         cap = summary['cap'] or cap
-    return totals, model, effort, {'used': round(used, 2), 'cap': cap, 'runs': len(records)}
+    return totals, model, effort, {'used': round(used, 2), 'cap': cap}
 
 
 def _same_records(previous, records):
@@ -260,14 +260,12 @@ def read(harness, native_ids, *, env, previous=None):
 
 
 def credits_label(usage):
-    """``credits 3.5/100`` for one Copilot run; ``credits 7.5 over 2 runs (cap 100 each)``; else empty."""
+    """``credits 3.5/100`` for a Copilot run (``credits 3.5`` without a cap); else empty."""
     credits = usage.get('credits') if isinstance(usage, dict) else None
     if not isinstance(credits, dict) or type(credits.get('used')) not in {int, float}:
         return ''
     used = f"{credits['used']:.2f}".rstrip('0').rstrip('.')
-    cap, runs = credits.get('cap'), credits.get('runs')
-    if type(runs) is int and runs > 1:
-        return f'credits {used} over {runs} runs' + (f' (cap {cap} each)' if type(cap) is int else '')
+    cap = credits.get('cap')
     return f'credits {used}' + (f'/{cap}' if type(cap) is int else '')
 
 

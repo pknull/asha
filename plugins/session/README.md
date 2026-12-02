@@ -155,7 +155,7 @@ for the repository; workspace state answers what coordinates the repositories.
 
 ### 3.5.0
 
-Unattended Copilot workers: one prompt-mode run per generation under Copilot's
+Unattended Copilot workers: one prompt-mode run under Copilot's
 own credit cap (`--max-credits`), whose row reads the model, credits and
 outcome from Copilot's session record; Copilot joins the usage-limit fallback
 before Pi.
