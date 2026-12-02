@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.5.0
+**Version**: 3.6.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -107,7 +107,12 @@ the request and path checks and the limits of shell-command review.
 
 On Claude and Codex, `control-event.sh` also reports native events to Control
 for hub sessions. On Claude that includes `StopFailure`, which ends a turn an
-API error stopped (a usage limit among them) in place of `Stop`.
+API error stopped (a usage limit among them) in place of `Stop`, and
+`SubagentStart` and `SubagentStop`, which show the session's own subagents on
+its row; a Bash command that names a harness is forwarded too, so Control can
+show the direct runs it starts (`docs/session-hub.md`, "Helpers a session
+starts"). A structured Claude worker's hooks forward that helper evidence
+alone.
 
 Copilot receives one generated `asha-recovery.json`. OpenCode's generated
 plugin calls the same four recovery handlers and seals on `dispose`; it never
@@ -152,6 +157,13 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.6.0
+
+Control shows the subagents and direct harness runs a session starts (#3):
+the Claude `SubagentStart` and `SubagentStop` bridge, Bash commands naming a
+harness forwarded for run starts, and the `helpers` view on session rows
+(reinstall Claude). Observation only; nothing is refused.
 
 ### 3.5.0
 

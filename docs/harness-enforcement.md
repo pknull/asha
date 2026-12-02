@@ -139,11 +139,13 @@ prunes; it does not summarize, commit, or push.
 
 `plugins/session/hooks/hooks.json` is the source of truth. It registers
 SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure,
-PermissionRequest, Stop, StopFailure, and SessionEnd handlers. The
-`PermissionRequest` handler is the Control bridge only; it answers `{}`, so
-Claude's own dialog still decides. `StopFailure` (Claude only) is also the
-Control bridge only: it reports a turn that an API error ended and answers
-`{}`.
+PermissionRequest, Stop, StopFailure, SubagentStart, SubagentStop, and
+SessionEnd handlers. The `PermissionRequest` handler is the Control bridge
+only; it answers `{}`, so Claude's own dialog still decides. `StopFailure`
+(Claude only) is also the Control bridge only: it reports a turn that an API
+error ended and answers `{}`. `SubagentStart` and `SubagentStop` (Claude only)
+are the Control bridge only too: they report a subagent's id and type so its
+session's row shows it, and answer `{}`; they never refuse or gate a subagent.
 
 ### OpenAI Codex
 

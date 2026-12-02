@@ -288,6 +288,13 @@ on Codex, run it in the foreground with a short timeout.
 Exit 0 names the session and state; 3 is a timeout; 4 means every watched session
 ended without reaching a requested state. Exit 2 is an error.
 Read the row's `last_said` for what it last said and `session read ID` for the conversation.
+A row's `helpers` shows what the session started: its subagents and direct
+harness runs (`claude -p`, `codex exec` and the like), with what runs now and
+since when, and starts by kind. A kind its harness cannot report reads
+`running: null`, unknown rather than none. This is observation only: never
+refuse, stop or steer a session for starting helpers. A close with a helper
+running names it in `helpers_at_close` (docs/session-hub.md, "Helpers a
+session starts").
 
 Terminal attachment returns an exact verified tmux target. The dashboard opens
 it on Enter. Never use screen text to decide permissions or type into native

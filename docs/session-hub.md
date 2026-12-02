@@ -838,6 +838,109 @@ harness's permission settings; Asha does not choose an automatic bypass.
 Native prompts require an explicit decision as described below. There is no
 advertised mid-turn steering or consumption receipt.
 
+### Helpers a session starts
+
+Control shows what a session starts; it never limits it (#3). A session may
+start two kinds of helper:
+
+- a **subagent**, the harness's own helper (Claude Code's Agent tool);
+- a **direct run**, a non-interactive harness run: `claude -p` or `--print`,
+  `codex exec` (or `codex e`), `copilot -p` or `--prompt`,
+  `opencode run`, `pi -p` or `--print`, through `env`, `nohup`, `setsid`,
+  `timeout`, `sh -c`, `npx` and the like, in the foreground or the
+  background.
+
+`session list --json` and `session show --json` carry the row's `helpers`:
+
+| Field | Meaning |
+| --- | --- |
+| `label` | What runs now, such as `2 helpers (1 subagent, 1 claude run)`; empty when nothing runs |
+| `running` | Each running helper: a subagent's `id` and `type`, or a run's `harness`, `model` (when its command names one) and `pid`, with `started_at` |
+| `started`, `by_kind` | Helpers started so far, by subagent type or by run harness and model |
+| `subagents`, `runs` | Each kind's `running` count, `null` when it cannot be known, and a `detail` naming the seam or saying why it is unknown |
+
+The list and the dashboard add the label to a row only while something runs,
+and the overview summary adds `N helpers running`; a session with none looks
+as before. The session view (`show`, and the dashboard's session panel) lists
+up to eight running helpers with their start times, then the starts by kind,
+any kind that reads unknown, and the close note below.
+
+**Subagents.** Claude Code's SubagentStart and SubagentStop hooks forward a
+subagent's id and type, never its prompt or reply; both carry the parent
+conversation's ID, so the binding above applies. Claude also fires
+SubagentStart when a subagent is resumed and each time a teammate takes a
+message, so an id is counted once (the newest 128 ids are remembered); it
+fires SubagentStop for internal agents it never started, which are ignored.
+Each Stop's `background_tasks` lists the subagents still running, and that
+list replaces the running set, so a missed stop corrects itself at the next
+turn end; a Stop without the list changes nothing. A new or resumed harness
+process (SessionStart `startup` or `resume`) and SessionEnd clear the running
+set. Seen on Claude Code 2.1.334 payloads, in a Room and from a structured
+worker.
+
+**Direct runs** come from two seams:
+
+1. Claude's PreToolUse for Bash. The bridge forwards a command that names a
+   harness, on standard input (at most 64 KiB, never argv), with the tool use
+   ID. The hub parses it into the runs it starts at command positions, counts
+   each by harness and model, and keeps no command text. A mention never
+   counts: a grep, `--help` or `--version`, a here-document body, a brief
+   written to a file, a commit message.
+2. The process table (`/proc`). A run is the session's when its environment
+   carries the session's marker (`ASHA_HUB_SESSION_ID` in a Room,
+   `ASHA_MANAGED_SESSION_ID` from a structured worker), or, carrying no
+   session's marker, when it runs under the Room's pane; another session's
+   marker outranks the pane. Only the topmost run in a chain counts, and a
+   session's own harness is never one of its runs, even in prompt mode: a
+   structured worker's provider, or the harness in a Room's pane (under the
+   pane with no harness between). A live run is matched to the oldest
+   hook-counted start of its harness (and model, where both name one) stamped
+   from 5 s after to 300 s before it started; a run no hook reported, such as
+   one a script started, is counted once when first seen. The table is read at
+   most once a second (about 36 ms for 600 processes); an unreadable table
+   makes running runs unknown, never zero.
+
+Running comes from the process table, not the turn, so a run that outlives
+its turn, or its session, stays on the row until it exits.
+
+Limits, and what each seam misses:
+
+- The hook misses a run a script or a variable starts (`./run.sh`,
+  `$TOOL exec`) and never sees a run end; the table covers both.
+- The table misses a run that starts and ends between two looks, unless the
+  hook counted it, and a run that both dropped the marker (`env -i`) and left
+  the pane's process tree. A run inside a container or on another host is not
+  seen.
+- A structured worker has no pane, so only runs carrying its marker count.
+- A Room that may still be open but whose pane cannot be read shows its
+  running runs as unknown, and its close names none, since its own harness
+  cannot then be told from a run it started.
+- A process the hook counted can bind to a later run of the same harness the
+  hook did not see, within the 300 s window; that later run is then not
+  counted again.
+- Caps: 32 running subagents kept by id (more read as running, without
+  detail), 16 kinds per family (more count under `other`), the newest 32 run
+  records, 64 subagents read from one Stop, 8 runs read from one command.
+
+| Harness | Subagents | Direct-run starts | Running direct runs |
+| --- | --- | --- | --- |
+| Claude (Room and structured) | Reported: SubagentStart, SubagentStop and the Stop list | Bash PreToolUse | Process table |
+| Codex | Unknown: Codex 0.172 has subagent hooks, but Asha has not proven or registered them | Counted when first seen running | Process table |
+| Copilot CLI | Unknown: no subagent start or end reaches Asha | Counted when first seen running | Process table |
+| OpenCode | Unknown: no subagent start or end reaches Asha | Counted when first seen running | Process table |
+| Pi | None of its own (reads unknown, with that reason) | Counted when first seen running | Process table |
+
+Codex's PreToolUse reaches the same bridge, but the hub reads run starts only
+from Claude's; Codex's shell tool payload is not proven to name its command
+the same way.
+
+A stop or close with a helper running records `helpers_at_close` in its
+result and on the row: `Closed with 2 helpers (1 subagent, 1 claude run)
+running; 1 helper (1 claude run) still running after it (pid 4242)`. It looks
+again for up to a second for runs the kill hung up before naming any as
+outliving it. It is a line, never a refusal, and a resumed generation drops
+it.
+
 ### Native permission decisions
 
 The owner's ruling of 2026-11-30: the chair may allow in-project work on its
@@ -1161,7 +1264,9 @@ save project Memory, waits a bounded time, then terminates:
 4. Termination kills the Room even when a terminal is attached (the operator's
    close authorizes it; `--wait` extends it). A structured session is asked to
    stop; its store's own cleanup reconciles the provider, and the closed record
-   does not claim a confirmed process exit.
+   does not claim a confirmed process exit. A helper still running is named
+   in the result, never a reason to refuse (see
+   [Helpers a session starts](#helpers-a-session-starts)).
 5. The row reads `Closed, saved HH:MM UTC` or `Closed, unsaved`. Once the
    request went out (`closure.delivery.channel` is set), only a publication at
    or after the request is this close's save, and `closure.saved_at` reports
