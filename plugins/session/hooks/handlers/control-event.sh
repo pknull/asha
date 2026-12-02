@@ -9,11 +9,12 @@
 # source on SessionStart. That text travels on standard input; the hub redacts
 # before taking an excerpt.
 # What the session starts (#3) is forwarded too: a subagent's id and type on
-# SubagentStart and SubagentStop, the running subagents a Stop lists, and on
-# PreToolUse a Bash command that names a harness, on standard input. The hub
-# parses that command into the runs it starts and keeps no command text.
-# A structured worker (ASHA_MANAGED_SESSION_ID, no hub session) forwards this
-# helper evidence alone; its stream reports everything else.
+# SubagentStart and SubagentStop and the running subagents a Stop lists. No
+# shell command is forwarded: Control reads direct harness runs from the
+# process table. A structured worker (ASHA_MANAGED_SESSION_ID, no hub session)
+# forwards this helper evidence alone, plus the start (startup or resume) and
+# end of its own process, which ends the subagents it ran; its stream reports
+# everything else.
 # No prompt, tool input or tool output is retained beyond the permission summary. The
 # bridge is bounded (under a second on keystroke-facing events, a few seconds
 # at the session-start, Stop and session-end lifecycle boundaries), and the
@@ -60,7 +61,7 @@ HUB_SESSION="${ASHA_HUB_SESSION_ID:-}"
 MANAGED=""
 if [[ -z "$HUB_SESSION" && -n "${ASHA_MANAGED_SESSION_ID:-}" ]]; then
   case "$CONTROL_EVENT" in
-    subagent-started|subagent-stopped|tool-started|turn-stopped) MANAGED=1 ;;
+    subagent-started|subagent-stopped|turn-stopped|session-start|session-ended) MANAGED=1 ;;
   esac
 fi
 # The legacy task consumer (`asha control event`) was retired with the task
@@ -140,7 +141,7 @@ if command -v jq >/dev/null 2>&1 && [[ -n "$INPUT" ]]; then
   [[ -n "$HUB_SESSION" && ${#HOOK_CWD} -le 4096 ]] || HOOK_CWD=""
   # Only a SessionStart's source matters: /clear (source "clear") may rebind the
   # hub session to its new conversation, a nested `claude -p` ("startup") may not (F6).
-  [[ -n "$HUB_SESSION" && "$CONTROL_EVENT" == "session-start" && "$HOOK_SOURCE" =~ ^[a-z]{1,16}$ ]] || HOOK_SOURCE=""
+  [[ ( -n "$HUB_SESSION" || -n "$MANAGED" ) && "$CONTROL_EVENT" == "session-start" && "$HOOK_SOURCE" =~ ^[a-z]{1,16}$ ]] || HOOK_SOURCE=""
 fi
 # Stop and StopFailure alone supply display text from exactly one whole JSON
 # object. A NUL delimiter preserves trailing newlines without adding any bytes
@@ -238,23 +239,6 @@ if [[ "$CONTROL_EVENT" == "turn-stopped" && -z "$INPUT_TRUNCATED" && -n "$INPUT"
     | if length == 0 then "none" else join(",") end' 2>/dev/null || true)"
   [[ "$SUBAGENTS" =~ ^(none|[A-Za-z0-9_.][A-Za-z0-9_.,=:@/+-]*)$ ]] || SUBAGENTS=""
 fi
-# A Bash command that names a harness, for the hub to parse into the direct
-# runs it starts (claude -p, codex exec, ...). Any other tool, or a command
-# naming none, forwards nothing. At most 64 KiB, on stdin, never argv.
-HOOK_COMMAND=""
-HOOK_COMMAND_STDIN=""
-TOOL_ID=""
-if [[ "$CONTROL_EVENT" == "tool-started" && -z "$INPUT_TRUNCATED" && -n "$INPUT" ]] \
-    && command -v jq >/dev/null 2>&1 && printf '%s' "$INPUT" | jq -e '
-      type == "object" and .tool_name == "Bash" and (.tool_input.command | type) == "string"
-      and (.tool_input.command | length) <= 65536
-      and (.tool_input.command | test("(^|[^A-Za-z0-9_.-])(claude|codex|copilot|opencode|pi)([^A-Za-z0-9_]|$)"))' \
-      >/dev/null 2>&1; then
-  IFS= read -r -d '' HOOK_COMMAND < <(printf '%s' "$INPUT" | jq -j '.tool_input.command | (split("\u0000") | join("")), "\u0000"' 2>/dev/null || true) \
-    && HOOK_COMMAND_STDIN=1
-  TOOL_ID="$(printf '%s' "$INPUT" | jq -r '.tool_use_id | if type == "string" then . else "" end' 2>/dev/null || true)"
-  [[ "$TOOL_ID" =~ ^[A-Za-z0-9_.:-]{1,128}$ && -n "$HOOK_COMMAND_STDIN" ]] || TOOL_ID=""
-fi
 SESSION_ID="${SESSION_ID:-${ASHA_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}"
 
 # Prefer the launcher's own checkout over a PATH lookup. `bin/asha` exports
@@ -267,8 +251,11 @@ elif command -v asha >/dev/null 2>&1; then
   ASHA_CMD="asha"
 fi
 
-# A structured worker forwards only an event that carries helper evidence.
-if [[ -n "$MANAGED" ]] && ! [[ "$CONTROL_EVENT" == subagent-* || -n "$HOOK_COMMAND_STDIN" || -n "$SUBAGENTS" ]]; then
+# A structured worker forwards only an event that carries helper evidence: a
+# subagent's start or end, a Stop's list, or its own process starting afresh
+# or ending. A /clear or compaction start is the same process and says nothing.
+if [[ -n "$MANAGED" ]] && ! [[ "$CONTROL_EVENT" == subagent-* || -n "$SUBAGENTS" || "$CONTROL_EVENT" == "session-ended" \
+      || ( "$CONTROL_EVENT" == "session-start" && ( "$HOOK_SOURCE" == "startup" || "$HOOK_SOURCE" == "resume" ) ) ]]; then
   echo '{}'
   exit 0
 fi
@@ -291,21 +278,15 @@ if [[ -n "$HUB_SESSION" || -n "$MANAGED" ]]; then
     [[ -z "$SUBAGENTS" ]] || HUB_ARGS+=(--subagents "$SUBAGENTS")
     [[ -z "$AGENT_ID" ]] || HUB_ARGS+=(--agent-id "$AGENT_ID")
     [[ -z "$AGENT_TYPE" ]] || HUB_ARGS+=(--agent-type "$AGENT_TYPE")
-    [[ -z "$TOOL_ID" ]] || HUB_ARGS+=(--tool-id "$TOOL_ID")
     HUB_RC=0
-    if [[ "$HOOK_COMMAND_STDIN" == 1 ]]; then
+    if [[ "$HOOK_SAID_STDIN" == 1 ]]; then
       HUB_RESPONSE="$(
-        ASHA_HOOK_SAID_STDIN="" ASHA_HOOK_COMMAND_STDIN=1 timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
-          "$ASHA_CMD" "${HUB_ARGS[@]}" < <(printf '%s' "$HOOK_COMMAND") 2>/dev/null
-      )" || HUB_RC=$?
-    elif [[ "$HOOK_SAID_STDIN" == 1 ]]; then
-      HUB_RESPONSE="$(
-        ASHA_HOOK_SAID_STDIN=1 ASHA_HOOK_COMMAND_STDIN="" timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
+        ASHA_HOOK_SAID_STDIN=1 timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
           "$ASHA_CMD" "${HUB_ARGS[@]}" < <(printf '%s' "$HOOK_SAID") 2>/dev/null
       )" || HUB_RC=$?
     else
       HUB_RESPONSE="$(
-        ASHA_HOOK_SAID_STDIN="" ASHA_HOOK_COMMAND_STDIN="" timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
+        ASHA_HOOK_SAID_STDIN="" timeout --signal=TERM --kill-after=0.1 "$HUB_CONTROLLER_SECONDS" \
           "$ASHA_CMD" "${HUB_ARGS[@]}" </dev/null 2>/dev/null
       )" || HUB_RC=$?
     fi
@@ -321,7 +302,7 @@ if [[ -n "$HUB_SESSION" || -n "$MANAGED" ]]; then
       [[ -z "$SESSION_ID" ]] || LOST_ARGS+=(--native-id "$SESSION_ID")
       DETACH=()
       ! command -v setsid >/dev/null 2>&1 || DETACH=(setsid)
-      ( ASHA_HOOK_SAID_STDIN="" ASHA_HOOK_COMMAND_STDIN="" "${DETACH[@]}" timeout --signal=TERM --kill-after=0.5 20 "$ASHA_CMD" "${LOST_ARGS[@]}" \
+      ( ASHA_HOOK_SAID_STDIN="" "${DETACH[@]}" timeout --signal=TERM --kill-after=0.5 20 "$ASHA_CMD" "${LOST_ARGS[@]}" \
           </dev/null >/dev/null 2>&1 & )
     fi
   fi

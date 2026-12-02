@@ -1,35 +1,29 @@
 """What a session starts (#3): its harness's own subagents and direct harness runs.
 
 Observation only. Nothing here refuses, delays or changes what a session does;
-it reads hook evidence the bridge forwards and the process table, and keeps a
-small bounded record on the hub row (``helper_log``).
+it reads the subagent hook evidence the bridge forwards and the process table,
+and keeps a small bounded record on the hub row (``helper_log``).
 
 Two kinds of helper:
 
 * A subagent is a helper the harness starts inside its own process (Claude
   Code's Agent tool). SubagentStart and SubagentStop hooks name it by
-  ``agent_id`` and ``agent_type``; a Stop that lists no background work proves
-  none is still running.
-* A direct run is another harness run as a shell command (``codex exec``,
-  ``claude -p``, ``copilot -p``, ``opencode run``, ``pi -p``). Its start is read
-  from the shell-command hook by parsing the command: only a harness at a
-  command position counts, so a grep, a help or version call, or a brief
-  written to a file never does. Whether it is running is read from the process
-  table, which also finds a run a script started.
+  ``agent_id`` and ``agent_type``; a Stop lists the ones still running.
+* A direct run is another harness run non-interactively (``claude -p``,
+  ``codex exec``, ``copilot -p``, ``opencode run``, ``pi -p``). It is seen only
+  in the process table, from the argv the kernel executed, and counts as
+  started the first time it is seen there. No shell text is read, and nothing
+  is taken from a run's arguments: a run is its harness, pid and start time.
 """
 from __future__ import annotations
 
 import os
 import re
-import shlex
+import threading
 import time
 
 HARNESSES = ('claude', 'codex', 'copilot', 'opencode', 'pi')
-# npm package names a runner (npx, bunx) may start a harness by.
-PACKAGES = {'@openai/codex': 'codex', '@anthropic-ai/claude-code': 'claude', '@github/copilot': 'copilot',
-            'opencode-ai': 'opencode', 'opencode': 'opencode', '@earendil-works/pi-coding-agent': 'pi',
-            '@mariozechner/pi-coding-agent': 'pi'}
-# A help or version request is never a run, whatever else the command says.
+# A help or version request is never a run.
 HELP = frozenset({'-h', '--help', '--version', '-V', '-v', 'help'})
 # Options that take a value before the subcommand, so the value is not read as one.
 _VALUE_OPTIONS = {
@@ -38,42 +32,14 @@ _VALUE_OPTIONS = {
               '--local-provider', '--remote', '--remote-auth-token-env'},
     'opencode': {'--log-level', '-m', '--model', '--port', '--hostname'},
 }
-_MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}')
-# One command contributes at most this many runs; a generated script cannot flood a row.
-RUNS_PER_COMMAND = 8
-# The hook forwards at most this much of a command; a longer one is parsed in that prefix.
-COMMAND_LIMIT = 64 * 1024
-_SEPARATOR_CHARS = frozenset(';&|()\n')
-_ASSIGNMENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
-_HEREDOC = re.compile(r'(?<!<)<<(-?)[ \t]*([\'"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2')
-# Words that may stand before a command without being its program.
-_KEYWORDS = frozenset({'!', '{', '}', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'coproc',
-                       'exec', 'builtin', 'nohup', 'unbuffer'})
-# Prefix programs that run the command after their own options (option -> takes a value).
-_WRAPPERS = {
-    'env': {'-u', '--unset', '-C', '--chdir', '-S', '--split-string'},
-    'setsid': set(),
-    'nice': {'-n', '--adjustment'},
-    'ionice': {'-c', '-n', '-p', '-P', '-u', '--class', '--classdata'},
-    'stdbuf': {'-i', '-o', '-e'},
-    'sudo': {'-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U', '-R'},
-    'xargs': {'-a', '-d', '-E', '-e', '-I', '-i', '-L', '-l', '-n', '-P', '-s', '--arg-file', '--delimiter',
-              '--max-args', '--max-procs', '--replace'},
-    'systemd-run': {'-p', '--property', '-u', '--unit', '-E', '--setenv', '--slice', '-M', '--machine',
-                    '--working-directory', '--uid', '--gid', '--nice', '--description'},
-    'timeout': {'-s', '--signal', '-k', '--kill-after'},
-}
 _SHELLS = frozenset({'bash', 'sh', 'zsh', 'dash', 'ksh'})
 _INTERPRETERS = frozenset({'node', 'nodejs', 'bun', 'deno'})
-_RUNNERS = frozenset({'npx', 'bunx', 'pnpx'})
 
 
 def _name(token):
-    """The harness a program token names, or None: a path's last part, without a script suffix."""
+    """The harness a program path names, or None: its last part, without a script suffix."""
     if not isinstance(token, str) or not token:
         return None
-    if token in PACKAGES:
-        return PACKAGES[token]
     name = token.rsplit('/', 1)[-1]
     for suffix in ('.js', '.mjs', '.cjs', '.exe'):
         if name.endswith(suffix):
@@ -83,24 +49,6 @@ def _name(token):
     # The native Claude Code binary lives at .../claude/versions/X.Y.Z.
     if re.fullmatch(r'\d+\.\d+\.\d+', name) and token.endswith('/claude/versions/' + name):
         return 'claude'
-    return None
-
-
-def _model(value):
-    value = value.strip('\'"') if isinstance(value, str) else ''
-    return value if _MODEL.fullmatch(value) else None
-
-
-def _option(args, names):
-    """The value of the first of ``names`` (``--x V``, ``--x=V`` or ``-xV`` for one-letter forms)."""
-    for i, arg in enumerate(args):
-        for name in names:
-            if arg == name and i + 1 < len(args):
-                return args[i + 1]
-            if name.startswith('--') and arg.startswith(name + '='):
-                return arg[len(name) + 1:]
-            if len(name) == 2 and arg.startswith(name) and len(arg) > 2 and not arg.startswith('--'):
-                return arg[2:]
     return None
 
 
@@ -122,33 +70,18 @@ def _subcommand(harness, args):
 
 
 def classify(harness, args):
-    """``{'harness', 'model'}`` when ``harness args`` is a direct run, else None."""
+    """``harness`` when ``harness args`` is a non-interactive run, else None. Nothing else is read."""
     if harness not in HARNESSES or any(arg in HELP for arg in args):
         return None
     if harness == 'codex':
-        if _subcommand('codex', args) not in {'exec', 'e'}:
-            return None
-        model = _option(args, ('-m', '--model'))
-        if model is None:
-            for i, arg in enumerate(args):
-                config = args[i + 1] if arg in {'-c', '--config'} and i + 1 < len(args) else (
-                    arg[len('--config='):] if arg.startswith('--config=') else None)
-                if config and config.replace(' ', '').startswith('model='):
-                    model = config.split('=', 1)[1]
-                    break
+        run = _subcommand('codex', args) in {'exec', 'e'}
     elif harness == 'opencode':
-        if _subcommand('opencode', args) != 'run':
-            return None
-        model = _option(args, ('-m', '--model'))
+        run = _subcommand('opencode', args) == 'run'
     elif harness in {'claude', 'pi'}:
-        if not any(arg in {'-p', '--print'} for arg in args):
-            return None
-        model = _option(args, ('--model',))
+        run = any(arg in {'-p', '--print'} for arg in args)
     else:  # copilot
-        if not any(arg in {'-p', '--prompt'} or arg.startswith('--prompt=') for arg in args):
-            return None
-        model = _option(args, ('--model',))
-    return {'harness': harness, 'model': _model(model)}
+        run = any(arg in {'-p', '--prompt'} or arg.startswith('--prompt=') for arg in args)
+    return harness if run else None
 
 
 def harness_program(argv):
@@ -174,183 +107,37 @@ def _program(argv):
 
 
 def classify_argv(argv):
-    """A direct run from a process's argv, or None. The session's own interactive harness is not one."""
+    """The harness of a direct run from a process's argv, or None."""
     harness, args = _program(list(argv))
     return classify(harness, args) if harness else None
 
 
-def _strip_heredocs(command):
-    """Remove here-document bodies: what a brief file says is never a command."""
-    lines, out, pending = command.split('\n'), [], []
-    for line in lines:
-        if pending:
-            strip, word = pending[0]
-            if (line.lstrip('\t') if strip else line) == word:
-                pending.pop(0)
-            continue
-        out.append(line)
-        pending.extend((bool(m.group(1)), m.group(3)) for m in _HEREDOC.finditer(line))
-    return '\n'.join(out)
-
-
-def _tokens(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars='();<>|&\n')
-    lexer.commenters = ''
-    lexer.whitespace = ' \t\r'
-    lexer.whitespace_split = True
-    return list(lexer)
-
-
-def _separator(token):
-    return bool(token) and all(ch in _SEPARATOR_CHARS for ch in token)
-
-
-def _redirect(token):
-    return bool(token) and ('<' in token or '>' in token) and all(ch in '<>&|-' for ch in token)
-
-
-def _substitutions(token):
-    """Command substitutions inside one word: ``$(...)`` and backquotes, as their inner text."""
-    found, i = [], 0
-    while i < len(token):
-        if token.startswith('$(', i) and not token.startswith('$((', i):
-            depth, j = 1, i + 2
-            while j < len(token) and depth:
-                depth += {'(': 1, ')': -1}.get(token[j], 0)
-                j += 1
-            found.append(token[i + 2:j - 1 if not depth else j])
-            i = j
-        elif token[i] == '`':
-            end = token.find('`', i + 1)
-            found.append(token[i + 1:] if end < 0 else token[i + 1:end])
-            i = len(token) if end < 0 else end + 1
-        else:
-            i += 1
-    return found
-
-
-def _skip_options(words, i, takes, *, positional=0):
-    """Index past a wrapper's options (and ``positional`` leading arguments such as timeout's duration)."""
-    while i < len(words):
-        word = words[i]
-        if word == '--':
-            return i + 1
-        if word.startswith('-') and len(word) > 1:
-            i += 2 if word in takes else 1
-            continue
-        if _ASSIGNMENT.match(word):
-            i += 1
-            continue
-        if positional:
-            positional -= 1
-            i += 1
-            continue
-        return i
-    return i
-
-
-def _command(words, depth):
-    """The runs one simple command (its words, redirections already removed) starts."""
-    i = 0
-    while i < len(words):
-        word = words[i]
-        if _ASSIGNMENT.match(word) or word in _KEYWORDS:
-            i += 1
-            continue
-        if word == 'command':
-            if i + 1 < len(words) and words[i + 1] in {'-v', '-V'}:
-                return []
-            i += 1
-            continue
-        if word in _WRAPPERS:
-            i = _skip_options(words, i + 1, _WRAPPERS[word], positional=1 if word == 'timeout' else 0)
-            continue
-        base = word.rsplit('/', 1)[-1]
-        if base in _SHELLS:
-            j, script = i + 1, False
-            while j < len(words) and words[j].startswith('-'):
-                script = script or ('c' in words[j].lstrip('-') and not words[j].startswith('--'))
-                j += 1
-            if script:
-                return direct_runs(words[j], _depth=depth + 1) if j < len(words) else []
-            i = j   # a script file run by its shell: classify the file
-            continue
-        if base in _INTERPRETERS:
-            i = _skip_options(words, i + 1, {'-r', '--require', '--import', '--loader'})
-            continue
-        if base in _RUNNERS:
-            i = _skip_options(words, i + 1, {'-p', '--package'})
-            if i < len(words):
-                package = re.sub(r'(?<=.)@[^/@]*$', '', words[i])
-                harness = PACKAGES.get(package) or _name(package)
-                run = classify(harness, words[i + 1:]) if harness else None
-                return [run] if run else []
-            return []
-        if base == 'asha' and i + 1 < len(words) and words[i + 1] in HARNESSES:
-            i += 1
-            continue
-        harness = _name(word)
-        run = classify(harness, words[i + 1:]) if harness else None
-        return [run] if run else []
-    return []
-
-
-def direct_runs(command, *, _depth=0):
-    """The direct harness runs a shell command starts, in order, at most RUNS_PER_COMMAND.
-
-    Unparseable text counts nothing: an undercount, never a mention counted.
-    """
-    if not isinstance(command, str) or not command.strip() or _depth > 3:
-        return []
-    try:
-        tokens = _tokens(_strip_heredocs(command[:COMMAND_LIMIT]))
-    except ValueError:
-        return []
-    found, words, skip = [], [], False
-
-    def flush():
-        if words:
-            found.extend(_command(words, _depth))
-            words.clear()
-
-    for token in tokens:
-        if skip:
-            skip = False
-            continue
-        if _separator(token):
-            flush()
-            continue
-        if _redirect(token):
-            skip = True   # the redirection's target is not an argument
-            continue
-        for inner in _substitutions(token):
-            found.extend(direct_runs(inner, _depth=_depth + 1))
-        words.append(token)
-    flush()
-    return found[:RUNS_PER_COMMAND]
-
-
 # --- The bounded record kept on the hub row (``helper_log``) -----------------
+#
+# Totals are identities, never increments: a subagent id or a run's (pid,
+# start) is counted when it is first kept, so seeing it again changes nothing.
+# Past CAP the identity cannot be kept, so the total stops there and reads
+# "CAP or more". Subagents also follow their own order: a stop newer than a
+# start wins whichever arrives first (``ended``).
 
-SUBAGENT_CAP = 32        # running subagents kept by id; more are counted, not kept
-KIND_CAP = 16            # kinds kept per family; more are counted under '<family>:other'
-RUN_RECORD_CAP = 32      # newest direct-run records kept, to match processes to hook starts
-SEEN_CAP = 128           # newest subagent ids remembered, so a resumed one is not counted twice
-COUNT_CAP = 10 ** 9
-# A process may start a little before the hook that reports its command is
-# stamped (clock skew), or well after it (a command that waits first).
-BIND_BEFORE_SECONDS = 5.0
-BIND_AFTER_SECONDS = 300.0
+CAP = 32                 # subagent ids, running subagents and run identities kept
+ENDED_CAP = 64           # newest subagent stops remembered, so a late older start cannot resurrect one
 _ID = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 _TYPE = re.compile(r'[A-Za-z0-9_.:@/+-]{1,64}')
 
 
-def _count(value):
-    return value if type(value) is int and 0 <= value <= COUNT_CAP else 0
-
-
 def _stamp(value):
     return float(value) if type(value) in {int, float} and 0 < value < 1e12 else None
+
+
+def _when(value):
+    """An evidence time for ordering; unknown is the oldest."""
+    return value if value is not None else float('-inf')
+
+
+def _latest(*values):
+    known = [v for v in values if v is not None]
+    return max(known) if known else None
 
 
 def helper_id(value):
@@ -363,161 +150,171 @@ def helper_type(value):
     return value if isinstance(value, str) and _TYPE.fullmatch(value) else 'unknown'
 
 
+def _dict(stored, key):
+    value = stored.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def _log(stored):
     """A clean copy of a stored record; anything malformed reads as empty."""
     stored = stored if isinstance(stored, dict) else {}
-    kinds = stored.get('kinds') if isinstance(stored.get('kinds'), dict) else {}
-    subagents = stored.get('subagents') if isinstance(stored.get('subagents'), dict) else {}
     runs = stored.get('runs') if isinstance(stored.get('runs'), list) else []
-    clean_runs = []
-    for run in runs[-RUN_RECORD_CAP:]:
-        if not isinstance(run, dict) or run.get('harness') not in HARNESSES:
+    clean_runs, keys = [], set()
+    for run in runs[:CAP]:
+        if not (isinstance(run, dict) and run.get('harness') in HARNESSES
+                and all(type(run.get(k)) is int and run[k] >= 0 for k in ('pid', 'start'))):
             continue
-        proc = run.get('proc')
-        proc = list(proc) if (isinstance(proc, list) and len(proc) == 2
-                              and all(type(v) is int and v >= 0 for v in proc)) else None
-        clean_runs.append(dict(tool=run.get('tool') if isinstance(run.get('tool'), str) else None,
-                               harness=run['harness'], model=_model(run.get('model')),
-                               at=_stamp(run.get('at')), proc=proc))
+        if (run['pid'], run['start']) not in keys:
+            keys.add((run['pid'], run['start']))
+            clean_runs.append(dict(harness=run['harness'], pid=run['pid'], start=run['start'],
+                                   first_seen=_stamp(run.get('first_seen'))))
     return dict(
-        started=_count(stored.get('started')),
-        kinds={k: _count(v) for k, v in list(kinds.items())[:2 * KIND_CAP + 2] if isinstance(k, str) and len(k) <= 160},
-        subagents={k: dict(type=helper_type(v.get('type')), started_at=_stamp(v.get('started_at')))
-                   for k, v in list(subagents.items())[:SUBAGENT_CAP] if helper_id(k) and isinstance(v, dict)},
-        untracked=_count(stored.get('untracked')),
-        seen=[k for k in (stored.get('seen') if isinstance(stored.get('seen'), list) else [])[-SEEN_CAP:] if helper_id(k)],
+        seen={k: helper_type(v) for k, v in list(_dict(stored, 'seen').items())[:CAP] if helper_id(k)},
+        seen_more=stored.get('seen_more') is True,
+        running={k: dict(type=helper_type(v.get('type')), at=_stamp(v.get('at')))
+                 for k, v in list(_dict(stored, 'running').items())[:CAP] if helper_id(k) and isinstance(v, dict)},
+        running_more_at=_stamp(stored.get('running_more_at')),
+        ended={k: _stamp(v) for k, v in list(_dict(stored, 'ended').items())[-ENDED_CAP:] if helper_id(k)},
         runs=clean_runs,
+        runs_more=stored.get('runs_more') is True,
     )
 
 
-def _counted(log, kind):
-    """Count one start of ``kind`` ('subagent:TYPE', 'run:HARNESS' or 'run:HARNESS:MODEL')."""
-    log['started'] = min(log['started'] + 1, COUNT_CAP)
-    family = kind.split(':', 1)[0]
-    kinds = log['kinds']
-    if kind not in kinds and sum(1 for k in kinds if k.split(':', 1)[0] == family and k != family + ':other') >= KIND_CAP:
-        kind = family + ':other'
-    kinds[kind] = min(kinds.get(kind, 0) + 1, COUNT_CAP)
+def _seen(log, agent_id, agent_type):
+    """A subagent id counts once, the first time it is kept; past CAP the total reads 'or more'."""
+    if agent_id in log['seen']:
+        return
+    if len(log['seen']) < CAP:
+        log['seen'][agent_id] = agent_type
+    else:
+        log['seen_more'] = True
 
 
-def _run_kind(harness, model):
-    return f'run:{harness}:{model}' if model else f'run:{harness}'
-
-
-def _seen(log, agent_id):
-    """Count a subagent id's first start only; remembers the newest SEEN_CAP ids."""
-    first = agent_id not in log['seen']
-    log['seen'] = ([k for k in log['seen'] if k != agent_id] + [agent_id])[-SEEN_CAP:]
-    return first
+def _keep_running(log, agent_id, agent_type, at):
+    entry = log['running'].get(agent_id)
+    if entry is not None:
+        entry['at'] = _latest(entry['at'], at)
+    elif len(log['running']) < CAP:
+        log['running'][agent_id] = dict(type=agent_type, at=at)
+    else:
+        log['running_more_at'] = _latest(log['running_more_at'], at) or time.time()
 
 
 def subagent_started(stored, agent_id, agent_type, *, at):
-    """A SubagentStart: counted once per id; kept as running up to SUBAGENT_CAP.
+    """A SubagentStart: counted once per id; running unless a newer stop for it is known.
 
     Claude also fires it when a subagent is resumed and each time a teammate
-    takes a message, so an id seen before runs again without a second count.
+    takes a message: a start newer than the last stop runs again, uncounted.
     """
     log = _log(stored)
-    agent_id = helper_id(agent_id)
-    if agent_id is None or agent_id in log['subagents']:
+    agent_id, at = helper_id(agent_id), _stamp(at)
+    if agent_id is None:
         return log
     agent_type = helper_type(agent_type)
-    if _seen(log, agent_id):
-        _counted(log, f'subagent:{agent_type}')
-    if len(log['subagents']) < SUBAGENT_CAP:
-        log['subagents'][agent_id] = dict(type=agent_type, started_at=_stamp(at))
-    else:
-        log['untracked'] = min(log['untracked'] + 1, COUNT_CAP)
+    _seen(log, agent_id, agent_type)
+    stopped = log['ended'].get(agent_id)
+    if agent_id in log['ended'] and _when(at) <= _when(stopped):
+        return log    # a start older than its newest stop arrived late
+    log['ended'].pop(agent_id, None)
+    _keep_running(log, agent_id, agent_type, at)
     return log
 
 
-def subagent_stopped(stored, agent_id):
-    """A SubagentStop: a kept id ends.
+def subagent_stopped(stored, agent_id, *, at):
+    """A SubagentStop: the id ends unless it was started again after this stop.
 
-    An unknown id is taken as one past the cap only while some are untracked;
-    Claude also stops internal agents it never started, which are ignored.
+    The stop is remembered either way (newest ENDED_CAP), so a start older
+    than it that arrives later cannot resurrect it. Claude also stops internal
+    agents it never started; those are remembered and change nothing else.
     """
     log = _log(stored)
-    agent_id = helper_id(agent_id)
-    if agent_id in log['subagents']:
-        del log['subagents'][agent_id]
-    elif log['untracked'] and agent_id in log['seen']:
-        log['untracked'] -= 1
+    agent_id, at = helper_id(agent_id), _stamp(at)
+    if agent_id is None:
+        return log
+    previous = log['ended'].pop(agent_id, None)
+    log['ended'][agent_id] = _latest(previous, at)
+    while len(log['ended']) > ENDED_CAP:
+        log['ended'].pop(next(iter(log['ended'])))
+    entry = log['running'].get(agent_id)
+    if entry is not None and _when(entry['at']) <= _when(at):
+        del log['running'][agent_id]
     return log
 
 
 def turn_ended(stored, running, *, at=None):
-    """A Stop: ``running`` is the subagents its payload lists as still running.
+    """A Stop: ``running`` lists the subagents still running when it was emitted.
 
-    A list replaces the running set (an id the record missed is added and
-    counted); None means the payload did not say, and nothing changes.
+    The list replaces what was running before it; a subagent stopped after
+    the list was taken stays ended, one started after it stays running.
+    None means the payload did not say, and nothing changes.
     """
     log = _log(stored)
     if running is None:
         return log
+    at = _stamp(at)
     listed = {}
     for agent_id, agent_type in running:
         agent_id = helper_id(agent_id)
         if agent_id is not None:
             listed.setdefault(agent_id, helper_type(agent_type))
-    kept = {k: v for k, v in log['subagents'].items() if k in listed}
+    kept, more = {}, False
     for agent_id, agent_type in listed.items():
-        if agent_id not in kept:
-            if _seen(log, agent_id):
-                _counted(log, f'subagent:{agent_type}')
-            if len(kept) < SUBAGENT_CAP:
-                kept[agent_id] = dict(type=agent_type, started_at=_stamp(at))
-    log['subagents'] = kept
-    log['untracked'] = max(0, min(len(listed), COUNT_CAP) - len(kept))
+        _seen(log, agent_id, agent_type)
+        if agent_id in log['ended'] and _when(log['ended'][agent_id]) >= _when(at):
+            continue
+        if len(kept) < CAP:
+            kept[agent_id] = log['running'].get(agent_id) or dict(type=agent_type, at=at)
+        else:
+            more = True
+    for agent_id, entry in log['running'].items():
+        if agent_id not in kept and _when(entry['at']) > _when(at):
+            if len(kept) < CAP:
+                kept[agent_id] = entry
+            else:
+                more = True
+    newer = log['running_more_at'] if _when(log['running_more_at']) > _when(at) else None
+    log['running'], log['running_more_at'] = kept, _latest(at if more else None, newer)
+    if more and log['running_more_at'] is None:
+        log['running_more_at'] = time.time()
     return log
 
 
-def process_restarted(stored):
-    """The harness process started afresh or ended: no subagent of the old one runs."""
+def process_restarted(stored, *, at=None):
+    """The harness process started afresh or ended: none of the old one's subagents runs.
+
+    A subagent whose start is newer than ``at`` belongs to the new process and
+    stays. Totals are kept.
+    """
     log = _log(stored)
-    log['subagents'], log['untracked'] = {}, 0
+    at = _stamp(at)
+    log['running'] = {k: v for k, v in log['running'].items() if _when(v['at']) > _when(at)}
+    if _when(log['running_more_at']) <= _when(at):
+        log['running_more_at'] = None
     return log
 
 
-def run_started(stored, run, *, at, tool_id=None):
-    """One direct run read from a shell-command hook: counted now, kept to match its process."""
-    log = _log(stored)
-    harness, model = run.get('harness'), _model(run.get('model'))
-    if harness not in HARNESSES:
-        return log
-    _counted(log, _run_kind(harness, model))
-    tool_id = tool_id if isinstance(tool_id, str) and tool_id.isprintable() and len(tool_id) <= 128 else None
-    log['runs'] = (log['runs'] + [dict(tool=tool_id, harness=harness, model=model, at=_stamp(at), proc=None)])[-RUN_RECORD_CAP:]
-    return log
+def runs_seen(stored, processes, *, at=None):
+    """Count each live run process the first time it is seen, by (pid, start).
 
-
-def bind(stored, processes):
-    """Match live run processes to hook-started records; count a process no hook reported, once.
-
-    Returns ``(log, changed)``. A process is matched to the oldest open record
-    of the same harness (and model, where both name one) stamped from
-    BIND_BEFORE_SECONDS after to BIND_AFTER_SECONDS before it started.
+    Returns ``(log, changed)``. Past CAP an identity cannot be kept, so the
+    total stops at CAP and reads "or more"; seeing the same processes again
+    never changes it.
     """
     log = _log(stored)
     changed = False
+    keys = {(r['pid'], r['start']) for r in log['runs']}
     for proc in processes or ():
-        key = [proc['pid'], proc['start']]
-        if any(r['proc'] == key for r in log['runs']):
+        key = (proc['pid'], proc['start'])
+        if key in keys:
             continue
-        changed = True
-        started = proc.get('started_at')
-        for record in log['runs']:
-            if (record['proc'] is None and record['harness'] == proc['harness']
-                    and (not record['model'] or not proc.get('model') or record['model'] == proc.get('model'))
-                    and record['at'] is not None and started is not None
-                    and record['at'] - BIND_BEFORE_SECONDS <= started <= record['at'] + BIND_AFTER_SECONDS):
-                record['proc'] = key
-                break
-        else:
-            _counted(log, _run_kind(proc['harness'], _model(proc.get('model'))))
-            log['runs'] = (log['runs'] + [dict(tool=None, harness=proc['harness'], model=_model(proc.get('model')),
-                                               at=started, proc=key)])[-RUN_RECORD_CAP:]
-    return (log if changed else _log(stored) if stored is not None else log), changed
+        if len(log['runs']) < CAP:
+            log['runs'].append(dict(harness=proc['harness'], pid=proc['pid'], start=proc['start'],
+                                    first_seen=_stamp(at)))
+            keys.add(key)
+            changed = True
+        elif not log['runs_more']:
+            log['runs_more'] = changed = True
+    return log, changed
 
 
 # --- The process table --------------------------------------------------------
@@ -552,15 +349,34 @@ def _boot_time(root):
     return None
 
 
+def _stat(root, pid):
+    """(ppid, start in clock ticks since boot) of a process, or None when it cannot be read."""
+    stat = _read(os.path.join(root, str(pid), 'stat'), 4096)
+    if stat is None:
+        return None    # gone since it was listed
+    try:
+        fields = stat[stat.rindex(b')') + 2:].split()
+        return int(fields[1]), int(fields[19])
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _same(root, pid, start):
+    """Is ``pid`` still the process that started at ``start``? A pid is reused, a start time never."""
+    now = _stat(root, pid)
+    return now is not None and now[1] == start
+
+
 def _is_guardian(argv):
     return any(a.endswith('session_child.py') for a in argv[:3])
 
 
 def scan(root='/proc'):
-    """One look at the process table: harness processes and the tree above them.
+    """One look at the process table: each process's parent, start and argv.
 
     Returns None when the table cannot be read, so running runs read unknown,
-    never zero. Cached for SCAN_SECONDS per root.
+    never zero. Cached for SCAN_SECONDS per root; a cached sample is only
+    ever trusted for a pid whose start time still matches (session_runs).
     """
     cached = _CACHE.get(root)
     if cached and time.monotonic() - cached[0] < SCAN_SECONDS:
@@ -580,24 +396,19 @@ def scan(root='/proc'):
             continue
         if len(table) >= PROCESS_LIMIT:
             break
-        stat = _read(os.path.join(root, name, 'stat'), 4096)
+        stat = _stat(root, name)
         argv = _read(os.path.join(root, name, 'cmdline'))
-        if not stat or argv is None:
-            continue
-        try:
-            fields = stat[stat.rindex(b')') + 2:].split()
-            ppid, start = int(fields[1]), int(fields[19])
-        except (ValueError, IndexError):
+        if stat is None or argv is None:
             continue
         argv = [a.decode('utf-8', 'replace') for a in argv.split(b'\0')[:-1]][:256]
-        table[int(name)] = dict(pid=int(name), ppid=ppid, start=start, started_at=boot + start / tick, argv=argv)
+        table[int(name)] = dict(pid=int(name), ppid=stat[0], start=stat[1], started_at=boot + stat[1] / tick,
+                                argv=argv)
     result = dict(root=root, processes=table)
     _CACHE[root] = (time.monotonic(), result)
     return result
 
 
-def _marker(root, pid):
-    environ = _read(os.path.join(root, str(pid), 'environ'), 1 << 20) or b''
+def _marker(environ):
     found = {}
     for entry in environ.split(b'\0'):
         for prefix in _MARKERS:
@@ -607,20 +418,27 @@ def _marker(root, pid):
 
 
 def session_runs(table, sid, root_pid=None):
-    """The direct runs this session has running now, or None when the table is unreadable.
+    """The direct runs this session has running now, or None when they cannot be known.
 
     A run is the session's when its environment carries the session's marker,
-    or, with no marker of another session, it runs under ``root_pid`` (a Room's
-    pane). Only the topmost run in a chain counts. A session's own harness is
-    never one of its runs, though a prompt-mode one looks like a run: a
-    structured worker's provider (the guardian's child) and a pane's harness
-    (under ``root_pid`` with no harness between).
+    or, with no session's marker, it runs under ``root_pid`` (a Room's pane).
+    Only the topmost run in a chain counts. A session's own harness is never
+    one of its runs, though a prompt-mode one looks like a run: a structured
+    worker's provider (the guardian's child) and a pane's harness (under
+    ``root_pid`` with no harness between).
+
+    Identity is established before attribution: a sampled process counts only
+    while its pid still has the sampled start time, read after its
+    environment. A process under the pane whose environment cannot be read
+    may carry another session's marker, so it is never given to the Room by
+    fallback: the answer is None (unknown). Elsewhere such a process could
+    not be attributed anyway and is left out.
     """
     if table is None:
         return None
-    procs = table['processes']
+    root, procs = table['root'], table['processes']
     runs = {pid: classify_argv(p['argv']) for pid, p in procs.items()}
-    runs = {pid: run for pid, run in runs.items() if run}
+    runs = {pid: harness for pid, harness in runs.items() if harness}
 
     def provider(pid):
         # Walk up from a run: a guardian before any harness process makes it a provider.
@@ -652,7 +470,7 @@ def session_runs(table, sid, root_pid=None):
 
     providers = {pid for pid in runs if provider(pid) or pane_harness(pid)}
     found = []
-    for pid, run in runs.items():
+    for pid, harness in runs.items():
         if pid in providers:
             continue
         ancestors, current, nested = [], procs[pid]['ppid'], False
@@ -666,13 +484,62 @@ def session_runs(table, sid, root_pid=None):
             current = procs[current]['ppid']
         if nested:
             continue
-        marker = _marker(table['root'], pid)
-        if marker != sid and (marker is not None or root_pid is None or root_pid not in ancestors):
+        under_pane = root_pid is not None and root_pid in ancestors
+        start = procs[pid]['start']
+        environ = _read(os.path.join(root, str(pid), 'environ'), 1 << 20)
+        if not _same(root, pid, start):
+            continue    # exited, or the pid now names another process: the sample is not it
+        if environ is None:
+            if under_pane:
+                return None
             continue
-        proc = procs[pid]
-        found.append(dict(pid=pid, start=proc['start'], started_at=round(proc['started_at'], 3),
-                          harness=run['harness'], model=run['model']))
+        marker = _marker(environ)
+        if marker != sid and (marker is not None or not under_pane):
+            continue
+        found.append(dict(pid=pid, start=start, started_at=round(procs[pid]['started_at'], 3), harness=harness))
     return sorted(found, key=lambda r: (r['started_at'], r['pid']))
+
+
+# --- One bounded look -----------------------------------------------------------
+
+_OVERDUE = set()
+_OVERDUE_LOCK = threading.Lock()
+
+
+def within(seconds, work, *, key):
+    """``(True, work())`` if it finishes within ``seconds`` of wall time, else ``(False, None)``.
+
+    The work runs in a daemon thread, so a read that blocks (a /proc file of a
+    process stuck in the kernel, a tmux server that does not answer) can never
+    hold the caller past the budget. While an earlier look under the same
+    ``key`` is still overdue, a new one answers ``(False, None)`` at once
+    rather than start another thread that would block the same way.
+    """
+    with _OVERDUE_LOCK:
+        if key in _OVERDUE:
+            return False, None
+    box, done = {}, threading.Event()
+
+    def run():
+        try:
+            box['value'] = work()
+        except Exception as exc:    # the caller decides; a failed look is never fatal
+            box['error'] = exc
+        finally:
+            # Under the lock, so a caller that times out at this moment either
+            # sees it done or marks it overdue before this clears the mark.
+            with _OVERDUE_LOCK:
+                done.set()
+                _OVERDUE.discard(key)
+    threading.Thread(target=run, name='asha-helper-look', daemon=True).start()
+    if not done.wait(max(0.0, seconds)):
+        with _OVERDUE_LOCK:
+            if not done.is_set():
+                _OVERDUE.add(key)
+        return False, None
+    if 'error' in box:
+        raise box['error']
+    return True, box.get('value')
 
 
 # --- Presentation ---------------------------------------------------------------
@@ -688,11 +555,14 @@ SUBAGENT_UNKNOWN = {
     'opencode': 'OpenCode reports no subagent start or end to Asha',
     'pi': 'Pi has no subagents of its own',
 }
-# Harnesses whose shell-command hook Asha reads for direct-run starts.
-RUN_START_SEAMS = frozenset({'claude'})
+RUNS_SEEN = 'running read from the process table; a run counts as started the first time it is seen there'
+RUNS_UNKNOWN = ('running runs unknown: the process table, the Room\'s pane or a process under it '
+                'could not be read in time')
 
 
-def _plural(n, word):
+def _plural(n, word, more=False):
+    if more:
+        return f'{n} or more {word}s'
     return f'{n} {word}' if n == 1 else f'{n} {word}s'
 
 
@@ -700,49 +570,43 @@ def present(stored, *, harness, runs, subagents_live):
     """The row's helper view: what runs now, what has started, and what cannot be known."""
     log = _log(stored)
     reported = harness in SUBAGENT_SEAMS
-    subagents = log['subagents'] if (reported and subagents_live) else {}
-    untracked = log['untracked'] if (reported and subagents_live) else 0
-    running = [dict(kind='subagent', id=k, type=v['type'], started_at=v['started_at']) for k, v in subagents.items()]
-    running += [dict(kind='run', harness=r['harness'], model=r['model'], pid=r['pid'], started_at=r['started_at'])
+    live = reported and subagents_live
+    subagents = log['running'] if live else {}
+    subagents_more = live and log['running_more_at'] is not None
+    running = [dict(kind='subagent', id=k, type=v['type'], started_at=v['at']) for k, v in subagents.items()]
+    running += [dict(kind='run', harness=r['harness'], pid=r['pid'], started_at=r['started_at'])
                 for r in (runs or [])]
     running.sort(key=lambda e: (e['started_at'] is None, e['started_at'] or 0))
     by_kind = []
-    for family in ('subagent', 'run'):
-        for kind, count in log['kinds'].items():
-            parts = kind.split(':', 2)
-            if parts[0] != family or not count:
-                continue
-            if family == 'subagent':
-                by_kind.append(dict(kind='subagent', type=kind.split(':', 1)[1], count=count))
-            else:
-                by_kind.append(dict(kind='run', harness=parts[1], model=parts[2] if len(parts) > 2 else None, count=count))
-    live_subagents = len(subagents) + untracked
-    parts = [_plural(live_subagents, 'subagent')] if live_subagents else []
+    for agent_type in dict.fromkeys(log['seen'].values()):
+        by_kind.append(dict(kind='subagent', type=agent_type,
+                            count=sum(1 for t in log['seen'].values() if t == agent_type)))
+    for name in dict.fromkeys(r['harness'] for r in log['runs']):
+        by_kind.append(dict(kind='run', harness=name, count=sum(1 for r in log['runs'] if r['harness'] == name)))
+    parts = []
+    if subagents or subagents_more:
+        parts.append(_plural(len(subagents), 'subagent', subagents_more))
     per_harness = {}
     for run in runs or ():
         per_harness[run['harness']] = per_harness.get(run['harness'], 0) + 1
     parts += [_plural(n, f'{h} run') for h, n in per_harness.items()]
-    total = live_subagents + len(runs or ())
+    total = len(subagents) + len(runs or ())
     if reported:
-        subagent_view = dict(running=live_subagents, started=sum(c for k, c in log['kinds'].items() if k.startswith('subagent:')),
-                             detail=SUBAGENT_SEAMS[harness])
+        subagent_view = dict(running=len(subagents), running_more=subagents_more, started=len(log['seen']),
+                             started_more=log['seen_more'], detail=SUBAGENT_SEAMS[harness])
     else:
-        subagent_view = dict(running=None, started=None,
-                             detail=SUBAGENT_UNKNOWN.get(harness, 'this harness reports no subagents to Asha') + '; unknown')
-    if runs is None:
-        run_detail = 'process table unreadable; running runs unknown'
-    else:
-        run_detail = 'running read from the process table'
-    run_detail += ('; starts read from the shell-command hook' if harness in RUN_START_SEAMS
-                   else '; starts counted only when seen running')
+        subagent_view = dict(running=None, running_more=False, started=None, started_more=False,
+                             detail=SUBAGENT_UNKNOWN.get(harness, 'this harness reports no subagents to Asha')
+                             + '; unknown')
     return dict(
-        label=f"{_plural(total, 'helper')} ({', '.join(parts)})" if total else '',
-        started=log['started'],
+        label=f"{_plural(total, 'helper', subagents_more)} ({', '.join(parts)})" if parts else '',
+        started=len(log['seen']) + len(log['runs']),
+        started_more=log['seen_more'] or log['runs_more'],
         running=running,
         by_kind=by_kind,
         subagents=subagent_view,
-        runs=dict(running=None if runs is None else len(runs), starts_reported=harness in RUN_START_SEAMS,
-                  detail=run_detail),
+        runs=dict(running=None if runs is None else len(runs), started=len(log['runs']),
+                  started_more=log['runs_more'], detail=RUNS_UNKNOWN if runs is None else RUNS_SEEN),
     )
 
 

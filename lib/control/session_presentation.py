@@ -125,8 +125,7 @@ def _helper_kind(entry):
     count = entry.get('count')
     if entry.get('kind') == 'subagent':
         return f"{count} {entry.get('type')} subagent{'' if count == 1 else 's'}"
-    model = f" ({entry['model']})" if entry.get('model') else ''
-    return f"{count} {entry.get('harness')} run{'' if count == 1 else 's'}{model}"
+    return f"{count} {entry.get('harness')} run{'' if count == 1 else 's'}"
 
 
 def helper_lines(row):
@@ -149,14 +148,18 @@ def helper_lines(row):
         if entry.get('kind') == 'subagent':
             lines.append(f"  {entry.get('type')} subagent{since}")
         elif entry.get('kind') == 'run':
-            model = f" ({entry['model']})" if entry.get('model') else ''
-            lines.append(f"  {entry.get('harness')} run{model}, pid {entry.get('pid')}" + (',' + since if since else ''))
+            lines.append(f"  {entry.get('harness')} run, pid {entry.get('pid')}" + (',' + since if since else ''))
+    subagents = view.get('subagents')
+    more = isinstance(subagents, dict) and subagents.get('running_more') is True
     if isinstance(running, list) and len(running) > HELPER_LINES:
-        lines.append(f'  and {len(running) - HELPER_LINES} more')
+        lines.append(f"  and {len(running) - HELPER_LINES}{' or' if more else ''} more")
+    elif more:
+        lines.append('  and more')
     started, kinds = view.get('started'), view.get('by_kind')
     if type(started) is int and started > 0:
         kinds = [_helper_kind(k) for k in (kinds if isinstance(kinds, list) else []) if isinstance(k, dict)]
-        lines.append(f'Started: {started}' + (f" ({', '.join(kinds)})" if kinds else ''))
+        lines.append(f"Started: {started}{' or more' if view.get('started_more') is True else ''}"
+                     + (f" ({', '.join(kinds)})" if kinds else ''))
     for key, title in (('subagents', 'Subagents'), ('runs', 'Direct runs')):
         seam = view.get(key)
         if isinstance(seam, dict) and seam.get('running', 0) is None and isinstance(seam.get('detail'), str):

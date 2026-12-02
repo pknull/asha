@@ -59,10 +59,7 @@ class HubHelperTests(unittest.TestCase):
         self.hub.observe('prompt-submitted', native_id='conv')
         self.assertEqual(self.helpers(sid)['label'], '')
         self.hub.observe('subagent-started', native_id='conv', agent_id='a1', agent_type='general-purpose')
-        self.hub.observe('tool-started', native_id='conv', command='codex exec -m o9 "hi"', tool_id='toolu_1')
-        # Mentions never count.
-        self.hub.observe('tool-started', native_id='conv', command='grep -n "codex exec" notes.md', tool_id='toolu_2')
-        self.hub.observe('tool-started', native_id='conv', command='claude --version', tool_id='toolu_3')
+        # A direct run is read from the process table under the Room's pane.
         self.process(1301, ['/n/bin/node', '/n/bin/codex', 'exec', '-m', 'o9', 'hi'], at=time.time() + 0.5)
         shown = self.helpers(sid)
         self.assertEqual(shown['label'], '2 helpers (1 subagent, 1 codex run)')
@@ -70,7 +67,7 @@ class HubHelperTests(unittest.TestCase):
         self.assertEqual([(e['kind'], e.get('type') or e.get('harness')) for e in shown['running']],
                          [('subagent', 'general-purpose'), ('run', 'codex')])
         self.assertEqual(shown['by_kind'], [dict(kind='subagent', type='general-purpose', count=1),
-                                            dict(kind='run', harness='codex', model='o9', count=1)])
+                                            dict(kind='run', harness='codex', count=1)])
         listed = next(r for r in self.hub.list()['rows'] if r['session_id'] == sid)
         self.assertEqual(listed['helpers']['label'], shown['label'])
         # The turn ends; the subagent ended, the run outlives the turn.
@@ -79,7 +76,7 @@ class HubHelperTests(unittest.TestCase):
         after = self.hub.show(sid)
         self.assertEqual(after['activity'], 'idle')
         self.assertEqual(self.helpers(sid)['label'], '1 helper (1 codex run)')
-        # Seen again, the bound process is not counted twice; once it exits the row is quiet.
+        # Seen again, the same process is not counted twice; once it exits the row is quiet.
         self.assertEqual(self.helpers(sid)['started'], 2)
         self.exits(1301)
         quiet = self.helpers(sid)
@@ -103,19 +100,18 @@ class HubHelperTests(unittest.TestCase):
         sid, _ = self.room()
         self.hub.observe('session-start', native_id='conv', source='startup')
         for event, extra in (('subagent-started', dict(agent_id='a1', agent_type='Explore')),
-                             ('subagent-stopped', dict(agent_id='a1', agent_type='Explore')),
-                             ('tool-started', dict(command='claude -p hi', tool_id='toolu_9'))):
+                             ('subagent-stopped', dict(agent_id='a1', agent_type='Explore'))):
             with self.subTest(event=event), self.assertRaisesRegex(StoreError, 'another native conversation'):
                 self.hub.observe(event, native_id='nested', **extra)
         self.assertEqual(self.helpers(sid)['started'], 0)
 
-    def test_a_run_no_hook_reported_counts_once_when_seen(self):
+    def test_a_run_with_the_rooms_marker_counts_once_when_seen(self):
         sid, marker = self.room()
         # A script the session ran started it; the process carries the Room's marker.
         self.process(1400, ['claude', '-p', '--model', 'haiku', 'x'], at=3000.0, parent=1, env=marker)
         first = self.helpers(sid)
         self.assertEqual((first['label'], first['started']), ('1 helper (1 claude run)', 1))
-        self.assertEqual(first['by_kind'], [dict(kind='run', harness='claude', model='haiku', count=1)])
+        self.assertEqual(first['by_kind'], [dict(kind='run', harness='claude', count=1)])
         self.assertEqual(self.helpers(sid)['started'], 1)
         # Another session's run, or a stranger's, is never this one's.
         self.process(1401, ['codex', 'exec', 'y'], at=3001.0, parent=1, env={'ASHA_HUB_SESSION_ID': 'other'})
@@ -130,21 +126,31 @@ class HubHelperTests(unittest.TestCase):
         with mock.patch.object(self.hub, '_pane_pid', return_value=None):
             shown = self.helpers(sid)
         self.assertIsNone(shown['runs']['running'])
+        self.assertEqual(shown['runs']['detail'], session_helpers.RUNS_UNKNOWN)
         self.assertEqual((shown['label'], shown['started']), ('', 0))
         self.assertEqual(self.helpers(sid)['started'], 1)
-        # A close that cannot read the pane names no run as running at it.
+        # A close that cannot read the pane names no run as running at it, and says it could not.
+        self.hub.observe('session-start', native_id='conv', source='startup')
+        self.hub.observe('subagent-started', native_id='conv', agent_id='a1', agent_type='Explore')
         with mock.patch.object(self.hub, '_pane_pid', return_value=None), \
                 mock.patch('lib.control.session_hub.close_room', return_value={'killed': True}):
-            self.assertNotIn('helpers_at_close', self.hub.stop(sid, close=True))
+            closed = self.hub.stop(sid, close=True)
+        self.assertEqual(closed['helpers_at_close']['note'],
+                         'Closed with 1 helper (1 subagent) running; its direct runs could not be read')
+        other, _ = self.room()
+        with mock.patch.object(self.hub, '_pane_pid', return_value=None), \
+                mock.patch('lib.control.session_hub.close_room', return_value={'killed': True}):
+            closed = self.hub.stop(other, close=True)
+        self.assertEqual(closed['helpers_at_close']['note'], 'Closed; its direct runs could not be read')
 
-    def test_a_room_whose_pane_ended_still_names_a_run_outliving_it(self):
+    def test_a_room_whose_pane_ended_still_names_a_run_it_left(self):
         sid, marker = self.room()
         self.process(1800, ['codex', 'exec', 'x'], at=5000.0, parent=1, env=marker)
         self.tmux.dead = True
         with mock.patch('lib.control.session_hub.close_room',
                         return_value={'killed': False, 'observed_detail': 'harness process exited'}):
             closed = self.hub.stop(sid, close=True)
-        self.assertIn('1 helper (1 codex run) still running after it (pid 1800)', closed['helpers_at_close']['note'])
+        self.assertEqual(closed['helpers_at_close']['note'], 'Closed with 1 helper (1 codex run) running')
 
     def test_subagent_starts_and_stop_reconciliation_and_restart(self):
         sid, _ = self.room()
@@ -168,13 +174,13 @@ class HubHelperTests(unittest.TestCase):
         for event, kwargs in (('subagent-started', dict(agent_id=None, agent_type='x')),
                               ('subagent-started', dict(agent_id='bad id!', agent_type='x')),
                               ('turn-started', dict()),
-                              ('tool-completed', dict(command='claude -p hi')),
+                              ('tool-completed', dict(agent_id='a1')),
                               ('prompt-submitted', dict(subagents=[])),
-                              ('subagent-stopped', dict(command='claude -p hi', agent_id='a1'))):
+                              ('subagent-stopped', dict(agent_id='a1', subagents=[]))):
             with self.subTest(event=event, kwargs=kwargs), self.assertRaises(StoreError):
                 self.hub.observe(event, native_id='conv', **kwargs)
         # A worker report never carries helper evidence: only hooks do.
-        for kwargs in (dict(command='claude -p hi'), dict(agent_id='a1'), dict(subagents=[])):
+        for kwargs in (dict(agent_id='a1'), dict(subagents=[])):
             with self.subTest(report=kwargs), self.assertRaisesRegex(StoreError, 'helper evidence comes from hooks'):
                 self.hub.observe(None, state='working', body='x', **kwargs)
 
@@ -184,10 +190,7 @@ class HubHelperTests(unittest.TestCase):
         self.assertIsNone(shown['subagents']['running'])
         self.assertIn('unknown', shown['subagents']['detail'])
         self.assertEqual(shown['runs']['running'], 0)
-        # Its shell-command hook is not read for run starts: only Claude's is proven.
-        self.hub.observe('tool-started', native_id='conv', command='claude -p hi', tool_id='toolu_c1')
-        self.assertEqual((self.helpers(sid)['started'], self.helpers(sid)['by_kind']), (0, []))
-        # A Codex run under the pane is still seen in the process table.
+        # A run under its pane is still seen in the process table.
         self.process(1500, ['claude', '-p', 'hi'], at=4000.0)
         self.assertEqual(self.helpers(sid)['label'], '1 helper (1 claude run)')
 
@@ -200,7 +203,7 @@ class HubHelperTests(unittest.TestCase):
             closed = self.hub.stop(sid, close=True)
         self.assertEqual(closed['lifecycle'], 'closed')
         self.assertEqual(closed['helpers_at_close']['label'], '1 helper (1 codex run)')
-        self.assertIn('1 helper (1 codex run) still running', closed['helpers_at_close']['note'])
+        self.assertEqual(closed['helpers_at_close']['note'], 'Closed with 1 helper (1 codex run) running')
         # The run outlives the Room; the closed row still shows it until it exits.
         self.assertEqual(self.helpers(sid)['label'], '1 helper (1 codex run)')
         self.exits(1601)
@@ -214,52 +217,48 @@ class HubHelperTests(unittest.TestCase):
         with mock.patch('lib.control.session_hub.close_room', return_value={'killed': True}):
             self.assertIsNone(self.hub.stop(other, close=True).get('helpers_at_close'))
 
-    def test_a_run_ending_with_its_room_is_not_reported_as_outliving_it(self):
-        # Killing the Room hangs its runs up; one still exiting a moment later
-        # must not read as a survivor. The close looks again, briefly.
+    def test_a_close_looks_once_before_the_kill_and_never_waits_for_runs_to_end(self):
         sid, marker = self.room()
         self.hub.observe('session-start', native_id='conv', source='startup')
         self.process(1700, ['claude', '-p', 'hi'], at=5000.0, env=marker)
-        pauses = []
 
-        def pause(seconds):
-            if not pauses:
-                self.exits(1700)
-            pauses.append(seconds)
-        with mock.patch('lib.control.session_hub.close_room', return_value={'killed': True}), \
-                mock.patch('lib.control.session_hub._settle_pause', side_effect=pause):
+        def kill(*_args, **_kwargs):
+            # The Room's kill hangs its runs up; the look already happened.
+            self.exits(1700)
+            return {'killed': True}
+        with mock.patch('lib.control.session_hub.close_room', side_effect=kill), \
+                mock.patch('lib.control.session_hub.time.sleep') as slept:
             closed = self.hub.stop(sid, close=True)
-        self.assertEqual(closed['helpers_at_close']['label'], '1 helper (1 claude run)')
-        self.assertEqual(closed['helpers_at_close']['still_running'], 0)
-        self.assertNotIn('still running after it', closed['helpers_at_close']['note'])
-        self.assertTrue(pauses and sum(pauses) <= 1.0, pauses)
+        self.assertEqual(closed['helpers_at_close']['note'], 'Closed with 1 helper (1 claude run) running')
+        self.assertNotIn('still_running', closed['helpers_at_close'])
+        slept.assert_not_called()
+        self.assertEqual(self.helpers(sid)['label'], '')
 
     def test_the_bridge_verb_carries_helper_evidence(self):
         from lib.control import hub_cli
         sid, _ = self.room()
         env = dict(self.env, ASHA_HUB_SESSION_ID=sid, ASHA_HUB_GENERATION='1')
 
-        def event(args, stdin=None, **extra):
+        def event(args, **extra):
             out = io.StringIO()
             with mock.patch.object(hub_cli, 'Hub', return_value=self.hub), contextlib.redirect_stdout(out), \
-                    mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO((stdin or '').encode()))):
+                    mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO(b''))):
                 self.assertEqual(hub_cli.dispatch(['event', '--native-id', 'conv'] + args,
                                                   env=dict(env, **extra)), 0)
             return out.getvalue()
 
         event(['--event', 'session-start', '--source', 'startup'])
         event(['--event', 'subagent-started', '--agent-id', 'a1', '--agent-type', 'Explore'])
-        event(['--event', 'tool-started', '--tool-id', 'toolu_1'], stdin='cd x && claude -p --model haiku hi',
-              ASHA_HOOK_COMMAND_STDIN='1')
-        log = self.hub.get(sid)['helper_log']
-        self.assertEqual((log['started'], sorted(log['kinds'])), (2, ['run:claude:haiku', 'subagent:Explore']))
-        self.assertEqual(log['runs'][0]['tool'], 'toolu_1')
+        self.assertEqual(self.hub.get(sid)['helper_log']['seen'], {'a1': 'Explore'})
         self.assertEqual(event(['--event', 'turn-stopped', '--subagents', 'a1=Explore,a7=Plan']).strip(), '{}')
-        self.assertEqual(sorted(self.hub.get(sid)['helper_log']['subagents']), ['a1', 'a7'])
+        self.assertEqual(sorted(self.hub.get(sid)['helper_log']['running']), ['a1', 'a7'])
         event(['--event', 'turn-stopped', '--subagents', 'none'])
-        self.assertEqual(self.hub.get(sid)['helper_log']['subagents'], {})
+        self.assertEqual(self.hub.get(sid)['helper_log']['running'], {})
         # Malformed evidence is a rejected report, never an error the hook sees.
         self.assertEqual(event(['--event', 'subagent-started', '--agent-id', 'bad id']).strip(), '{}')
+        # The verb takes no tool call id any more.
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            event(['--event', 'tool-started', '--tool-id', 'toolu_1'])
 
     def test_structured_worker_reports_helper_events_only(self):
         from lib.control.session_hub import Hub
@@ -273,14 +272,19 @@ class HubHelperTests(unittest.TestCase):
         self.hub.proc_root = self.proc
         self.enterContext(mock.patch.object(worker, 'managed_actor', side_effect=lambda: worker.get(sid)))
         worker.observe('subagent-started', native_id='worker-conv', agent_id='a1', agent_type='Explore')
-        worker.observe('tool-started', native_id='worker-conv', command='opencode run -m p/m hi', tool_id='t1')
         # A nested run inside the worker reports its own conversation: refused.
         with self.assertRaisesRegex(StoreError, 'another native conversation'):
             worker.observe('subagent-started', native_id='nested', agent_id='a2', agent_type='Plan')
-        # The observed axis belongs to the structured stream, never to these hooks.
-        for event in ('prompt-submitted', 'session-start', 'permission-requested'):
-            with self.subTest(event=event), self.assertRaisesRegex(StoreError, 'helper'):
-                worker.observe(event, native_id='worker-conv')
+        # The observed axis belongs to the structured stream, never to these hooks;
+        # a /clear or compaction start is the same process and says nothing either.
+        for event, extra in (('prompt-submitted', {}), ('permission-requested', {}), ('tool-started', {}),
+                             ('session-start', dict(source='clear')), ('session-start', dict(source='compact')),
+                             ('session-start', {})):
+            with self.subTest(event=event, extra=extra), self.assertRaisesRegex(StoreError, 'helper'):
+                worker.observe(event, native_id='worker-conv', **extra)
+        for source in (['startup'], 'start up', 7):
+            with self.subTest(source=source), self.assertRaisesRegex(StoreError, 'source'):
+                worker.observe('session-start', native_id='worker-conv', source=source)
         managed = {'ASHA_MANAGED_SESSION_ID': sid}
         _write_proc(self.proc, 2201, 1, 10 * self.tick,
                     ['/bin/python3', '/r/lib/control/session_child.py', '10', '1', '/r/bin/asha', 'claude', '-p'], managed)
@@ -295,6 +299,268 @@ class HubHelperTests(unittest.TestCase):
                          [('run', 'opencode')])
         worker.observe('turn-stopped', native_id='worker-conv', subagents=[])
         self.assertEqual(self.helpers(sid)['label'], '1 helper (1 opencode run)')
+
+
+class FixRoundTests(unittest.TestCase):
+    """The fix round's decisions A to G and the orderings in FIX-ORDERINGS (numbered as there)."""
+
+    T0 = 1_800_000_000.0
+
+    setUp = HubHelperTests.setUp
+    room = HubHelperTests.room
+    process = HubHelperTests.process
+    helpers = HubHelperTests.helpers
+
+    def event(self, event, at, **extra):
+        return self.hub.observe(event, native_id='conv', emitted_at=self.T0 + at, **extra)
+
+    def started_room(self):
+        sid, marker = self.room()
+        self.event('session-start', 0, source='startup')
+        return sid, marker
+
+    def running_subagents(self, sid):
+        return self.helpers(sid)['subagents']['running']
+
+    # A: no shell text reaches the hub; B: nothing is taken from a run's arguments.
+
+    def test_a_shell_command_reaches_no_count(self):
+        from lib.control import hub_cli
+        sid, _ = self.started_room()
+        env = dict(self.env, ASHA_HUB_SESSION_ID=sid, ASHA_HUB_GENERATION='1', ASHA_HOOK_COMMAND_STDIN='1')
+        out = io.StringIO()
+        with mock.patch.object(hub_cli, 'Hub', return_value=self.hub), contextlib.redirect_stdout(out), \
+                mock.patch('sys.stdin', io.TextIOWrapper(io.BytesIO(b'claude -p --model haiku hi'))):
+            hub_cli.dispatch(['event', '--native-id', 'conv', '--event', 'tool-started'], env=env)
+        self.assertEqual(self.helpers(sid)['started'], 0)
+
+    def test_b_no_argument_text_of_a_run_is_kept_or_shown(self):
+        sid, marker = self.started_room()
+        self.process(2300, ['codex', 'exec', '--', '-mPRIVATE_SECRET'], at=5000.0, parent=1, env=marker)
+        self.process(2301, ['claude', '-p', '--model', 'PRIVATE_SECRET2', 'x'], at=5001.0, parent=1, env=marker)
+        shown = self.hub.show(sid)
+        self.assertEqual(shown['helpers']['label'], '2 helpers (1 codex run, 1 claude run)')
+        listed = next(r for r in self.hub.list()['rows'] if r['session_id'] == sid)
+        for where, value in (('stored row', self.hub.get(sid)), ('show', shown), ('list', listed)):
+            with self.subTest(where=where):
+                self.assertNotIn('PRIVATE_SECRET', json.dumps(value))
+
+    # G: per-subagent order.
+
+    def test_ordering_01_a_stop_before_its_older_start_never_resurrects_it(self):
+        sid, _ = self.started_room()
+        self.event('subagent-stopped', 102, agent_id='a1', agent_type='Explore')
+        self.event('subagent-started', 101, agent_id='a1', agent_type='Explore')
+        shown = self.helpers(sid)
+        self.assertEqual(shown['subagents']['running'], 0)
+        self.assertEqual(shown['started'], 1)
+
+    def test_ordering_02_a_late_duplicate_start_after_the_stop_never_resurrects_it(self):
+        sid, _ = self.started_room()
+        self.event('subagent-started', 100, agent_id='a1', agent_type='Explore')
+        self.event('subagent-stopped', 105, agent_id='a1', agent_type='Explore')
+        self.event('subagent-started', 102, agent_id='a1', agent_type='Explore')
+        self.assertEqual(self.running_subagents(sid), 0)
+
+    def test_ordering_03_a_genuine_resume_runs_in_either_arrival_order(self):
+        sid, _ = self.started_room()
+        # a1: its resume start (110) arrives before the earlier stop (105).
+        self.event('subagent-started', 100, agent_id='a1', agent_type='Explore')
+        self.event('subagent-started', 110, agent_id='a1', agent_type='Explore')
+        self.event('subagent-stopped', 105, agent_id='a1', agent_type='Explore')
+        # a2: in order.
+        self.event('subagent-started', 100, agent_id='a2', agent_type='Plan')
+        self.event('subagent-stopped', 105, agent_id='a2', agent_type='Plan')
+        self.event('subagent-started', 110, agent_id='a2', agent_type='Plan')
+        # a3: started and stopped, no resume.
+        self.event('subagent-started', 100, agent_id='a3', agent_type='Plan')
+        self.event('subagent-stopped', 105, agent_id='a3', agent_type='Plan')
+        shown = self.helpers(sid)
+        self.assertEqual(shown['subagents']['running'], 2)
+        self.assertEqual(shown['started'], 3)
+
+    # D: caps limit detail and never distort counts.
+
+    def test_ordering_04_the_same_live_runs_rendered_again_never_change_the_total(self):
+        sid, marker = self.started_room()
+        for n in range(33):
+            self.process(2000 + n, ['codex', 'exec', 'x'], at=5000.0 + n, parent=1, env=marker)
+        renders = [self.helpers(sid) for _ in range(3)]
+        self.assertEqual([r['started'] for r in renders], [renders[0]['started']] * 3)
+        self.assertEqual(renders[0]['started'], 32)
+        self.assertTrue(renders[0].get('started_more'))
+        # Running runs come from the table and stay exact.
+        self.assertEqual(renders[-1]['label'], '33 helpers (33 codex runs)')
+
+    def test_ordering_05_a_duplicate_start_past_the_cap_changes_nothing(self):
+        sid, _ = self.started_room()
+        for n in range(33):
+            self.event('subagent-started', 100 + n, agent_id=f'a{n}', agent_type='Explore')
+        before = self.helpers(sid)
+        self.event('subagent-started', 200, agent_id='a32', agent_type='Explore')
+        after = self.helpers(sid)
+        self.assertEqual((after['started'], after['subagents']['running']),
+                         (before['started'], before['subagents']['running']))
+        self.assertEqual(after['label'], '32 or more helpers (32 or more subagents)')
+        self.assertEqual(after['subagents']['running'], 32)
+        self.assertTrue(after['subagents'].get('running_more'))
+
+    def test_ordering_06_a_duplicate_stop_past_the_cap_counts_once(self):
+        sid, _ = self.started_room()
+        for n in range(33):
+            self.event('subagent-started', 100 + n, agent_id=f'a{n}', agent_type='Explore')
+        self.event('subagent-stopped', 300, agent_id='a5', agent_type='Explore')
+        once = self.running_subagents(sid)
+        self.event('subagent-stopped', 301, agent_id='a5', agent_type='Explore')
+        self.assertEqual(self.running_subagents(sid), once)
+        # The untracked one's stop cannot be told from a repeat: it changes nothing either.
+        self.event('subagent-stopped', 302, agent_id='a32', agent_type='Explore')
+        self.assertEqual(self.running_subagents(sid), once)
+        self.assertEqual(self.helpers(sid)['label'], '31 or more helpers (31 or more subagents)')
+
+    def test_d_thirty_three_runs_three_renders_and_a_duplicate_start_and_stop(self):
+        # The decision's own proof: totals hold through every repeat past the cap.
+        sid, marker = self.started_room()
+        for n in range(33):
+            self.process(2000 + n, ['claude', '-p', 'x'], at=5000.0 + n, parent=1, env=marker)
+            self.event('subagent-started', 100 + n, agent_id=f'a{n}', agent_type='Explore')
+        seen = []
+        for _ in range(3):
+            seen.append(self.helpers(sid)['started'])
+        self.event('subagent-started', 200, agent_id='a32', agent_type='Explore')
+        seen.append(self.helpers(sid)['started'])
+        self.event('subagent-stopped', 300, agent_id='a3', agent_type='Explore')
+        self.event('subagent-stopped', 301, agent_id='a3', agent_type='Explore')
+        seen.append(self.helpers(sid)['started'])
+        self.assertEqual(seen, [64] * 5)
+        shown = self.helpers(sid)
+        self.assertTrue(shown['started_more'])
+        self.assertEqual(shown['subagents']['running'], 31)
+
+    def test_ordering_07_two_renders_from_one_stale_row_count_a_new_run_once(self):
+        # Passed before the fix as well (bind recomputes in the transaction); kept as a guard.
+        sid, marker = self.started_room()
+        self.process(2100, ['claude', '-p', 'x'], at=5000.0, parent=1, env=marker)
+        stale = self.hub.get(sid)
+        for _ in range(2):
+            session_helpers.clear_scan_cache()
+            self.hub._present_helpers(dict(stale), live=True, runs=self.hub._look(stale)['runs'])
+        self.assertEqual(self.helpers(sid)['started'], 1)
+
+    def test_ordering_08_a_delayed_stop_list_keeps_a_newer_subagent(self):
+        sid, _ = self.started_room()
+        self.event('subagent-started', 101, agent_id='b1', agent_type='Explore')
+        self.event('turn-stopped', 100, subagents=[])
+        self.assertEqual(self.running_subagents(sid), 1)
+
+    def test_ordering_09_a_delayed_restart_keeps_the_new_processes_subagent(self):
+        sid, _ = self.started_room()
+        self.event('subagent-started', 101, agent_id='b1', agent_type='Explore')
+        self.event('session-start', 100, source='resume')
+        self.assertEqual(self.running_subagents(sid), 1)
+
+    # F: a restart or resume clears the running set, for every transport.
+
+    def test_ordering_10_11_resume_clears_running_subagents_and_keeps_totals(self):
+        from lib.control.session_store import SessionStore
+        for path in ('terminal', 'structured-missing', 'structured-retained'):
+            with self.subTest(path=path), mock.patch.object(self.hub, '_wake_structured'):
+                sid = self.hub.launch(project=str(self.project), prompt='Trim the games', name='F ' + path,
+                                      harness='claude',
+                                      transport='structured' if path == 'structured-retained' else 'terminal')['session_id']
+                # Started before the resume: the resume is stamped with the wall clock.
+                self.hub._update(sid, helper_fn=lambda log: session_helpers.subagent_started(
+                    log, 'a1', 'Explore', at=time.time() - 60))
+                self.hub.stop(sid)
+                digest = None
+                if path == 'structured-missing':
+                    self.hub._update(sid, transport='structured')
+                elif path == 'structured-retained':
+                    with SessionStore(self.config) as sessions:
+                        digest = sessions.recovery_digest(sessions.get(sid))
+                self.hub.resume(sid, prompt='Continue', expected_digest=digest)
+                view = session_helpers.present(self.hub.get(sid).get('helper_log'), harness='claude', runs=[],
+                                               subagents_live=True)
+                self.assertEqual((view['subagents']['running'], view['started']), (0, 1))
+
+    def test_ordering_12_a_structured_owner_restart_clears_running_subagents(self):
+        from lib.control.session_hub import Hub
+        from lib.control.session_store import SessionStore
+        sid = self.hub.launch(project=str(self.project), prompt='Review notes', name='Notes',
+                              harness='claude', transport='structured')['session_id']
+        with SessionStore(self.config) as sessions, sessions.db.transaction(write=True) as c:
+            c.execute('UPDATE managed_sessions SET native_id=? WHERE session_id=?', ('worker-conv', sid))
+        worker = Hub(self.config, env=dict(self.env, ASHA_MANAGED_SESSION_ID=sid), tmux=self.tmux)
+        worker.proc_root = self.proc
+        self.enterContext(mock.patch.object(worker, 'managed_actor', side_effect=lambda: worker.get(sid)))
+        worker.observe('subagent-started', native_id='worker-conv', agent_id='a1', agent_type='Explore',
+                       emitted_at=self.T0 + 1)
+        # The owner died and a new one resumed the conversation in the same generation.
+        worker.observe('session-start', native_id='worker-conv', source='resume', emitted_at=self.T0 + 5)
+        view = session_helpers.present(self.hub.get(sid).get('helper_log'), harness='claude', runs=[],
+                                       subagents_live=True)
+        self.assertEqual((view['subagents']['running'], view['started']), (0, 1))
+        worker.observe('subagent-started', native_id='worker-conv', agent_id='a2', agent_type='Plan',
+                       emitted_at=self.T0 + 6)
+        worker.observe('session-ended', native_id='worker-conv', emitted_at=self.T0 + 7)
+        view = session_helpers.present(self.hub.get(sid).get('helper_log'), harness='claude', runs=[],
+                                       subagents_live=True)
+        self.assertEqual((view['subagents']['running'], view['started']), (0, 2))
+
+    # E: attribution only when identity is established.
+
+    def test_ordering_14_an_unreadable_process_under_the_pane_reads_unknown(self):
+        sid, _ = self.started_room()
+        self.process(2400, ['claude', '-p', 'x'], at=5000.0)   # under the pane, no marker readable
+        Path(self.proc, '2400', 'environ').unlink()
+        shown = self.helpers(sid)
+        self.assertIsNone(shown['runs']['running'])
+        self.assertEqual((shown['label'], shown['started']), ('', 0))
+
+    # C: a close never waits on observation.
+
+    def slow_close(self, *, scan=False, tmux=False):
+        import threading
+        sid, marker = self.started_room()
+        self.process(2500, ['codex', 'exec', 'x'], at=5000.0, parent=1, env=marker)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        real_scan, real_facts = session_helpers.scan, self.tmux.pane_facts
+        deadlines = []
+
+        def slow_scan(root='/proc'):
+            release.wait(3)
+            return real_scan(root)
+
+        def slow_facts(pane, **options):
+            deadlines.append(options.get('deadline_seconds'))
+            release.wait(3)
+            return real_facts(pane)
+        patches = [mock.patch('lib.control.session_hub.close_room', return_value={'killed': True})]
+        if scan:
+            patches.append(mock.patch.object(session_helpers, 'scan', side_effect=slow_scan))
+        if tmux:
+            patches.append(mock.patch.object(self.tmux, 'pane_facts', side_effect=slow_facts))
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            begun = time.monotonic()
+            closed = self.hub.stop(sid, close=True)
+            elapsed = time.monotonic() - begun
+        return closed, elapsed, deadlines
+
+    def test_ordering_15_a_close_with_a_slow_process_table_proceeds_within_a_second(self):
+        closed, elapsed, _ = self.slow_close(scan=True)
+        self.assertLess(elapsed, 1.8)
+        self.assertEqual(closed['lifecycle'], 'closed')
+        self.assertIn('helpers could not be read', closed['helpers_at_close']['note'])
+
+    def test_ordering_15_a_close_with_a_slow_tmux_proceeds_within_a_second(self):
+        closed, elapsed, deadlines = self.slow_close(tmux=True)
+        self.assertLess(elapsed, 1.8)
+        self.assertEqual(closed['lifecycle'], 'closed')
+        self.assertIn('helpers could not be read', closed['helpers_at_close']['note'])
+        self.assertTrue(deadlines and all(d is not None and d <= 1.0 for d in deadlines), deadlines)
 
 
 if __name__ == '__main__':

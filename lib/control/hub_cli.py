@@ -403,7 +403,6 @@ def dispatch(argv, *, env):
             # Helper evidence (#3): what the session starts. It updates only the row's helper record.
             parser.add_argument('--agent-id', help='subagent-started/stopped: the native subagent id')
             parser.add_argument('--agent-type', help='subagent-started/stopped: the native subagent type')
-            parser.add_argument('--tool-id', help='tool-started: the native tool call id')
             parser.add_argument('--subagents',
                                 help="turn-stopped: subagents the Stop lists still running, as ID=TYPE,... or 'none'")
             # Accepted and ignored for one release (D11): hooks in live Rooms still pass them.
@@ -587,14 +586,10 @@ def dispatch(argv, *, env):
                         chunks.append(chunk)
                         remaining -= len(chunk)
                     said = b''.join(chunks).decode('utf-8', errors='replace')
-                command = None
-                if args.event == 'tool-started' and env.get('ASHA_HOOK_COMMAND_STDIN') == '1':
-                    # The bridge forwards a shell command only when it names a harness (#3).
-                    command = sys.stdin.buffer.read(65536).decode('utf-8', errors='replace')
                 result = hub.observe(args.event, body=args.text, native_id=args.native_id, cwd=args.cwd,
                                      background_tasks=args.background_tasks, emitted_at=args.emitted_at,
-                                     source=args.source, said=said, error=args.error, command=command,
-                                     tool_id=args.tool_id, agent_id=args.agent_id, agent_type=args.agent_type,
+                                     source=args.source, said=said, error=args.error,
+                                     agent_id=args.agent_id, agent_type=args.agent_type,
                                      subagents=_subagent_list(args.subagents))
                 if result.get('observation') == 'ignored':
                     from .session_hub import record_loss

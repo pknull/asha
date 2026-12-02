@@ -203,17 +203,24 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(session_layout.panel_lines(dict(current, helpers=quiet), 80), before)
         busy = dict(label='2 helpers (1 subagent, 1 codex run)', started=3,
                     running=[dict(kind='subagent', id='a1', type='Explore', started_at=3600.0),
-                             dict(kind='run', harness='codex', model='o9', pid=4242, started_at=3660.0)],
+                             dict(kind='run', harness='codex', pid=4242, started_at=3660.0)],
                     by_kind=[dict(kind='subagent', type='Explore', count=2),
-                             dict(kind='run', harness='codex', model='o9', count=1)],
+                             dict(kind='run', harness='codex', count=1)],
                     subagents=dict(running=1, started=2, detail='hooks'), runs=dict(running=1, detail='table'))
         text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=busy), 80)]
         start = text.index('Helpers: 2 helpers (1 subagent, 1 codex run)')
         self.assertEqual(text[start:start + 4], [
             'Helpers: 2 helpers (1 subagent, 1 codex run)',
             '  Explore subagent since 01:00 UTC',
-            '  codex run (o9), pid 4242, since 01:01 UTC',
-            'Started: 3 (2 Explore subagents, 1 codex run (o9))'])
+            '  codex run, pid 4242, since 01:01 UTC',
+            'Started: 3 (2 Explore subagents, 1 codex run)'])
+        # Past the cap the totals stop and say so.
+        capped = dict(busy, label='32 or more helpers (32 or more subagents)', started=32, started_more=True,
+                      running=busy['running'][:1], subagents=dict(running=32, running_more=True, started=32,
+                                                                 started_more=True, detail='hooks'))
+        text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=capped), 80)]
+        self.assertIn('  and more', text)
+        self.assertIn('Started: 32 or more (2 Explore subagents, 1 codex run)', text)
         unknown = dict(quiet, subagents=dict(running=None, started=None, detail='Codex reports none; unknown'),
                        runs=dict(running=None, detail='process table unreadable; running runs unknown'))
         text = [line[0] for line in session_layout.panel_lines(dict(current, helpers=unknown), 80)]

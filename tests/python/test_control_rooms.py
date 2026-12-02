@@ -81,7 +81,7 @@ class FakeTmux:
         name = self.session_names.get(self.session_identity)
         return name if name in self.sessions else next(iter(self.sessions), None)
 
-    def has_session(self, name: str) -> bool:
+    def has_session(self, name: str, **_options) -> bool:
         # The real adapter reads a missing server as no session.
         return self.server_error is None and name in self.sessions
 
@@ -109,7 +109,7 @@ class FakeTmux:
         if self.fail_respawn:
             raise TmuxError("respawn uncertain")
 
-    def session_id(self, pane_id: str) -> str:
+    def session_id(self, pane_id: str, **_options) -> str:
         self._server()
         if self.session_id_exceptions:
             raise self.session_id_exceptions.pop(0)
@@ -156,17 +156,17 @@ class FakeTmux:
         self.keys.append((time.monotonic(), argv[argv.index("send-keys") + 3:]))
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
-    def session_option(self, session: str, option: str) -> str | None:
+    def session_option(self, session: str, option: str, **_options) -> str | None:
         self._server()
         if session == self.session_identity:
             session = self._current_session() or session
         return self.session_options.get((session, option))
 
-    def pane_option(self, pane: str, option: str) -> str | None:
+    def pane_option(self, pane: str, option: str, **_options) -> str | None:
         self._server()
         return self.pane_options.get((pane, option))
 
-    def pane_facts(self, pane: str) -> PaneFacts:
+    def pane_facts(self, pane: str, **_options) -> PaneFacts:
         self._server()
         if pane != self.pane_id or not self.sessions:
             raise TmuxError("missing pane")

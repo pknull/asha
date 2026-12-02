@@ -898,21 +898,17 @@ for bad in '"bad id"' '"-x"' '7' 'null' "\"$(printf 'a%.0s' $(seq 1 80))\""; do
   assert_frozen_argv 'control session event --event subagent-started --native-id native-h'
 done
 
-# A shell command that names a harness rides stdin, never argv; the hub classifies it and keeps no text.
-run_control PreToolUse '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_01ABC","tool_input":{"command":"cd /x && claude -p --model haiku \"hi\"","description":"run"}}' \
-  ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
-assert_frozen_argv 'control session event --event tool-started --native-id native-h --tool-id toolu_01ABC'
-[[ "$(cat "$CAPTURE.cmdflag")" == 1 && "$(cat "$CAPTURE.stdin")" == 'cd /x && claude -p --model haiku "hi"' ]] \
-  && ok "a command naming a harness is forwarded on stdin" \
-  || fail "a command naming a harness is forwarded on stdin ($(cat "$CAPTURE.stdin"))"
-for payload in '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_02","tool_input":{"command":"ls -la"}}' \
-    '{"session_id":"native-h","tool_name":"Write","tool_use_id":"toolu_03","tool_input":{"file_path":"/p/brief.md","content":"codex exec x"}}' \
-    '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_04","tool_input":{"command":["codex","exec"]}}'; do
+# No shell text ever reaches the hub: a command naming a harness is a plain
+# tool-started, like any other (direct runs are read from the process table).
+for payload in '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_01ABC","tool_input":{"command":"cd /x && claude -p --model haiku \"hi\"","description":"run"}}' \
+    '{"session_id":"native-h","tool_name":"Bash","tool_use_id":"toolu_02","tool_input":{"command":"ls -la"}}' \
+    '{"session_id":"native-h","tool_name":"Write","tool_use_id":"toolu_03","tool_input":{"file_path":"/p/brief.md","content":"codex exec x"}}'; do
   run_control PreToolUse "$payload" ASHA_HUB_SESSION_ID="$HUB_ID" >/dev/null
-  if [[ -z "$(cat "$CAPTURE.cmdflag" 2>/dev/null)" && ! -s "$CAPTURE.stdin" && "$(captured)" != *--tool-id* ]]; then
-    ok "no harness named, no command forwarded (${payload:40:40})"
+  if [[ -z "$(cat "$CAPTURE.cmdflag" 2>/dev/null)" && ! -s "$CAPTURE.stdin" \
+        && "$(captured)" == "control session event --event tool-started --native-id native-h" ]]; then
+    ok "no command text is forwarded (${payload:40:40})"
   else
-    fail "no harness named, no command forwarded (${payload:40:40} -> $(captured))"
+    fail "no command text is forwarded (${payload:40:40} -> $(captured))"
   fi
 done
 
@@ -927,15 +923,19 @@ OUT="$(run_control SubagentStart '{"session_id":"native-w","agent_id":"a1","agen
   CONTROL_STUB_OUTPUT='{"decision":"block","reason":"close request"}')"
 [[ "$OUT" == '{}' ]] && ok "a structured worker's helper event answers the harmless object" || fail "structured helper answer ($OUT)"
 assert_frozen_argv 'control session event --event subagent-started --native-id native-w --agent-id a1 --agent-type Explore'
-run_control PreToolUse '{"session_id":"native-w","tool_name":"Bash","tool_use_id":"toolu_9","tool_input":{"command":"opencode run hi"}}' "${MANAGED_ENV[@]}" >/dev/null
-assert_frozen_argv 'control session event --event tool-started --native-id native-w --tool-id toolu_9'
 OUT="$(run_control Stop '{"session_id":"native-w","background_tasks":[]}' "${MANAGED_ENV[@]}" CONTROL_STUB_OUTPUT="$CLOSE_DECISION")"
 assert_frozen_argv 'control session event --event turn-stopped --native-id native-w --subagents none'
 [[ "$OUT" == '{}' ]] && ok "a structured worker's Stop never relays a close decision" || fail "structured Stop relayed ($OUT)"
+# A new or resumed provider process, and its end, clear the running subagents (F).
+run_control SessionStart '{"session_id":"native-w","source":"resume"}' "${MANAGED_ENV[@]}" >/dev/null
+assert_frozen_argv 'control session event --event session-start --native-id native-w --source resume'
+run_control SessionEnd '{"session_id":"native-w","reason":"other"}' "${MANAGED_ENV[@]}" >/dev/null
+assert_frozen_argv 'control session event --event session-ended --native-id native-w'
 MANAGED_QUIET=1
-for pair in 'PreToolUse {"session_id":"native-w","tool_name":"Bash","tool_input":{"command":"ls"}}' \
-    'Stop {"session_id":"native-w"}' 'UserPromptSubmit {"session_id":"native-w"}' 'SessionStart {"session_id":"native-w"}' \
-    'PostToolUse {"session_id":"native-w"}' 'PermissionRequest {"session_id":"native-w"}' 'SessionEnd {"session_id":"native-w"}'; do
+for pair in 'PreToolUse {"session_id":"native-w","tool_name":"Bash","tool_input":{"command":"opencode run hi"}}' \
+    'Stop {"session_id":"native-w"}' 'UserPromptSubmit {"session_id":"native-w"}' \
+    'SessionStart {"session_id":"native-w","source":"clear"}' \
+    'PostToolUse {"session_id":"native-w"}' 'PermissionRequest {"session_id":"native-w"}'; do
   OUT="$(run_control "${pair%% *}" "${pair#* }" "${MANAGED_ENV[@]}")"
   [[ "$OUT" == '{}' && ! -e "$CAPTURE" ]] || { MANAGED_QUIET=0; fail "structured worker forwards nothing else (${pair%% *} -> $(captured))"; }
 done
