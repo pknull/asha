@@ -80,9 +80,12 @@ always has a pane. Structured execution supports Claude and Codex, and Pi
 only when you pass `--harness pi --transport structured` (pi-acp, the local
 default model only, no `--model` or `--effort`; docs/session-hub.md,
 "Structured Pi"); the backend owner exits between turns, and a finished
-structured job leaves the default list. Its result remains available with
-`list --all` and `show ID`. A structured Pi turn in which Asha's guard denied a
-tool call ends failed, as a Claude turn with a denied permission does:
+structured job leaves the default list once no helper it started runs. Its
+result remains available with `list --all` and `show ID`. A denied call alone
+does not fail a structured Claude job, and Control does not judge whether a
+worker's report is correct: when a row notes `N calls denied` (`denied` in
+`show --json`, latest turn), read the result for what was left undone. A
+structured Pi turn in which Asha's guard denied a tool call ends failed:
 `recovery.category` is `provider`, not a usage limit, and the reason names the
 rule (`BLOCKED by Asha policy [RULE]`).
 
@@ -296,7 +299,9 @@ counted. A kind that cannot be read reads `running: null`, unknown rather than
 none, and past 32 a total reads "32 or more". This is observation only: never
 refuse, stop or steer a session for starting helpers. A close takes one look,
 bounded to a second, and names any helper running in `helpers_at_close`
-(docs/session-hub.md, "Helpers a session starts").
+(docs/session-hub.md, "Helpers a session starts"). A session that finished or
+whose process ended stays listed, in the current group, while a helper it
+started runs, and leaves once the helper exits; unknown never keeps it.
 
 Terminal attachment returns an exact verified tmux target. The dashboard opens
 it on Enter. Never use screen text to decide permissions or type into native
@@ -370,7 +375,7 @@ command outside Codex's sandbox.
 Leave a request pending while you ask; a waiting turn holds no working slot,
 though at most six turns may be alive at once. Do not deny a request because
 it is the Keeper's to decide: on Claude a deny does not stop the job, which
-carries on without that call, and the turn is then recorded as failed. Deny, with
+carries on without that call and may finish without it. Deny, with
 `--basis own` and a reason, only what the assignment plainly forbids or what he
 has refused.
 

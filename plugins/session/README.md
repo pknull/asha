@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.6.0
+**Version**: 3.7.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -157,6 +157,13 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.7.0
+
+A denied call alone no longer fails a structured Claude job (#4): the turn ends
+as it would with none, and the row notes it (`denied`, `2 calls denied`). A
+session that finished or whose process ended stays listed while a helper it
+started still runs (follow-up to #3).
 
 ### 3.6.0
 

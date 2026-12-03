@@ -201,8 +201,8 @@ variables (`ASHA_SEAT`, coordinator, orchestration and verification markers).
   without a `[RULE]`, or with block-secrets' `BLOCKED: Secrets file access
   denied`, or that is the extension's bare `Blocked by Asha policy`; a bash
   call's text arrives as terminal output, checked as received, before it is
-  cut for display) fails the turn, as a denied native permission fails a
-  structured Claude turn (Keeper, 2026-12-01): recovery `provider`, delivery
+  cut for display) fails the turn (Keeper, 2026-12-01), unlike a denied call
+  on structured Claude ("Denied calls", below): recovery `provider`, delivery
   `terminal-failure`, the reason the first deny line (up to 1,000
   characters), such as `BLOCKED by Asha policy [memory-protection]: ...`.
   The denial is recognised from the tool call's text, so a failed command
@@ -590,6 +590,20 @@ Missing or stale telemetry shows `unknown`; it never stops a worker. An idle
 native turn is not a completed assignment. An explicit finished report or
 successful structured utility yields `finished`.
 
+**Denied calls (#4).** A denied call alone does not fail a job, and Control
+does not judge whether a worker's report is correct. A structured Claude turn
+whose result lists denied calls (`permission_denials`; an Asha guard deny was
+seen to land there on Claude Code 2.1.334, 2026-12-02) ends as it would with
+none: completed, unless the result is errored, reports a non-success subtype or
+carries a provider failure, which then gives the reason. The denial is kept as
+a note for the latest turn. `show --json` and list rows carry `denied`, its
+`count` and up to eight distinct `tools`, never their input, and the next step
+ends with it, as in `Finished, unsaved, 2 calls denied` or `Failed: check
+work, 1 call denied`. A later turn drops the note. So a finished row can stand
+over work a denied call left undone: read the result. Structured Pi still fails
+on a guard deny, the unattended Copilot worker keeps its own outcome rule, and
+a declined Codex call never failed its turn.
+
 A structured row carries `pending_request`, either null or the oldest pending
 request's `request_id`, `kind` and `digest`. Read the full request before acting.
 Its `session_decisions` counts `own_allowed`, `own_denied` and `relayed` native
@@ -631,7 +645,8 @@ never settle: a Copilot Room (no turn-end hook) reads finished once its
 observation is stale, and a close asks and waits. A Copilot worker reads
 finished once its run exits, and a close then finalizes at once. Structured sessions report finished at
 their managed turn boundary and settle at once. Completed structured utilities
-leave the current list; their results remain under `show ID` and `list --all`.
+leave the current list, unless a helper they started still runs ("Helpers a
+session starts"); their results remain under `show ID` and `list --all`.
 
 A finished worker can start another turn without new work: Claude wakes for a
 background Monitor or task notification, and that turn reaches the hub as
@@ -865,6 +880,16 @@ as before. The session view (`show`, and the dashboard's session panel) lists
 up to eight running helpers with their start times, then the starts by kind,
 any kind that reads unknown, and the close note below.
 
+A session that finished, or whose process ended, stays in the default list
+and the dashboard's current group while a helper it started still runs. It
+shows its helper label and counts toward `N helpers running`, then leaves by
+the usual rule once the helper exits. Only a running count keeps it there. A
+kind that reads unknown does not, and nor does a subagent still open in a
+finished structured worker's record, since that worker's provider has exited.
+A terminal session held this way carries `kept_by_helpers: true` and keeps an
+ended session's keys, glyph and `session wait` states. A closed session leaves
+the list as before.
+
 **Subagents.** Claude Code's SubagentStart and SubagentStop hooks forward a
 subagent's id and type, never its prompt or reply; both carry the parent
 conversation's ID, so the binding above applies. Each Stop's
@@ -1023,8 +1048,8 @@ Malformed frames and path inspection errors produce the same refusal.
 A refused own-basis allow leaves the request pending. These path checks do not
 apply to keeper decisions, operator decisions or own-basis denials. On Claude,
 a denied request does not stop the job: it carries on without that call, and
-the turn is recorded as failed when it ends. Leave a request pending while
-asking the owner. This check is not a security boundary against the local user: caller
+the denial is noted on the row ("Denied calls" under "Status and input"). Leave
+a request pending while asking the owner. This check is not a security boundary against the local user: caller
 labels come from the environment. It cannot judge a shell command's effects;
 for Bash and Codex command requests the chair must read the command and apply
 the in-project limit. A Codex command approval may run outside its sandbox.

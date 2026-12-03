@@ -176,7 +176,8 @@ decision. An own-basis allow must pass the precise
 Claude file tools or Bash, or a Codex command approval, with clean canonical
 in-project paths. Protected files and directories, screenshot retry reads,
 Codex file changes, permission grants and network amendments need the owner.
-A refusal leaves the request pending. On Claude, a denial fails the job's turn.
+A refusal leaves the request pending. On Claude, a denial does not fail the
+job's turn; the row notes it ([Denied calls](session-hub.md#status-and-input)).
 The check is not a security boundary against the local user: labels come from
 the environment. It cannot judge shell effects; for Bash and Codex command
 requests the chair applies the in-project limit by reading the command.
@@ -410,8 +411,8 @@ beneath the Control state root any more; they may be deleted.
 Claude uses the Asha launcher, bidirectional structured print I/O and native
 resume with manual permissions forwarded to the host. Existing tool policy still
 applies. Native permission decisions use Claude's `can_use_tool` control protocol;
-an allow response returns only the original invocation input. Native denials fail
-visibly. Steering an active turn remains unavailable. Claude 2.1.263 has passed a
+an allow response returns only the original invocation input. A native denial
+does not fail the turn and stays noted on the row (#4). Steering an active turn remains unavailable. Claude 2.1.263 has passed a
 bounded native test with one exact temporary Write approval, one submitted
 response, verified file content and a clean terminal result. Startup hooks and
 post-result lifecycle notifications remain compatible with the Asha launcher.

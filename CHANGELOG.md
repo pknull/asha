@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — session 3.7.0: a denied call does not fail a job (#4)
+
+- A structured Claude turn whose result lists denied calls ends as it would
+  with none. An errored result, a non-success subtype or a provider failure
+  still fails it, with that failure's own reason; the reason `native
+  permission denied` is gone. A denied call alone does not fail a job, and
+  Control does not judge whether a worker's report is correct.
+- The denial is kept as a note. The turn's terminal event, list rows and
+  `session show --json` carry `denied` (a `count` and up to eight distinct
+  `tools`, never their input) for the latest turn, and the next step ends with
+  it, as in `Finished, unsaved, 2 calls denied`. A later turn drops it.
+- Structured Pi still fails on a guard deny. The unattended Copilot worker's
+  outcome rule and Codex are unchanged.
+- Follow-up to #3: a session that finished, or whose process ended, stays in
+  the default `session list`, the dashboard's current group and the
+  overview's `N helpers running` while a helper it started still runs. It
+  leaves once the helper exits. Unknown never keeps it, nor does a subagent
+  still open in a finished structured worker's record. A terminal session
+  held this way carries `kept_by_helpers: true` and keeps an ended session's
+  keys and `session wait` states. A closed session is unchanged.
+- No new hooks: no reinstall is needed for these.
+
 ## Unreleased — session 3.6.0: Control shows the helpers a session starts (#3)
 
 - A session row now carries `helpers`: the subagents and direct harness runs
