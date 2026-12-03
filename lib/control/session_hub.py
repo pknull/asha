@@ -774,6 +774,11 @@ class Hub:
                                 row['result'] = output['payload'].get('text')
                         if state['state'] == 'idle' and not row['pending_messages'] and last['kind'] == 'completed':
                             row['activity'] = 'finished'
+                        # #4: the denial note is the latest turn's; a later turn drops it.
+                        if event['payload'].get('denied') and not c.execute(
+                                "SELECT 1 FROM session_events WHERE session_id=? AND sequence>? AND kind='turn-reserved' LIMIT 1",
+                                (sid, last['sequence'])).fetchone():
+                            row['denied'] = event['payload']['denied']
                     if request:
                         row['pending_request'] = {key: request[key] for key in ('request_id', 'kind', 'digest')}
                         row.update(activity='needs-input', question=request[0], reason=request[0])

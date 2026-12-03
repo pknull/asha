@@ -292,8 +292,8 @@ class AcpProtocol:
         if rejected is None and stop in {"end_turn", "max_tokens"}:
             statuses, failure = self.profile.verify_turn(self)
             events += [("provider-status", status) for status in statuses]
-            # Keeper, 2026-12-01: an Asha guard deny fails the turn, as a denied native
-            # permission fails a Claude turn; the profile's own verdict is stated first.
+            # Keeper, 2026-12-01: an Asha guard deny fails the turn (a denied Claude
+            # call no longer does, #4); the profile's own verdict is stated first.
             failure = self.guard_deny if failure is None else failure
             if failure is None:
                 return events + [("completed", terminal)]

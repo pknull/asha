@@ -81,11 +81,6 @@ sys.stdin.read()
         with self.assertRaisesRegex(StoreError, "permission decision deadline"):
             list(transport.events("Assignment"))
 
-    def test_permission_denials_are_explicit_failures(self):
-        events = list(decode_claude({"type": "result", "subtype": "success", "permission_denials": [{"tool": "Bash"}]}))
-        self.assertEqual(events[0][0], "failed")
-        self.assertIn("permission", events[0][1]["reason"])
-
     def test_malformed_content_uses_the_transport_error_contract(self):
         for message in (None, {"content": [None]}, {"content": [{"type": "text", "text": 42}]}):
             with self.assertRaises(StoreError):

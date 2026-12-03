@@ -89,6 +89,10 @@ def present(row):
                 'starting': 'Starting', 'failed': 'Failed: check work',
                 'uncertain': 'Uncertain: inspect',
                 'budget-exhausted': 'Budget exhausted: inspect'}.get(activity, 'Inspect session')
+    if row.get('denied'):
+        # #4: a denied call fails nothing; it is noted after whatever the row says.
+        count = row['denied']['count']
+        hint += f", {count} call{'' if count == 1 else 's'} denied"
     shown = dict(row, next_step=hint, group='current' if kept else group, **changes)
     if kept:
         shown['kept_by_helpers'] = True

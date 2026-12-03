@@ -257,6 +257,11 @@ class CopilotRunOutcomeTests(CopilotOutcomeFixture):
         # A wait names the failure, not the report.
         self.assertNotIn('finished', states_of(shown))
 
+    def test_a_copilot_policy_error_still_fails_a_finished_report(self):
+        # #4 changed structured Claude alone: any error in Copilot's record still fails the run.
+        shown = self.ended([start(), usage(1), error('policy', 'Blocked.'), shutdown()], report='Done')
+        self.assert_failed(shown, 'failed', 'provider', 'Blocked.')
+
     def test_a_question_reported_before_the_run_ended_stays_on_the_row(self):
         # The brief tells a blocked worker to report needs-input, then stop.
         row = self.launch(harness='copilot', model=MODEL)

@@ -161,23 +161,10 @@ class PiOwnerTests(unittest.TestCase):
         self.assertEqual(recovery["provider_observation"]["provider"], "pi")
         self.assertEqual(recovery["delivery"], "terminal-failure")
 
-    def claude_denied_recovery(self):
-        """The recovery a structured Claude turn records when a native permission was denied."""
-        from lib.control.session_harness import decode_claude
-        sid = self.store.create(cwd=str(self.project), prompt="Do the work", harness="claude")["session_id"]
-        generation = self.store.claim_owner(sid)["generation"]
-        turn = self.store.claim_turn(sid, generation)["turn_id"]
-        for kind, payload in decode_claude({"type": "result", "subtype": "success", "result": "Blocked.",
-                                            "session_id": "c-1", "permission_denials": [{"tool_name": "Write"}]}):
-            self.store.observe(sid, generation, turn, kind, payload)
-        self.store.finish(sid, generation, turn, success=False, reason=payload["reason"])
-        return self.store.get(sid)["recovery"]
-
-    def test_a_guard_deny_fails_the_turn_as_a_denied_native_permission_fails_claude(self):
-        # Keeper, 2026-12-01. A bash call's block reaches the client as terminal output,
-        # any other tool's as content (pi-acp index.js tool_execution_end).
-        claude = self.claude_denied_recovery()
-        self.assertEqual((claude["category"], claude["delivery"]), ("provider", "terminal-failure"))
+    def test_a_guard_deny_fails_a_structured_pi_turn(self):
+        # Keeper, 2026-12-01, kept when a denied Claude call stopped failing its turn (#4).
+        # A bash call's block reaches the client as terminal output, any other tool's as
+        # content (pi-acp index.js tool_execution_end).
         for route, rule in (("terminal", "no-broad-home-scans"), ("content", "memory-protection")):
             with self.subTest(route=route):
                 self.sid = self.store.create(cwd=str(self.project), prompt="Do the work", harness="pi")["session_id"]
@@ -187,7 +174,7 @@ class PiOwnerTests(unittest.TestCase):
                 self.assertEqual(session["state"], "failed")
                 recovery = session["recovery"]
                 self.assertEqual((recovery["category"], recovery["delivery"], recovery["provider_observation"]),
-                                 (claude["category"], claude["delivery"], claude["provider_observation"]))
+                                 ("provider", "terminal-failure", None))
                 self.assertEqual(recovery["reason"], f"BLOCKED by Asha policy [{rule}]: no.")
                 events = self.store.events(self.sid)["events"]
                 failed = [e["payload"] for e in events if e["kind"] == "failed"]

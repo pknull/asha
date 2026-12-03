@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -65,6 +66,18 @@ def claude_argv(root: Path, native_id=None, *, native_settings=False, selection=
     return command
 
 
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def _denial_note(calls):
+    """``denied``: how many calls Claude lists as denied and up to eight tool names, never an input (#4)."""
+    if not isinstance(calls, list) or not calls:
+        return {}
+    names = (call.get("tool_name") for call in calls if isinstance(call, dict))
+    tools = dict.fromkeys(name for name in names if isinstance(name, str) and _TOOL_NAME.fullmatch(name))
+    return {"denied": {"count": len(calls), "tools": list(tools)[:8]}}
+
+
 def decode_claude(value):
     if not isinstance(value, dict):
         raise StoreError("provider stream record must be an object")
@@ -104,13 +117,13 @@ def decode_claude(value):
             if isinstance(item, dict) and item.get('type') == 'tool_result':
                 yield 'tool', dict(tool_id=item.get('tool_use_id'), name='tool_result', status='completed')
     elif kind == "result":
-        denied = value.get("permission_denials") or []
-        failed = bool(value.get("is_error")) or value.get("subtype") != "success" or bool(denied) or observation is not None
+        failed = bool(value.get("is_error")) or value.get("subtype") != "success" or observation is not None
         yield "failed" if failed else "completed", {
-            "reason": "native permission denied" if denied else value.get("subtype"),
+            "reason": value.get("subtype"),
             "summary": str(value.get("result", ""))[:16000],
             "summary_truncated": len(str(value.get("result", ""))) > 16000,
             "native_id": value.get("session_id"), "cost_usd": value.get("total_cost_usd"),
+            **_denial_note(value.get("permission_denials")),
         }
     elif kind == "system":
         yield "progress", {"subtype": str(value.get("subtype", "unknown"))[:200]}
