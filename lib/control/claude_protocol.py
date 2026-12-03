@@ -25,6 +25,8 @@ class ClaudeProtocol:
         self.requests = {}
         self.seen = {}
         self.tasks = set()
+        # #4: what the turn's results list as denied: tool-use IDs, a number and tool names.
+        self.denied_ids, self.denied_unidentified, self.denied_tools = set(), 0, []
         self.outbound = deque()
         self.bytes_queued = 0
         self.queue({"type": "control_request", "request_id": self.initialize_id,
@@ -62,6 +64,26 @@ class ClaudeProtocol:
             if provider_id not in self.requests:
                 raise StoreError("native reply does not match a pending control request")
             self.queue(item["frame"], item["request_id"])
+
+    def collect_denials(self, calls):
+        """Add one result's denied calls to the turn's note (#4), a bounded union.
+
+        A call that several results list is told apart by its tool-use ID. Entries
+        without a usable ID cannot be, so the most any one result lists is counted.
+        """
+        from .session_harness import _denial_note
+        note = _denial_note(calls).get("denied")
+        if note is None:
+            return
+        unidentified = 0
+        for call in calls:
+            call_id = call.get("tool_use_id") if isinstance(call, dict) else None
+            if not isinstance(call_id, str) or not 0 < len(call_id) <= 512:
+                unidentified += 1
+            elif len(self.denied_ids) < 65536:
+                self.denied_ids.add(call_id)
+        self.denied_unidentified = max(self.denied_unidentified, unidentified)
+        self.denied_tools = list(dict.fromkeys(self.denied_tools + note["tools"]))[:8]
 
     def feed(self, value):
         from .session_harness import decode_claude
@@ -146,10 +168,16 @@ class ClaudeProtocol:
         if kind == "result":
             if self.requests:
                 raise StoreError("native turn ended with unanswered permission requests")
+            self.collect_denials(value.get("permission_denials"))
             if self.tasks:
                 return [("progress", {"subtype": "intermediate-result", "pending_tasks": len(self.tasks)})]
             self.terminal = True
         # Replayed user input is provider custody, not evidence of model consumption.
         if kind == "user" and value.get("uuid") == self.message_id:
             return [("progress", {"subtype": "native-input-acknowledged", "message_id": self.message_id})]
-        return list(decode_claude(value))
+        events = list(decode_claude(value))
+        count = len(self.denied_ids) + self.denied_unidentified
+        if kind == "result" and count:
+            # The terminal event is last; its note covers the intermediate results too.
+            events[-1][1]["denied"] = {"count": count, "tools": self.denied_tools}
+        return events
