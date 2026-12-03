@@ -127,11 +127,11 @@ echo "--- managed app-server conversation ---"
   -u ASHA_ROOM_ID -u ASHA_SEAT HOME="$HOME_DIR" ASHA_CODEX_CMD="$HOME_DIR/bin/codex" \
   ASHA_TEST_CAPTURE="$CAPTURE" ASHA_MANAGED_SESSION_ID=fixture-session \
   ASHA_PERSONA=1 ASHA_ORCHESTRATOR_STANCE=0 \
-  bash "$DISPATCHER" codex app-server --listen stdio:// --disable multi_agent \
+  bash "$DISPATCHER" codex app-server --listen stdio:// -c agents.enabled=false \
   >/dev/null 2>"$WORK/stderr")
 assert_argv "managed app-server retains identity without coordinator execution overrides" \
   -c "$(dev_arg "$COORDINATOR_MODEL_FILE")" \
-  app-server --listen stdio:// --disable multi_agent
+  app-server --listen stdio:// -c agents.enabled=false
 if rg -q 'SOUL' "$COORDINATOR_MODEL_FILE" && rg -q 'OPERATION RULES' "$COORDINATOR_MODEL_FILE"; then
   ok "managed app-server receives identity and operational instructions"
 else

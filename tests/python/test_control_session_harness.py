@@ -33,6 +33,13 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn('multi_agent', codex)
         self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', codex)
 
+    def test_codex_argv_turns_subagent_tools_off_only_without_native_settings(self):
+        from lib.control.session_harness import codex_argv
+        root = Path(__file__).resolve().parents[2]
+        server = [str(root / "bin" / "asha"), "codex", "app-server", "--listen", "stdio://"]
+        self.assertEqual(codex_argv(root, native_settings=True), server)
+        self.assertEqual(codex_argv(root), [*server, "-c", "agents.enabled=false"])
+
     def transport(self, script, timeout=5):
         return ClaudeTransport([sys.executable, "-c", script], cwd="/tmp", env=dict(os.environ), timeout=timeout)
 

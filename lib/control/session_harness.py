@@ -455,5 +455,7 @@ def codex_argv(root: Path, *, native_settings=False):
     # Legacy coordinators use Asha's tracked launches. Plain utilities retain
     # the user's native subagent settings as well as native execution policy;
     # the worker profile controls Asha context injection in the launcher.
+    # Not features.multi_agent (deprecated): a model that declares a subagent
+    # version overrides it. An enabled features.multi_agent_v2 overrides this.
     return [str(launcher), "codex", "app-server", "--listen", "stdio://",
-            *([] if native_settings else ["--disable", "multi_agent"])]
+            *([] if native_settings else ["-c", "agents.enabled=false"])]
