@@ -145,6 +145,61 @@ class SaveGitStepTests(unittest.TestCase):
                         self.assert_committed(self.save(guide, shell), head)
                         self.assertEqual(["no_remote"], [entry["reason"] for entry in self.queue()])
 
+    def assert_nothing_to_commit(self, done, head, pushed=True):
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertIn("nothing to commit", done.stdout)
+        self.assertEqual(head, self.head())
+        # The push step still ran: without a remote it records the outstanding push.
+        self.assertEqual(["no_remote"] if pushed else [], [entry["reason"] for entry in self.queue()])
+
+    def test_unchanged_tracked_memory_succeeds_and_still_pushes(self):
+        for guide in GUIDES:
+            for rules in ((), ("/Memory/",)):
+                for shell in self.shells():
+                    with self.subTest(guide=guide, rules=rules, shell=shell):
+                        self.project()
+                        self.track(*FILES)
+                        self.ignore(*rules)
+                        (self.repo / "source.txt").write_text("unrelated, staged\n")
+                        self.git("add", "source.txt")
+                        head = self.head()
+                        self.assert_nothing_to_commit(self.save(guide, shell), head)
+                        self.assertEqual("source.txt", self.git("diff", "--cached", "--name-only"))
+
+    def test_an_unchanged_tracked_file_beside_an_ignored_one_succeeds(self):
+        for guide in GUIDES:
+            for shell in self.shells():
+                with self.subTest(guide=guide, shell=shell):
+                    self.project()
+                    self.track("activeContext.md")
+                    self.ignore("/Memory/")
+                    head = self.head()
+                    (self.memory / "decisions.md").write_text("after\n")
+                    self.assert_nothing_to_commit(self.save(guide, shell), head)
+
+    def test_nothing_to_commit_with_no_push_queues_nothing(self):
+        self.project()
+        self.track(*FILES)
+        head = self.head()
+        self.assert_nothing_to_commit(self.save(GUIDES[0], NO_PUSH="1"), head, pushed=False)
+
+    def test_a_commit_that_git_refuses_still_fails(self):
+        for guide in GUIDES:
+            with self.subTest(guide=guide):
+                self.project()
+                self.track(*FILES)
+                hook = self.repo / ".git/hooks/pre-commit"
+                hook.parent.mkdir(exist_ok=True)
+                hook.write_text("#!/bin/sh\nexit 1\n")
+                hook.chmod(0o755)
+                head = self.head()
+                self.publish()
+                done = self.save(guide)
+                self.assertNotEqual(0, done.returncode, done.stdout)
+                self.assertNotIn("nothing to commit", done.stdout)
+                self.assertEqual(head, self.head())
+                self.assertEqual([], self.queue())
+
     def test_memory_that_is_new_and_not_ignored_is_committed(self):
         self.project()
         head = self.head()

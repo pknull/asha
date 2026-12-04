@@ -355,7 +355,7 @@ rules. They are not interchangeable:
 | **Repository operational memory** | One repository | `<repo>/Memory/` | Ignored by default; committed on save only where tracked | Four-section handoff and current binding decisions |
 | **Workspace operational memory** | A group of repositories | `<workspace>/Memory/` | Ignored by default; committed on workspace-scope save only where tracked | Cross-repository handoff and binding decisions |
 | **Private workspace memory** | User-local workspace material | `<workspace>/memory-local/` | Never commit | Private notes, material not ready for shared review |
-| **Shared workspace notes** | Shared/team workspace notes | `<workspace>/knowledge/` (manifest `shared_root`) | Ignored by default; ordinary commits with `"memory_visibility": "tracked"` | Cross-repository documentation as plain Markdown |
+| **Shared workspace notes** | Shared/team workspace notes | `<workspace>/knowledge/` (manifest `shared_root`) | Ordinary commits; Asha keeps it trackable (ignored under `"private"` visibility) | Cross-repository documentation as plain Markdown |
 
 Harness-owned memory, such as Claude's auto-memory, is a separate sixth store.
 Asha does not write it or depend upon it.
@@ -385,13 +385,15 @@ asha workspace init --root . --name example --repo child-a --repo child-b
 asha workspace doctor --root .
 ```
 
-Workspace init keeps `Memory/`, `Work/`, `knowledge/`, `memory-local/` and
-`.asha/` ignored. A project that commits its Memory and shared notes opts in by
-merging `"memory_visibility": "tracked"` into its own `.asha/config.json` before
-workspace init or repair; the setting does not propagate to children. For an
-existing workspace, apply the current rules with
-`asha workspace doctor --root . --fix`. Neither untracks existing files or
-removes Git history; see
+Workspace init ignores `Memory/`, `.asha/`, `memory-local/` and its narrow
+`Work/` directories, and keeps `knowledge/` trackable. A project that commits its
+Memory opts in by merging `"memory_visibility": "tracked"` into its own
+`.asha/config.json` before workspace init or repair. A component repository whose
+`Work/` and shared notes must stay private too sets `"private"` instead. The
+setting is local to that project and does not propagate to children. For an
+existing workspace, `asha workspace doctor --root .` names the rules a repair
+would change and `--fix` applies them. Neither untracks existing files or removes
+Git history; see
 [workspace visibility](docs/memory-architecture.md#workspace-git-visibility).
 
 Then choose the launch point by ownership:
@@ -420,8 +422,8 @@ context is bounded to the operational handoff; private `memory-local/` and
 shared `knowledge/` notes are not dumped into every prompt.
 
 The shared `knowledge/` folder is ordinary Markdown: workspace init creates it
-empty, the ignore policy keeps it out of Git unless the project opts in with
-`"tracked"`, and Asha neither lints nor writes it. Use `asha workspace --help`
+empty, the ignore policy keeps it trackable (or ignored under private
+visibility), and Asha neither lints nor writes it. Use `asha workspace --help`
 and each leaf command's `--help` for exact flags. The complete ownership, read,
 write, and save model is documented in
 [Memory architecture](docs/memory-architecture.md).

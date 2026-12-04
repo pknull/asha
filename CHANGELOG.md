@@ -25,15 +25,22 @@
   files that arrived with the clone are taken back when byte for byte what init
   would write.
 - A project's root `Memory/` is never tracked unless the project says so.
-  `/session:init` ignores `/Memory/`; without `memory_visibility`, workspace
-  init and doctor repair ignore the operational, shared and personal roots and
-  all of `Work/`, and keep every rule an existing managed block already has.
-  `"private"` is still accepted and means the same. `"tracked"` remains as the
-  explicit opt-in that keeps Memory and the shared notes root trackable.
+  `/session:init`, workspace init and doctor repair ignore `/Memory/`. Without
+  `memory_visibility` nothing else about the workspace block changes: the shared
+  notes root stays trackable and `Work/` keeps its narrow rules. A block that is
+  already private stays private. `"private"` still ignores the operational,
+  shared and personal roots and all of `Work/`. `"tracked"` is the explicit
+  opt-in to committing Memory.
+- Workspace init and repair no longer delete a hand-written ignore line because
+  the managed block has the same one. Only lines that re-include `.asha/`, or the
+  Memory folder while it is ignored, are removed.
+- `asha workspace doctor` names the rules a repair would add, remove or move the
+  managed block below.
 - A save whose Memory files Git ignores publishes them and makes no commit and
   no push, says so in one line and succeeds. A project that tracks Memory, or
   does not ignore it, commits and pushes as before, also when an ignore rule
-  covers a tracked file.
+  covers a tracked file. With no change to commit it makes no commit, still runs
+  the push, and succeeds.
 - `asha workspace doctor`, `asha workspace status`, `/session:status` and the
   drift check report Memory that is ignored yet still tracked, and change
   nothing. Untracked Memory is not drift. An existing workspace that never set

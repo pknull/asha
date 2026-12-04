@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -42,6 +42,8 @@ IGNORE_ENTRIES = (
     "/Work/memory-migration/",
     memory_v2.ASHA_IGNORE_RULE,
 )
+# Lines that bring the project's Memory folder itself back.
+MEMORY_REINCLUDES = ("!Memory", "!Memory/", "!/Memory", "!/Memory/")
 SKIP_DISCOVERY_DIRS = {".git", ".asha", "Work", "node_modules", ".venv", "venv"}
 
 
@@ -388,7 +390,9 @@ def _tracked_operational_entries(root: str) -> tuple[str, ...]:
 
 def _ignore_entries(personal_root: str, operational_root: str = "Memory",
                     shared_root: str = "knowledge", *,
-                    memory_visibility: str = "private") -> tuple[str, ...]:
+                    memory_visibility: Optional[str] = None) -> tuple[str, ...]:
+    """The managed block for a visibility setting. Without one the rules are the "tracked" ones, except
+    that the operational root is ignored."""
     if memory_visibility == "private":
         return (
             f"{personal_root.rstrip('/')}/",
@@ -397,7 +401,9 @@ def _ignore_entries(personal_root: str, operational_root: str = "Memory",
             "Work/",
             f"{shared_root.rstrip('/')}/",
         )
-    planes = (*_tracked_operational_entries(operational_root), *_tracked_tree_entries(shared_root))
+    operational = (_tracked_operational_entries(operational_root) if memory_visibility == "tracked"
+                   else (f"/{operational_root.rstrip('/')}/",))
+    planes = (*operational, *_tracked_tree_entries(shared_root))
     return (
         f"{personal_root.rstrip('/')}/",
         *IGNORE_ENTRIES[1:],
@@ -419,7 +425,7 @@ def _load_project_config(root: Path, *, required: bool = False
         if why or loaded is None:
             return None, _issue("config_invalid", f"project config is unavailable or invalid: {why}", path=rel)
         config = loaded
-    if config.get("memory_visibility", "private") not in ("tracked", "private"):
+    if config.get("memory_visibility", "tracked") not in ("tracked", "private"):
         return None, _issue("memory_visibility_invalid",
                             'memory_visibility must be "tracked" or "private"', path=rel)
     return config, None
@@ -445,23 +451,35 @@ def _managed_rules(existing: bytes) -> list[str]:
     return rules
 
 
+def _visibility(existing: bytes, roots: dict[str, Any], config: dict[str, Any]) -> str:
+    """The setting in force: "tracked", "private" or "default". A block that is already private stays so
+    without the key; only the private block ignores the operational root unanchored."""
+    if "memory_visibility" in config:
+        return config["memory_visibility"]
+    return "private" if f"{roots['operational_root']}/" in _managed_rules(existing) else "default"
+
+
 def _ignore_policy(existing: bytes, roots: dict[str, Any], config: dict[str, Any]) -> tuple[str, ...]:
-    """The managed block to write over `existing`. Only "memory_visibility": "tracked" may loosen it:
-    otherwise every rule already in the block stays, because the config and the custom roots that
-    wrote it are local files a clone does not have."""
-    visibility = config.get("memory_visibility", "private")
+    """The managed block to write over `existing`. Only "memory_visibility": "tracked" may loosen a private
+    block: otherwise every rule in it stays, because the config and the custom roots that wrote it are
+    local files a clone does not have."""
+    visibility = _visibility(existing, roots, config)
     entries = _ignore_entries(roots["personal_root"], roots["operational_root"], roots["shared_root"],
                               memory_visibility=visibility)
-    if visibility == "tracked":
+    rules = _managed_rules(existing)
+    if visibility != "private" or f"{roots['operational_root']}/" not in rules:
         return entries
-    kept = (rule for rule in _managed_rules(existing)
-            if rule not in entries and rule.removesuffix("*") not in entries)
+    kept = (rule for rule in rules if rule not in entries and rule.removesuffix("*") not in entries)
     return (*entries, *dict.fromkeys(kept))
 
 
 def _merge_ignore(existing: bytes, entries: Iterable[str] = IGNORE_ENTRIES) -> bytes:
+    """Rewrite the managed block at the end of the file. Lines outside it stay as written, except those
+    that re-include .asha/, or the Memory folder while the block ignores it."""
     text = _ignore_text(existing)
     managed_entries = tuple(entries)
+    ignores_memory = {"Memory/", "/Memory/"}.intersection(managed_entries)
+    dropped = MEMORY_REINCLUDES if ignores_memory else ()
     output: list[str] = []
     in_block = False
     for raw in memory_v2.without_asha_reincludes(text).split("\n"):
@@ -472,7 +490,7 @@ def _merge_ignore(existing: bytes, entries: Iterable[str] = IGNORE_ENTRIES) -> b
         if line == IGNORE_END:
             in_block = False
             continue
-        if in_block or line in managed_entries:
+        if in_block or line.rstrip() in dropped:
             continue
         output.append(raw)
     while output and output[-1] in ("", "\r"):
@@ -481,6 +499,24 @@ def _merge_ignore(existing: bytes, entries: Iterable[str] = IGNORE_ENTRIES) -> b
         output.append("")
     output.extend([IGNORE_BEGIN, *managed_entries, IGNORE_END, ""])
     return "\n".join(output).encode("utf-8")
+
+
+def _repair_preview(before: bytes, after: bytes) -> str:
+    """Name what a repair changes in which paths are ignored: the rules it adds or removes, and those
+    now below the managed block that the block would move after."""
+    def lines(content: bytes) -> list[str]:
+        return [line.removesuffix("\r") for line in _ignore_text(content).split("\n")]
+
+    def rules(items: list[str]) -> list[str]:
+        return [line for line in items if line.strip() and not line.startswith("#")]
+
+    old, new = Counter(rules(lines(before))), Counter(rules(lines(after)))
+    current = lines(before)
+    below = current[current.index(IGNORE_END) + 1:] if IGNORE_END in current else []
+    changes = (("add", list((new - old).elements())),
+               ("remove", list((old - new).elements())),
+               ("move the managed block below", [line for line in rules(below) if line in new]))
+    return "".join(f"; --fix would {verb}: {', '.join(found)}" for verb, found in changes if found)
 
 
 def _manifest_payload(name: str, repositories: list[str], shared_git_root: str,
@@ -976,13 +1012,14 @@ def _doctor_once(root: Path) -> dict[str, Any]:
         ignore_bytes = ignore_path.read_bytes() if ignore_path else b""
         ignore_lines = ignore_bytes.decode("utf-8").splitlines()
         if config is not None:
-            visibility = config.get("memory_visibility", "private")
+            visibility = _visibility(ignore_bytes, manifest["memory"], config)
             report["memory_visibility"] = visibility
-            entries = _ignore_policy(ignore_bytes, manifest["memory"], config)
-            if _merge_ignore(ignore_bytes, entries) != ignore_bytes:
+            repaired = _merge_ignore(ignore_bytes, _ignore_policy(ignore_bytes, manifest["memory"], config))
+            if repaired != ignore_bytes:
                 report["errors"].append(_issue(
                     "managed_ignore_drift",
-                    f"workspace ignore block differs from {visibility} policy; run workspace doctor --fix",
+                    f"workspace ignore block differs from {visibility} policy"
+                    f"{_repair_preview(ignore_bytes, repaired)}; run workspace doctor --fix",
                     path=".gitignore",
                 ))
     except (OSError, UnicodeDecodeError):

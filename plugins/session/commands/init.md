@@ -38,16 +38,16 @@ them from the index. A fresh clone is initialised again and gets a new
 `project_id`; see
 [local project state](../../../docs/memory-architecture.md#local-project-state-asha).
 
-Workspace init and `asha workspace doctor --fix` follow the same default: their
-managed block keeps `Memory/`, `Work/`, `knowledge/`, `memory-local/` and
-`.asha/` ignored, and never loosens a private block that is already there. A
-project that commits its Memory and shared notes sets
-`"memory_visibility": "tracked"`, keeping the other config keys and the project
-identity, and sets it again in a fresh clone before initialising.
-`"private"` is still accepted and means the default. `/session:init` preserves
+Workspace init and `asha workspace doctor --fix` ignore Memory too. Their managed
+block ignores `Memory/`, `.asha/`, `memory-local/` and narrow `Work/`
+directories, keeps `knowledge/` trackable, and never loosens a private block that
+is already there. A project that commits its Memory sets
+`"memory_visibility": "tracked"`; one whose `Work/` and shared notes must stay
+private too sets `"private"`. Keep the other config keys and the project identity,
+and set it again in a fresh clone before initialising. `/session:init` preserves
 the setting; apply the workspace rules with `asha workspace init` or, for an
-existing workspace, `asha workspace doctor --root . --fix`. Neither untracks
-files; see
+existing workspace, `asha workspace doctor --root . --fix` (without `--fix` it
+names the rules that would change). Neither untracks files; see
 [Workspace Git visibility](../../../docs/memory-architecture.md#workspace-git-visibility).
 
 Initialization preserves an existing `project_id`, existing published v2

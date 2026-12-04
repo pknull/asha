@@ -139,8 +139,10 @@ compare-and-swap and no Git seam; see `docs/session-hub.md`.
    one line saying so, and the save succeeds. Report that line; never force the
    files in with `git add -f`. A file that Git still tracks (whatever the ignore
    rules say), or does not ignore, is staged, committed, and pushed through the
-   durable push path unless `--no-push`. Only the plane's `activeContext.md` and
-   `decisions.md` are staged; do not stage unrelated work:
+   durable push path unless `--no-push`. When those files hold no change, the
+   step makes no commit, says so, succeeds and still runs the push; a Git failure
+   still fails the step. Only the plane's `activeContext.md` and `decisions.md`
+   are staged; do not stage unrelated work:
 
    ```bash
    MEMORY_STAGE=()
@@ -163,7 +165,12 @@ compare-and-swap and no Git seam; see `docs/session-hub.md`.
          git -C "$COMMIT_REPO" add -- "$FILE" || exit
        fi
      done
-     git -C "$COMMIT_REPO" commit -m "Session save: ${MESSAGE:-$(date -u '+%Y-%m-%d %H:%M UTC')}" || exit
+     rc=0; git -C "$COMMIT_REPO" diff --cached --quiet -- "${MEMORY_STAGE[@]}" || rc=$?
+     case "$rc" in
+       0) echo "Memory saved; nothing to commit." ;;
+       1) git -C "$COMMIT_REPO" commit -m "Session save: ${MESSAGE:-$(date -u '+%Y-%m-%d %H:%M UTC')}" || exit ;;
+       *) exit "$rc" ;;               # Git could not answer
+     esac
      [ -n "${NO_PUSH:-}" ] || python3 "$TOOLS/push_retry.py" ensure --project-dir "$COMMIT_REPO"
    fi
    ```

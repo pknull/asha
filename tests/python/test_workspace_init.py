@@ -197,9 +197,6 @@ class BootstrapCases(InitFixture):
         self.repo("frontend")
         self.repo("service")
         self.parent_git()
-        # Only with Memory tracked is Work/ open enough for a negation to take effect.
-        (self.ws / ".asha").mkdir()
-        (self.ws / ".asha/config.json").write_text('{"memory_visibility": "tracked"}\n')
         report = self.init(no_git=False)
         self.assertTrue(report["ok"], report)
         ignore = self.ws / ".gitignore"
@@ -415,14 +412,13 @@ class MemoryVisibilityCases(InitFixture):
             )
             self.assertEqual(0, probe.returncode, rel)
 
-    def test_default_and_explicit_private_write_the_same_rules(self):
+    def test_explicit_private_still_ignores_the_private_roots(self):
         self.assertTrue(self.initialize()["ok"])
-        self.assert_private()
-        before = (self.ws / ".gitignore").read_bytes()
-        self.assertEqual("private", wi.doctor_workspace(self.ws)["memory_visibility"])
+        self.assertEqual("default", wi.doctor_workspace(self.ws)["memory_visibility"])
         self.configure("private")
-        self.assertTrue(self.initialize()["ok"])
-        self.assertEqual(before, (self.ws / ".gitignore").read_bytes())
+        self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+        self.assert_private()
+        self.assertEqual("private", wi.doctor_workspace(self.ws)["memory_visibility"])
 
     def test_explicit_tracked_opts_in(self):
         self.configure("tracked")
@@ -555,6 +551,17 @@ class MemoryIgnoredByDefaultCases(InitFixture):
     """Issue #11, the owner's ruling: root Memory/ is local working memory. Without
     "memory_visibility" it is ignored, and nothing loosens a private block."""
 
+    # The managed block master wrote without the key, and the same one now: two differences only.
+    MASTER_DEFAULT = ("memory-local/", "Work/worktrees/", "/Work/session-state/", "/Work/memory-migration/",
+                      "!.asha/", ".asha/*", "!.asha/workspace.json", "!.asha/workspace-init.json",
+                      ".asha/cache/", ".asha/state/", "!Memory/", "Memory/*", "!Memory/*.md",
+                      "!knowledge/", "!knowledge/**")
+    DEFAULT = ("memory-local/", "Work/worktrees/", "/Work/session-state/", "/Work/memory-migration/",
+               ".asha/", "/Memory/", "!knowledge/", "!knowledge/**")
+    MASTER_PRIVATE = ("memory-local/", "Work/worktrees/", "/Work/session-state/", "/Work/memory-migration/",
+                      "!.asha/", ".asha/*", "!.asha/config.json", ".asha/cache/", ".asha/state/",
+                      "Memory/", "Work/", "knowledge/", ".asha/workspace*.json")
+
     def setUp(self):
         super().setUp()
         self.parent_git()
@@ -589,6 +596,117 @@ class MemoryIgnoredByDefaultCases(InitFixture):
         for rel in ("Memory/activeContext.md", "Memory/decisions.md", "Memory/invariants.md",
                     "Work/notes.md", ".asha/config.json", *extra):
             self.assertTrue(self.ignored(rel, root), rel)
+
+    def assert_default(self):
+        self.assertEqual(list(self.DEFAULT), self.block())
+        for rel in ("Memory/activeContext.md", "Memory/decisions.md", "Memory/events/x.jsonl"):
+            self.assertTrue(self.ignored(rel), rel)
+        for rel in ("Work/notes.md", "knowledge/notes.md", "knowledge/deep/data.json", "src/Memory/cache.py"):
+            self.assertFalse(self.ignored(rel), rel)
+
+    def write_block(self, entries, before=()):
+        lines = [*before, wi.IGNORE_BEGIN, *entries, wi.IGNORE_END]
+        (self.ws / ".gitignore").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+    def outside(self):
+        lines = (self.ws / ".gitignore").read_text().splitlines()
+        begin, end = lines.index(wi.IGNORE_BEGIN), lines.index(wi.IGNORE_END)
+        return [line for line in lines[:begin] + lines[end + 1:] if line]
+
+    def drift(self, report):
+        found = [item["message"] for item in report["errors"] if item["code"] == "managed_ignore_drift"]
+        self.assertEqual(1, len(found), report)
+        return found[0]
+
+    def test_without_the_key_only_asha_and_memory_differ_from_the_tracked_rules(self):
+        self.initialize()
+        self.assert_default()
+
+    def test_repair_of_the_block_master_wrote_keeps_shared_notes_and_work_trackable(self):
+        self.initialize()
+        (self.ws / "knowledge/first.md").write_text("one\n")
+        self.write_block(self.MASTER_DEFAULT)
+        self.commit_all()
+        fixed = wi.doctor_workspace(self.ws, fix=True)
+        self.assertTrue(fixed["ok"], fixed)
+        self.assert_default()
+        (self.ws / "knowledge/second.md").write_text("two\n")
+        (self.ws / "Work").mkdir(exist_ok=True)
+        (self.ws / "Work/plan.md").write_text("plan\n")
+        untracked = _git("ls-files", "--others", "--exclude-standard", cwd=self.ws).splitlines()
+        self.assertIn("knowledge/second.md", untracked)
+        self.assertIn("Work/plan.md", untracked)
+
+    def test_the_private_block_master_wrote_is_not_loosened(self):
+        self.initialize()
+        self.write_block(self.MASTER_PRIVATE)
+        for key in (None, "private"):
+            with self.subTest(key=key):
+                self.configure(key)
+                self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+                self.initialize()
+                self.assert_kept_out(extra=("knowledge/notes.md", "memory-local/n.md"))
+
+    def test_hand_written_lines_are_neither_absorbed_nor_deleted_by_any_setting(self):
+        hand = ["*.swp", "Work/", "knowledge/", "memory-local/", "Memory/", "!knowledge/", "!Work/keep.md",
+                "/Work/session-state/", "!Memory/keep.md", "!docs/Memory/", ".asha/*"]
+        reincludes = ["!Memory/", "!/Memory/", "!Memory", "!/Memory  "]
+        (self.ws / ".gitignore").write_text("".join(line + "\n" for line in hand + reincludes))
+        self.initialize()
+        self.assertEqual(hand, self.outside())
+        for key in (None, "private", None, "tracked", None):
+            with self.subTest(key=key):
+                self.configure(key)
+                self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+                self.assertEqual(hand, self.outside())
+                self.initialize()
+                self.assertEqual(hand, self.outside())
+
+    def test_a_reinclude_of_memory_is_removed_only_while_memory_is_ignored(self):
+        self.configure("tracked")
+        self.initialize()
+        ignore = self.ws / ".gitignore"
+        ignore.write_text("!Memory/\n" + ignore.read_text())
+        self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+        self.assertEqual(["!Memory/"], self.outside())
+        self.configure(None)
+        ignore.write_text(ignore.read_text() + "!/Memory/\n")
+        self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+        self.assertEqual([], self.outside())
+        self.assert_default()
+
+    def test_opting_in_after_a_repair_keeps_a_hand_written_work_rule(self):
+        # The reviewer's sequence: hand-written Work/, repair without the key, then "tracked".
+        self.initialize()
+        self.write_block(self.MASTER_DEFAULT, before=("Work/",))
+        for key in (None, "tracked", None):
+            with self.subTest(key=key):
+                self.configure(key)
+                self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+                self.assertEqual(["Work/"], self.outside())
+                self.assertNotIn("Work/", self.block())
+                self.assertTrue(self.ignored("Work/private-notes.md"))
+
+    def test_read_only_doctor_names_the_rules_a_repair_would_add_and_remove(self):
+        self.initialize()
+        self.write_block(self.MASTER_DEFAULT, before=("*.swp",))
+        before = (self.ws / ".gitignore").read_bytes()
+        message = self.drift(wi.doctor_workspace(self.ws))
+        self.assertIn("would add: .asha/, /Memory/;", message)
+        self.assertIn("would remove: !.asha/, .asha/*, !.asha/workspace.json, !.asha/workspace-init.json, "
+                      ".asha/cache/, .asha/state/, !Memory/, Memory/*, !Memory/*.md", message)
+        self.assertNotIn("*.swp", message)
+        self.assertEqual(before, (self.ws / ".gitignore").read_bytes())
+
+    def test_read_only_doctor_names_the_rules_the_block_would_move_below(self):
+        self.initialize()
+        ignore = self.ws / ".gitignore"
+        ignore.write_text(ignore.read_text() + "# why\n!/Work/session-state/\n")
+        message = self.drift(wi.doctor_workspace(self.ws))
+        self.assertIn("move the managed block below: !/Work/session-state/", message)
+        self.assertNotIn("would add", message)
+        self.assertNotIn("would remove", message)
+        self.assertNotIn("# why", message)
 
     def commit_all(self, message="scaffold", root=None):
         _git("add", "-A", cwd=root or self.ws)
@@ -640,11 +758,10 @@ class MemoryIgnoredByDefaultCases(InitFixture):
         self.initialize()
         ignore = self.ws / ".gitignore"
         ignore.write_text(ignore.read_text() + "!Memory/\n!Memory/*.md\n!Work/\n")
-        report = wi.doctor_workspace(self.ws)
-        self.assertIn("managed_ignore_drift", {item["code"] for item in report["errors"]})
+        self.assertIn("would remove: !Memory/", self.drift(wi.doctor_workspace(self.ws)))
         self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
-        for rel in ("Memory/activeContext.md", "Work/notes.md"):
-            self.assertTrue(self.ignored(rel), rel)
+        self.assertEqual(["!Memory/*.md", "!Work/"], self.outside())
+        self.assert_default()
 
     def test_explicit_tracked_survives_session_init_and_removing_it_ignores_again(self):
         self.configure("tracked")
@@ -653,7 +770,8 @@ class MemoryIgnoredByDefaultCases(InitFixture):
         self.assertFalse(self.ignored("Memory/activeContext.md"))
         self.configure(None)
         self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
-        self.assert_kept_out()
+        self.assertIn("/Memory/", self.block())
+        self.assertTrue(self.ignored("Memory/activeContext.md"))
 
     def warned(self, report):
         return [item for item in report["warnings"] if item["code"] == "memory_tracked_while_ignored"]

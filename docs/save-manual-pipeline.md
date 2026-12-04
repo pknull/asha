@@ -78,7 +78,9 @@ Unless the effective scope is `none`, run this for the selected plane, with
 only when it is ignored and untracked. Memory is ignored by default: the save is
 then complete once published, with no commit and no push, and the step says so
 in one line and succeeds. A file Git still tracks, or does not ignore, is
-committed and pushed. Never force an ignored file in with `git add -f`.
+committed and pushed. When such files hold no change, the step makes no commit,
+says so, succeeds and still runs the push; a Git failure still fails the step.
+Never force an ignored file in with `git add -f`.
 
 ```bash
 MEMORY_STAGE=()
@@ -101,7 +103,12 @@ else
       git -C "$COMMIT_REPO" add -- "$FILE" || exit
     fi
   done
-  git -C "$COMMIT_REPO" commit -m "Session save: ${MESSAGE:-$(date -u '+%Y-%m-%d %H:%M UTC')}" || exit
+  rc=0; git -C "$COMMIT_REPO" diff --cached --quiet -- "${MEMORY_STAGE[@]}" || rc=$?
+  case "$rc" in
+    0) echo "Memory saved; nothing to commit." ;;
+    1) git -C "$COMMIT_REPO" commit -m "Session save: ${MESSAGE:-$(date -u '+%Y-%m-%d %H:%M UTC')}" || exit ;;
+    *) exit "$rc" ;;               # Git could not answer
+  esac
   [ -n "${NO_PUSH:-}" ] || python3 "$TOOLS/push_retry.py" ensure --project-dir "$COMMIT_REPO"
 fi
 ```

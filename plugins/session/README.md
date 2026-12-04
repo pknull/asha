@@ -38,7 +38,8 @@ tracked. Where Git ignores both files and tracks neither, a save ends at
 publication, with no commit and no push, and says so in one line. Where Git
 tracks them (a project that opted in with `"memory_visibility": "tracked"`, or
 still has them in its index) or does not ignore them, the save commits the pair
-and pushes; `--no-push` stops after commit. `--scope none` publishes without
+and pushes; `--no-push` stops after commit. With no change to commit it makes no
+commit, still pushes, and succeeds. `--scope none` publishes without
 Git. No lifecycle hook, transcript parser, timer, or background process may
 publish semantic memory.
 
@@ -178,11 +179,14 @@ again, gets a new project id, and takes back unchanged instruction files;
 `asha workspace status` no longer asks for a committed manifest.
 
 Root `Memory/` is ignored by default too, by `/session:init`, workspace init and
-doctor repair. `"memory_visibility": "tracked"` is now an explicit opt-in, and
-without it an existing private ignore block is never loosened. A save of ignored
-Memory publishes and makes no commit; doctor and status report Memory that is
-ignored yet still tracked, and change nothing. Run
-`asha workspace doctor --root . --fix` in an existing workspace.
+doctor repair; the shared notes root and `Work/` keep their earlier rules.
+`"memory_visibility": "tracked"` is now an explicit opt-in to committing Memory,
+and without it an existing private ignore block is never loosened. Hand-written
+ignore lines are no longer moved into the managed block. A save of ignored Memory
+publishes and makes no commit, and a save with nothing to commit succeeds; doctor
+and status report Memory that is ignored yet still tracked, and change nothing.
+In an existing workspace, `asha workspace doctor --root .` names the rules a
+repair would change, and `--fix` applies them.
 
 ### 3.7.0
 

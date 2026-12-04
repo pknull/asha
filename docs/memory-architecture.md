@@ -45,7 +45,8 @@ validated before publication. A project lock serializes publishers; a private,
 ignored recovery journal rolls both files back after a partial replacement and
 is replayed before the next validation/publication. Where Git tracks Memory, or
 does not ignore it, the explicit command then commits the pair and pushes unless
-`--scope none` or `--no-push` says otherwise. Where both files are ignored and
+`--scope none` or `--no-push` says otherwise; with no change to commit it makes
+no commit, still runs the push, and succeeds. Where both files are ignored and
 untracked, the save ends at publication: no commit, no push, one line saying so,
 and success. The command asks `git check-ignore`, not a setting.
 Every shipped reader acquires the same lock through `memory_v2.py read`, so it
@@ -133,8 +134,7 @@ record of the completed migration.
 The shared workspace root (`knowledge/` by default), private `memory-local/`,
 and harness-native memory remain independent of the operational pair. The
 shared root is an ordinary folder of Markdown notes: workspace init creates it
-empty and the ignore policy below keeps it out of Git unless the project opts in
-with `"tracked"`. Asha no longer lints,
+empty and the ignore policy below keeps it trackable, but Asha no longer lints,
 indexes or promotes into it (the knowledge, promotion, work-item and worktree
 tools were removed on 2026-10-07).
 
@@ -169,7 +169,9 @@ again:
   evidence by that id, and Control project entries recorded under the old id
   need the project registered again.
 - For a workspace, pass `--name` and every `--repo` again, and restore any hand
-  edits to the manifest (custom memory roots, repository roles). `AGENTS.md`,
+  edits to the manifest (custom memory roots, repository roles); until then, a
+  managed block that is not private is rewritten for the default roots.
+  `AGENTS.md`,
   `CLAUDE.md` and the Copilot instructions that came with the clone are taken
   back as Asha's when they are byte for byte what init would write; otherwise
   init asks for `--adopt` or `--force`.
@@ -180,13 +182,15 @@ disk; none of them asks whether Git tracks them.
 ### Workspace Git visibility
 
 Workspace init and `asha workspace doctor --fix` write a managed `.gitignore`
-block that ignores the whole operational, shared and personal roots (normally
-`Memory/`, `knowledge/`, `memory-local/`), all of `Work/`, and `.asha/`, with no
-re-inclusion rules. `/session:init` ignores `/Memory/`, `.asha/` and its narrow
-recovery and migration directories in its own block.
+block. It ignores the operational root (`/Memory/`), the personal root
+(`memory-local/`), `.asha/`, `Work/worktrees/` and the narrow recovery and
+migration directories, and keeps the shared notes root (`knowledge/`) trackable.
+The rest of `Work/` is not ignored by it. `/session:init` ignores `/Memory/`,
+`.asha/` and its narrow recovery and migration directories in its own block.
 
 The optional top-level `memory_visibility` key in the selected project's
-`.asha/config.json` changes this in one case:
+`.asha/config.json` changes this. Merge it into the existing config, preserving
+the project identity and other settings:
 
 ```json
 {
@@ -197,10 +201,12 @@ The optional top-level `memory_visibility` key in the selected project's
 }
 ```
 
-- Absent, or `"private"`: the default above. `"private"` is still accepted and
-  now says only what happens anyway.
-- `"tracked"`: an explicit opt-in for a project that commits these folders.
-  Operational Markdown (`Memory/*.md`) and the shared notes root stay trackable,
+- Absent: the default above.
+- `"private"`: the block instead ignores the entire operational, shared and
+  personal roots (normally `Memory/`, `knowledge/`, `memory-local/`), all of
+  `Work/`, and `.asha/`, with no re-inclusion rules.
+- `"tracked"`: an explicit opt-in for a project that commits its Memory.
+  Operational Markdown (`Memory/*.md`) is trackable, as the shared notes root is,
   `/session:init` writes no `/Memory/` rule, and saves commit. `.asha/` stays
   ignored.
 
@@ -208,17 +214,24 @@ Workspace init and repair refuse any other value before writing, and repair
 refuses an unreadable or missing project config. `/session:init` treats any
 other value as the default.
 
-Without an explicit `"tracked"`, neither workspace init nor repair loosens a
-managed block that is already there: its rules are kept beside the default ones,
-because the config and custom roots that wrote them are local files that a clone
-does not have. To drop such a rule, delete the line. Only `"tracked"` replaces
-the block.
+A managed block that is already private stays private while the key is absent:
+its rules are kept, because the config and custom roots that wrote it are local
+files that a clone does not have. Only `"tracked"` replaces it.
+
+Lines outside the managed block stay where they are and as they are under every
+setting. The exceptions are lines that re-include `.asha/` (above) and, while
+Memory is ignored, lines that re-include the folder itself (`!Memory/`,
+`!/Memory/`, with or without the final slash); both are removed. The managed
+block goes last, so its own re-includes (the shared notes root, and Memory under
+`"tracked"`) override an earlier hand-written ignore of those same paths.
 
 Workspace repair does not read an umbrella's setting or modify child
 repositories. An existing workspace that never set the key shows
-`managed_ignore_drift` until repaired:
+`managed_ignore_drift` until repaired. The read-only doctor names the rules a
+repair would add or remove, and those the managed block would move below:
 
 ```bash
+asha workspace doctor --root .
 asha workspace doctor --root . --fix
 asha workspace doctor --root .
 ```
