@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — session 3.8.0, rp 0.7.0, write 1.14.2, code 1.7.2: no tracked file in a tool folder (#11)
+
+- A project says where its mode manifests live: `"mode_manifest_dir"` in its
+  local `.asha/config.json`, a directory relative to the project root, and
+  `modes/` without the key. The `rp` gate and the `write` engines resolve it
+  the same way (`plugins/rp/tools/mode_manifest.py`).
+- `.claude/modes/` is still read for one release when the manifest is only
+  there, and the gate prints one notice saying where to move it. With no
+  manifest the gate's defaults apply, as before, and it now says so.
+- A configured location that is absolute, contains `..`, resolves outside the
+  project or is not a directory is refused: the gate command exits 2 and
+  writes nothing.
+- `/session:init` and workspace init ignore `.asha/` whole and write no line
+  that re-includes it. They and `asha workspace doctor --fix` remove such lines
+  and leave the others. Private visibility no longer keeps
+  `.asha/config.json` visible. Files committed earlier stay tracked until they
+  are removed from the index.
+- A fresh clone is initialised again and gets a new project id. Instruction
+  files that arrived with the clone are taken back when byte for byte what init
+  would write. Set `memory_visibility` before initialising a private clone.
+- `asha workspace status` no longer reports `manifest_tracked` or warns
+  `manifest_untracked` and `manifest_outside_shared_git_root`.
+- The issue loop's `.asha/issue-loop.json` is described as the checkout's local
+  file, which is how it was already read.
+- Reinstall for the changed command text; then run
+  `asha workspace doctor --root . --fix` in an existing workspace.
+
 ## Unreleased — session 3.7.0: a denied call does not fail a job (#4)
 
 - A structured Claude turn whose result lists denied calls ends as it would

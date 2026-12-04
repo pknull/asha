@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.7.0
+**Version**: 3.8.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -157,6 +157,14 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.8.0
+
+Initialization ignores `.asha/` whole and removes the lines that re-included
+it (#11): the tool folder is never committed. A fresh clone is initialised
+again, gets a new project id, and takes back unchanged instruction files;
+`asha workspace status` no longer asks for a committed manifest. Run
+`asha workspace doctor --root . --fix` in an existing workspace.
 
 ### 3.7.0
 

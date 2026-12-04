@@ -1,7 +1,7 @@
 export const meta = {
   name: 'rp-draft-loop',
   description: 'Profile-driven drafting engine. mode:"solo" = one agent drafts + self-audits against the profile (cheap default). mode:"gate" = Prose -> Critic + Continuity in parallel -> iterate (scrutiny tier). Profiles are supplied by the caller via profileConfig; the engine has no built-in list. Returns the passage + what was caught.',
-  whenToUse: 'Pass {profileConfig:<resolved mode manifest>, beatBrief, mode?:"solo"|"gate", contextFile?, maxIterations?, reviewerModel?, draftModel?}. The caller resolves .claude/modes/<mode>.yaml into a flat profileConfig (see plugins/write/engines/README.md). profileConfig points agents at its own rubric/voice/bible/continuity-authority/craftCore. Output stays in chat; never written to a manuscript or canon file.',
+  whenToUse: 'Pass {profileConfig:<resolved mode manifest>, beatBrief, mode?:"solo"|"gate", contextFile?, maxIterations?, reviewerModel?, draftModel?}. The caller resolves the <mode>.yaml mode manifest of the project (in modes/, or the directory mode_manifest_dir names in .asha/config.json) into a flat profileConfig (see plugins/write/engines/README.md). profileConfig points agents at its own rubric/voice/bible/continuity-authority/craftCore. Output stays in chat; never written to a manuscript or canon file.',
   phases: [
     { title: 'Draft', detail: 'Prose agent drafts the passage from the profile canon + brief' },
     { title: 'Review', detail: 'Critic (voice/exposition) + Continuity (canon/POV) score in parallel' },
@@ -10,8 +10,8 @@ export const meta = {
 }
 
 // ---- generic engine: all project-specific wiring arrives via args.profileConfig (a resolved flat mode manifest).
-// The PROJECT resolves .claude/modes/<mode>.yaml into a flat profileConfig and passes it in; this engine
-// carries NO project paths. profileConfig keys:
+// The PROJECT resolves its <mode>.yaml mode manifest (modes/, or its configured mode_manifest_dir) into a flat
+// profileConfig and passes it in; this engine carries NO project paths. profileConfig keys:
 //   { mode, label, unit, rubric, voiceSpec, craftCore, continuityAuthority, bible, context,
 //     defaultRunMode?, reviewerModel?, draftModel? }
 // See plugins/write/engines/README.md for the contract + the manifest->profileConfig resolver mapping. ----
@@ -27,7 +27,7 @@ try {
 }
 const P = a.profileConfig
 if (!P) {
-  return { error: 'rp-draft-loop is manifest-driven: pass args.profileConfig (a resolved flat mode manifest). See plugins/write/engines/README.md — resolve .claude/modes/<mode>.yaml first.' }
+  return { error: 'rp-draft-loop is manifest-driven: pass args.profileConfig (a resolved flat mode manifest). See plugins/write/engines/README.md — resolve the project mode manifest (<mode>.yaml in modes/ or its mode_manifest_dir) first.' }
 }
 const profileKey = a.profile || P.mode || 'custom'
 const CORE = P.craftCore

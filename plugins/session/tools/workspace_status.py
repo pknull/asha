@@ -4,13 +4,12 @@ workspace_status.py — enriched workspace status (v1, issue #35).
 
 The first consumer of detect_workspace(): resolves the workspace from a
 start directory (default cwd), then enriches the verdict with read-only git
-state — active child repository, per-repo presence/branch/dirty state,
-shared_git_root health, and manifest trackedness.
+state — active child repository, per-repo presence/branch/dirty state and
+shared_git_root health.
 
-Ratified convention (Keeper, 2026-08-08; closes the proposal's open
-question 1): the manifest is COMMITTED in shared_git_root. Untracked is a
-WARNING; invalid is a typed ERROR with guided repair steps printed for
-humans — never an auto-fix.
+The manifest lives in .asha/, a tool folder that is never committed, so
+whether Git tracks it is not asked. An invalid manifest is a typed ERROR
+with guided repair steps printed for humans — never an auto-fix.
 
 Exit contract (consumed by lib/workspace.sh and lib/doctor.sh):
   0 — no workspace, or a valid one (warnings do not flip the exit code)
@@ -308,7 +307,6 @@ def build_status(start: Optional[Path] = None) -> dict:
         "memory": None,
         "shared_git_root": None,
         "repositories": [],
-        "manifest_tracked": None,
     }
     if det.root is None or det.manifest is None:
         return report
@@ -354,35 +352,6 @@ def build_status(start: Optional[Path] = None) -> dict:
                  f"shared_git_root ({sgr_resolved}) is not the root of a "
                  f"git worktree — workspace memory commits are unavailable "
                  f"until it is")
-
-    # Manifest trackedness — ratified convention: committed in shared_git_root.
-    if sgr_is_git and sgr_resolved is not None:
-        rel_manifest = None
-        try:
-            rel_manifest = (ws_root / ".asha" / "workspace.json").resolve() \
-                .relative_to(sgr_resolved)
-        except (ValueError, OSError, RuntimeError):
-            pass
-        if rel_manifest is None:
-            # A layout like shared_git_root="Memory" is valid, but the
-            # manifest then lives OUTSIDE the commit repo — the convention
-            # cannot apply, and silence would hide that (pass-2 finding).
-            warn("manifest_outside_shared_git_root",
-                 ".asha/workspace.json lies outside the shared_git_root "
-                 "tree — the committed-manifest convention cannot apply to "
-                 "this layout")
-        else:
-            tracked = _git_lines(
-                ["-C", str(sgr_resolved), "ls-files", "--error-unmatch",
-                 str(rel_manifest)]
-            )
-            report["manifest_tracked"] = tracked is not None
-            if tracked is None:
-                warn("manifest_untracked",
-                     "the workspace manifest is not committed in "
-                     "shared_git_root — the ratified convention is to track "
-                     "it so the workspace definition is shared "
-                     f"(git -C {sgr_resolved} add {rel_manifest})")
 
     # Declared repositories — reported, never assumed.
     start_path = Path(start if start is not None else Path.cwd())
@@ -456,9 +425,6 @@ def _render_human(report: dict) -> str:
                   f"personal={mem.get('personal_root')} "
                   f"shared={mem.get('shared_root')} "
                   f"(promotion: {mem.get('promotion_mode')})")
-            if report["manifest_tracked"] is not None:
-                print(f"  manifest tracked: "
-                      f"{'yes' if report['manifest_tracked'] else 'NO'}")
             for r in report["repositories"]:
                 if not r["exists"]:
                     line = "MISSING"

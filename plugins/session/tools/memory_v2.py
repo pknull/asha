@@ -61,6 +61,9 @@ STARTUP_DECISIONS_MAX_BYTES = 2048
 IGNORE_RULE = "/Work/session-state/"
 MIGRATION_IGNORE_RULE = "/Work/memory-migration/"
 IGNORE_MARKER = "# Asha Memory v2 recovery (managed)"
+# .asha/ is a tool folder: ignored whole, never committed.
+ASHA_IGNORE_RULE = ".asha/"
+_ASHA_REINCLUDE = re.compile(r"!(?:/|\*\*/)*\.asha(?:/|\s*$)")
 
 
 class _DuplicateJsonKey(ValueError):
@@ -487,7 +490,8 @@ def _ensure_ignore(project_dir: Path) -> None:
 
     git_dir = project_dir / ".git"
     if git_dir.exists():
-        probes = ("Work/session-state/.asha-ignore-probe.json",
+        probes = (".asha/config.json",
+                  "Work/session-state/.asha-ignore-probe.json",
                   "Work/memory-migration/.asha-ignore-probe.json",
                   *(rule[1:] for rule in CONTROL_IGNORE_RULES))
         for probe in probes:
@@ -500,23 +504,36 @@ def _ensure_ignore(project_dir: Path) -> None:
                 raise ValueError(f"{probe} is not effectively ignored by Git")
 
 
+def is_asha_reinclude(line: str) -> bool:
+    """A .gitignore line that brings the project's .asha/, or something in it, back: !.asha/,
+    !/.asha/config.json, !**/.asha/x. Negations of other paths are the user's and stay."""
+    return _ASHA_REINCLUDE.match(line) is not None
+
+
+def without_asha_reincludes(text: str) -> str:
+    """The ignore file without its .asha re-include lines; every other byte as it was."""
+    lines = text.split("\n")
+    ended = [line + "\n" for line in lines[:-1]] + lines[-1:]
+    return "".join(line for line in ended if not is_asha_reinclude(line.rstrip("\n")))
+
+
 def managed_ignore_text(existing: str) -> str:
-    memory = f"{IGNORE_MARKER}\n{MIGRATION_IGNORE_RULE}\n{IGNORE_RULE}\n"
+    existing = without_asha_reincludes(existing)
+    former = f"{IGNORE_MARKER}\n{MIGRATION_IGNORE_RULE}\n{IGNORE_RULE}\n"  # before .asha/ was ignored whole
+    memory = f"{IGNORE_MARKER}\n{ASHA_IGNORE_RULE}\n{MIGRATION_IGNORE_RULE}\n{IGNORE_RULE}\n"
     managed = memory + CONTROL_IGNORE_BLOCK
     if existing.endswith(managed):
         return existing
-    legacy = LEGACY_CONTROL_IGNORE_BLOCK
-    if existing == legacy or existing.endswith("\n" + legacy):
-        prefix = existing[:-len(legacy)]
-        if prefix == memory or prefix.endswith("\n" + memory):
-            return prefix + CONTROL_IGNORE_BLOCK
-        return prefix + managed
-    separator = "" if not existing or existing.endswith("\n") else "\n"
-    if existing.endswith(memory):
-        return f"{existing}{CONTROL_IGNORE_BLOCK}"
+    # A managed block that ends the file, whole or from an earlier release, is replaced where it stands.
+    suffixes = [block + control for control in (CONTROL_IGNORE_BLOCK, LEGACY_CONTROL_IGNORE_BLOCK, "")
+                for block in (memory, former)] + [LEGACY_CONTROL_IGNORE_BLOCK]
+    for suffix in suffixes:
+        if existing == suffix or existing.endswith("\n" + suffix):
+            return existing[:-len(suffix)] + managed
     # A nonterminal managed block can have been defeated by a later negation.
     # Reassert the complete suffix at EOF, where Git's last-match semantics
-    # make all five private paths effective.
+    # make every private path effective.
+    separator = "" if not existing or existing.endswith("\n") else "\n"
     return f"{existing}{separator}{managed}"
 
 

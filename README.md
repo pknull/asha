@@ -371,7 +371,9 @@ are rejected rather than silently reinterpreted.
 
 ### Multi-repository workspace
 
-Initialize the workspace once from its common parent:
+Initialize the workspace from its common parent, and again in each fresh clone
+(`.asha/` is [local to a checkout](docs/memory-architecture.md#local-project-state-asha)
+and never committed):
 
 ```bash
 cd /path/to/workspace
@@ -383,8 +385,8 @@ asha workspace doctor --root .
 For a component repository whose local workspace state must stay private, merge
 `"memory_visibility": "private"` into that project's `.asha/config.json` before
 workspace init or repair. Then run `asha workspace doctor --root . --fix` for an
-existing workspace. This ignores `Memory/`, `Work/`, `knowledge/`, `memory-local/`
-and `.asha/workspace*.json`; repair keeps them ignored. Omit the setting (or use
+existing workspace. This ignores `Memory/`, `Work/`, `knowledge/` and
+`memory-local/`; repair keeps them ignored. Omit the setting (or use
 `"tracked"`) in the umbrella and ordinary projects to retain current behavior.
 The setting is local to that project, does not propagate to children, and does
 not untrack existing files or remove Git history. See

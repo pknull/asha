@@ -1,6 +1,6 @@
 # RP Plugin
 
-**Version**: 0.6.1
+**Version**: 0.7.0
 
 Live-interactive roleplay: session lifecycle, per-turn continuity gating, canon ratification, and world/history lookup. The *verbs* of running a game live here; the *nouns* — canon, character registers, rulesets, the invariants projection — stay in the consuming project.
 
@@ -81,12 +81,43 @@ Path conventions, matching the `write` plugin's posture (plugin content addresse
 | `Work/rp/<campaign>/log/day-NNNN.md` | session record, one file per fiction day (see **Day files**); the marker, not the clock, says which is live |
 | `Work/rp/rp_session_YYYY-MM-DD.md` | legacy session record, one per session, named by the day it starts; a campaign with no fiction day keeps it |
 | `Work/rp/_validator_log.jsonl` | one line per gate step: `lint`, `skipped`, `review`, `adjudicate`, `turn`, `rotate`, `strike`, `ship`, `settle` |
-| `.claude/modes/rp.yaml` | optional `turnGate` and `sessionLog` blocks (below) |
+| `modes/rp.yaml` | the rp mode manifest: optional `turnGate` and `sessionLog` blocks (below); the project may keep it elsewhere (see **Mode manifest**) |
 | `Work/rp/{summaries,characters,pending-canon}/` | derived session artifacts; `summaries/<campaign>/day-NNNN.md` holds one summary per closed fiction day |
 | `Memory/invariants.md` | the compiled invariants projection the per-turn gate reads: static canon only |
 | *(the run's state file)* | named by the session's `run_state:` frontmatter (or a ``State: `<path>` § <section>`` header line); with the session's frontmatter and header, the source of current state |
 | `Memory/canon-layout.md` | **the canon register** — maps entity kind → project path. Copy from `templates/canon-layout.md` |
 | *(paths named in the register)* | authored canon — the source of truth the projection is compiled *from* |
+
+## Mode manifest
+
+The project says where its mode manifests (`<mode>.yaml`) live. In its local
+`.asha/config.json`:
+
+```json
+{ "mode_manifest_dir": "table/modes" }
+```
+
+names a directory relative to the project root. Without the key it is `modes/`:
+a plain project directory, so the manifest can be committed with the project.
+Tool folders (`.claude/`, `.codex/` and the like) and `.asha/` are not
+committed, so `.asha/config.json` is local too: set the key again in a fresh
+clone.
+
+`tools/mode_manifest.py` resolves it, for the gate and for the `write` engines:
+
+1. `<mode>.yaml` in the configured directory; without the key, in `modes/`.
+2. Else `.claude/modes/<mode>.yaml`, a fallback kept for one release. It is
+   read as before, and each command prints one `NOTICE:` line on stderr saying
+   where to move it and how to set the key.
+3. Else there is no manifest: the gate's defaults apply, and the notice says so.
+
+A configured value that is absolute, contains `..`, resolves outside the
+project (a link included) or is not a directory is refused: the gate command
+prints an `ERROR:` line, exits 2 and writes nothing, rather than reading
+another manifest. A manifest in the configured or default directory that links
+outside the project, and an `.asha/config.json` that is not a JSON object, are
+refused the same way. `--config <file>` names a manifest directly and does no
+lookup.
 
 ## Canon layout — the nouns stay in the project
 
@@ -226,8 +257,9 @@ names), and every other PC change rests on `pc_changed`. The check notes a
 event when the frontmatter's roles narrate and the delta leaves them, since they
 then go stale.
 
-The project's rp mode file may carry a `turnGate` block. Every key is
-optional; an absent block, or a mode file without one, uses the defaults:
+The project's rp mode file (`modes/rp.yaml` unless the project says otherwise;
+see **Mode manifest**) may carry a `turnGate` block. Every key is optional; an
+absent block, or a mode file without one, uses the defaults:
 
 ```yaml
 turnGate:

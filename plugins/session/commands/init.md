@@ -23,13 +23,21 @@ This creates only:
 Memory/activeContext.md              # four-section, 4 KiB publication
 Memory/decisions.md                  # current binding decisions
 Work/session-state/                  # ignored unpublished recovery snapshots
-.gitignore                           # managed Memory + Control private rules
+.gitignore                           # .asha/, Memory recovery and Control private rules
 ```
+
+`.asha/` is a tool folder: it is ignored whole and never committed. A line that
+re-includes it (`!.asha/`, `!.asha/config.json` and the like) is removed; every
+other line stays. Files committed earlier stay tracked until the user removes
+them from the index. A fresh clone is initialised again and gets a new
+`project_id`; see
+[local project state](../../../docs/memory-architecture.md#local-project-state-asha).
 
 For repositories that also use workspace init/repair, the optional project config
 setting `"memory_visibility": "private"` keeps the workspace's `Memory/`, `Work/`,
-`knowledge/`, `memory-local/` and `.asha/workspace*.json` ignored. Preserve existing
-config keys and the project identity when adding it. `/session:init` preserves
+`knowledge/` and `memory-local/` ignored. Preserve existing config keys and the
+project identity when adding it, and set it again in a fresh clone before the
+workspace rules are applied. `/session:init` preserves
 this setting; apply its workspace rules with `asha workspace init` or, for an
 existing workspace, `asha workspace doctor --root . --fix`. Omitted or `"tracked"`
 retains the existing trackable workspace publications. This setting neither
@@ -39,12 +47,12 @@ Initialization preserves an existing `project_id`, existing published v2
 files, and all legacy material. If either published path contains a legacy or
 invalid v2 handoff, initialization fails before changing the config; rewrite
 that file in the v2 format first. It never deletes or silently republishes
-legacy material. It adds narrow ignores for `/Work/session-state/`, the private
-`/Work/memory-migration/` directory that holds earlier migration reviews and
-backups, and
-`/.asha/control-task.json`, `/.asha/result.json`, and `/.asha/outbox/`.
-These fixed Control transport paths do not ignore the rest of `.asha/`.
-Initialization upgrades legacy marker-only blocks idempotently and preserves
+legacy material. It ignores `.asha/` whole, adds narrow ignores for
+`/Work/session-state/` and the private `/Work/memory-migration/` directory that
+holds earlier migration reviews and backups, and keeps the fixed Control
+transport rules `/.asha/control-task.json`, `/.asha/result.json`, and
+`/.asha/outbox/`.
+Initialization upgrades earlier managed blocks idempotently and preserves
 user comments and rules, reasserting the managed suffix after later negations.
 The rules must be committed before an immutable task base gains that authority;
 changing only the working tree or global excludes does not authorize an older

@@ -3,7 +3,7 @@
 #
 # Runs BEFORE any dispatch. Every check here is a refusal path; only a fully
 # clean pass emits the args JSON the engine consumes. Order:
-#   1. dual opt-in   — the target repo committed .asha/issue-loop.json with
+#   1. dual opt-in   — the target checkout has a local .asha/issue-loop.json with
 #                      enabled=true AND this machine's ~/.asha/config.json
 #                      lists the repo under .issue_loop.repos[]. A cloned repo
 #                      cannot self-authorize; a local allowlist cannot enable

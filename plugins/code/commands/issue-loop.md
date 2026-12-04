@@ -22,8 +22,8 @@ merges.
 
 ## Preconditions (dual opt-in — both sides, always)
 
-1. **Project side**: the target repo has committed `.asha/issue-loop.json`
-   with `enabled: true` (template: `plugins/code/templates/issue-loop.json`;
+1. **Project side**: the target checkout has a local `.asha/issue-loop.json`
+   (never committed) with `enabled: true` (template: `plugins/code/templates/issue-loop.json`;
    `test_command` is required — it is how a worker proves itself green).
 2. **User side**: the repo's absolute path is listed under
    `issue_loop.repos` in `~/.asha/config.json` on this machine.

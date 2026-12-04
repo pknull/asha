@@ -4,10 +4,10 @@ Tests for workspace_status (workspace v1, delivery issue 3 — issue #35).
 
 The first consumer of the detection primitive: enriches detect_workspace()
 with git state (active child repo, per-repo presence/branch/dirty,
-shared_git_root state, manifest trackedness) and renders human + --json
-views. Ratified convention (Keeper, 2026-08-08): the manifest is committed
-in shared_git_root — an untracked manifest is a WARNING; an invalid one is
-a typed error with guided repair, never auto-fix.
+shared_git_root state) and renders human + --json views. The manifest lives
+in .asha/, which is never committed (issue #11), so whether Git tracks it is
+not reported; an invalid one is a typed error with guided repair, never
+auto-fix.
 """
 
 import contextlib
@@ -125,7 +125,6 @@ class ValidWorkspaceCases(StatusFixture):
         sgr = report["shared_git_root"]
         self.assertEqual(sgr["path"], str(self.ws))
         self.assertTrue(sgr["is_git_worktree"])
-        self.assertTrue(report["manifest_tracked"])
 
     def test_declared_repo_states(self):
         report = ws.build_status(start=self.egregore)
@@ -148,13 +147,15 @@ class ValidWorkspaceCases(StatusFixture):
         report = ws.build_status(start=self.ws)
         self.assertIsNone(report["active_repository"])
 
-    def test_untracked_manifest_warns_per_convention(self):
+    def test_an_untracked_manifest_is_the_ordinary_case(self):
         _git("rm", "-q", "--cached", ".asha/workspace.json", cwd=self.ws)
         report = ws.build_status(start=self.egregore)
-        codes = {w["code"] for w in report["warnings"]}
-        self.assertIn("manifest_untracked", codes)
-        self.assertFalse(report["manifest_tracked"])
-        self.assertTrue(report["ok"], "a warning must not flip ok")
+        self.assertTrue(report["ok"])
+        self.assertEqual([], [w for w in report["warnings"] if w["code"].startswith("manifest_")])
+        self.assertNotIn("manifest_tracked", report)
+        rc, out = _run_cli(["workspace_status.py", "--start", str(self.egregore)])
+        self.assertEqual(rc, 0)
+        self.assertNotIn("manifest tracked", out)
 
     def test_cli_valid_exit_zero_json(self):
         rc, out = _run_cli(["workspace_status.py", "--json",
@@ -247,11 +248,8 @@ class InvalidWorkspaceCases(StatusFixture):
         self.assertIn("repair", out.lower())
         self.assertIn("workspace.json", out)
 
-    def test_manifest_outside_shared_git_root_warns(self):
-        # Pass-2 BLOCKING: sgr="Memory" is a VALID layout (op == sgr), but
-        # the workspace manifest then lies outside the sgr tree — the
-        # committed-manifest convention cannot apply, and that must be a
-        # visible warning, not a silent null.
+    def test_a_manifest_outside_the_shared_git_root_is_no_warning(self):
+        # sgr="Memory" is a valid layout: the manifest lies outside that tree and nothing commits it.
         self._manifest({
             "version": 1, "workspace_name": "foundry",
             "memory": {"shared_git_root": "Memory",
@@ -266,9 +264,7 @@ class InvalidWorkspaceCases(StatusFixture):
         child = self._child("egregore", git=False)
         report = ws.build_status(start=child)
         self.assertTrue(report["ok"])
-        self.assertIsNone(report["manifest_tracked"])
-        codes = {w["code"] for w in report["warnings"]}
-        self.assertIn("manifest_outside_shared_git_root", codes)
+        self.assertEqual([], [w for w in report["warnings"] if w["code"].startswith("manifest_")])
 
     def test_detection_failure_renders_without_manifest_repair(self):
         # Pass-2: a bad --start is a DETECTION failure; telling the user to
@@ -302,7 +298,6 @@ class InvalidWorkspaceCases(StatusFixture):
         self.assertFalse(report["shared_git_root"]["is_git_worktree"])
         codes = {w["code"] for w in report["warnings"]}
         self.assertIn("shared_git_root_not_git", codes)
-        self.assertIsNone(report["manifest_tracked"])
 
 
 def _run_cli(argv):

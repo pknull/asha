@@ -16,6 +16,10 @@ from unittest import mock
 TOOLS_DIR = Path(__file__).parent.parent.parent / "plugins" / "session" / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
+import learnings_manager  # type: ignore[reportMissingImports]  # noqa: E402
+import memory_v2  # type: ignore[reportMissingImports]  # noqa: E402
+import project_root  # type: ignore[reportMissingImports]  # noqa: E402
+import save_scope  # type: ignore[reportMissingImports]  # noqa: E402
 import workspace_init as wi  # type: ignore[reportMissingImports]  # noqa: E402
 
 
@@ -205,7 +209,7 @@ class BootstrapCases(InitFixture):
         fixed = wi.doctor_workspace(self.ws, fix=True)
         self.assertTrue(fixed["ok"], fixed)
 
-    def test_existing_asha_ignore_keeps_workspace_contract_files_trackable(self):
+    def test_existing_asha_ignore_holds_and_declared_planes_stay_trackable(self):
         self.repo("frontend")
         self.repo("service")
         self.parent_git()
@@ -216,15 +220,11 @@ class BootstrapCases(InitFixture):
         report = self.init(no_git=False)
 
         self.assertTrue(report["ok"], report)
-        for rel in (".asha/workspace.json", ".asha/workspace-init.json"):
-            visible = subprocess.run(
+        for rel in (".asha/workspace.json", ".asha/workspace-init.json", ".asha/config.json"):
+            private = subprocess.run(
                 ["git", "-C", str(self.ws), "check-ignore", "--no-index", "-q", rel]
             )
-            self.assertEqual(visible.returncode, 1, rel)
-        private = subprocess.run(
-            ["git", "-C", str(self.ws), "check-ignore", "--no-index", "-q", ".asha/config.json"]
-        )
-        self.assertEqual(private.returncode, 0)
+            self.assertEqual(private.returncode, 0, rel)
         for rel in ("Memory/activeContext.md", "knowledge/repos/service/notes.md"):
             visible = subprocess.run(
                 ["git", "-C", str(self.ws), "check-ignore", "--no-index", "-q", rel]
@@ -395,17 +395,13 @@ class MemoryVisibilityCases(InitFixture):
     def assert_private(self, shared="knowledge", personal="memory-local"):
         lines = (self.ws / ".gitignore").read_text().splitlines()
         block = lines[lines.index(wi.IGNORE_BEGIN) + 1:lines.index(wi.IGNORE_END)]
-        for entry in ("Memory/", "Work/", f"{shared}/", f"{personal}/", ".asha/workspace*.json"):
+        for entry in ("Memory/", "Work/", f"{shared}/", f"{personal}/", ".asha/"):
             self.assertIn(entry, block)
-        # The only negations private mode keeps are the ones that expose the
-        # project contract; the workspace manifests stay ignored.
-        self.assertEqual(
-            ["!.asha/", "!.asha/config.json"],
-            [line for line in block if line.startswith("!")], block)
+        self.assertEqual([], [line for line in block if line.startswith("!")], block)
         for rel in (
             "Memory/activeContext.md", "Memory/decisions.md", "Memory/events/private.jsonl",
             "Work/notes.md", "Work/session-state/private.json", f"{shared}/README.md",
-            f"{personal}/notes.md", ".asha/workspace.json",
+            f"{personal}/notes.md", ".asha/config.json", ".asha/workspace.json",
             ".asha/workspace-init.json", ".asha/workspace-extra.json",
         ):
             probe = subprocess.run(
@@ -413,10 +409,6 @@ class MemoryVisibilityCases(InitFixture):
                 capture_output=True,
             )
             self.assertEqual(0, probe.returncode, rel)
-        self.assertEqual(1, subprocess.run(
-            ["git", "-C", str(self.ws), "check-ignore", "--no-index", "-q", ".asha/config.json"],
-            capture_output=True,
-        ).returncode, ".asha/config.json must stay visible in private mode")
 
     def test_default_and_explicit_tracked_modes_keep_current_rules(self):
         self.assertTrue(self.initialize()["ok"])
@@ -424,8 +416,7 @@ class MemoryVisibilityCases(InitFixture):
         self.configure("tracked")
         self.assertTrue(self.initialize()["ok"])
         self.assertEqual(before, (self.ws / ".gitignore").read_bytes())
-        for rel in ("Memory/activeContext.md", "Memory/decisions.md", "knowledge/notes.md",
-                    ".asha/workspace.json", ".asha/workspace-init.json"):
+        for rel in ("Memory/activeContext.md", "Memory/decisions.md", "knowledge/notes.md"):
             self.assertEqual(1, subprocess.run(
                 ["git", "-C", str(self.ws), "check-ignore", "--no-index", "-q", rel],
                 capture_output=True,
@@ -516,7 +507,8 @@ class MemoryVisibilityCases(InitFixture):
         lines = (self.ws / ".gitignore").read_text().splitlines()
         self.assertIn("!Memory/*.md", lines)
         self.assertIn("!docs/kb/**", lines)
-        self.assertIn("!.asha/workspace.json", lines)
+        self.assertIn(".asha/", lines)
+        self.assertNotIn("!.asha/workspace.json", lines)
 
     def test_private_workspace_without_git_has_idempotent_repair(self):
         self.ws = self.home / "without-git"
@@ -545,6 +537,136 @@ class MemoryVisibilityCases(InitFixture):
                 self.assertFalse(report["ok"], report)
                 self.assertFalse(report["fixed"])
                 self.assertEqual(before, self.generated_snapshot())
+
+
+class ToolFolderIgnoreCases(InitFixture):
+    """Issue #11: .asha/ is a tool folder, ignored whole; no line brings part of it back."""
+
+    # Every re-include earlier initialisations wrote, and hand-written shapes of the same.
+    REINCLUDES = ("!.asha/", "!.asha/config.json", "!.asha/workspace.json", "!.asha/workspace-init.json",
+                  "!/.asha/control-task.json", "!**/.asha/keep.txt", "!.asha", "!.asha/**  ")
+    OTHERS = ("*.swp", "!important.swp", ".asha/*", "# !.asha/ was here", "!docs/.asha-notes", "!.asharc",
+              "!fixtures/sample/.asha/config.json", "!.github/", "build/")
+
+    def setUp(self):
+        super().setUp()
+        self.parent_git()
+
+    def initialize(self):
+        report = self.init(repositories=[], no_git=False)
+        self.assertTrue(report["ok"], report)
+        return report
+
+    def user_lines(self):
+        text = (self.ws / ".gitignore").read_bytes().decode()
+        return text.split(wi.IGNORE_BEGIN)[0]
+
+    def ignored(self, rel, root=None):
+        return subprocess.run(["git", "-C", str(root or self.ws), "check-ignore", "--no-index", "-q", rel],
+                              capture_output=True).returncode == 0
+
+    def test_a_fresh_init_ignores_the_folder_and_writes_no_reinclude(self):
+        self.initialize()
+        lines = (self.ws / ".gitignore").read_text().splitlines()
+        self.assertIn(".asha/", lines)
+        self.assertEqual([], [x for x in lines if x.startswith("!") and ".asha" in x])
+        for rel in (".asha/config.json", ".asha/workspace.json", ".asha/workspace-init.json",
+                    ".asha/issue-loop.json", ".asha/worktrees/x"):
+            self.assertTrue(self.ignored(rel), rel)
+        _git("add", "-A", cwd=self.ws)
+        staged = _git("ls-files", cwd=self.ws).splitlines()
+        self.assertEqual([], [x for x in staged if ".asha" in x.split("/")])
+        self.assertIn("Memory/activeContext.md", staged)
+        self.assertIn("AGENTS.md", staged)
+
+    def test_old_reinclude_lines_are_removed_and_nothing_else(self):
+        mixed = [x for pair in zip(self.REINCLUDES, self.OTHERS) for x in pair]
+        mixed += list(self.OTHERS[len(self.REINCLUDES):])
+        (self.ws / ".gitignore").write_text("\n".join(mixed) + "\n", encoding="utf-8")
+        self.initialize()
+        self.assertEqual("\n".join(self.OTHERS) + "\n\n", self.user_lines())
+        before = (self.ws / ".gitignore").read_bytes()
+        self.initialize()
+        self.assertEqual(before, (self.ws / ".gitignore").read_bytes())
+
+    def test_line_endings_of_kept_lines_survive(self):
+        (self.ws / ".gitignore").write_bytes(b"*.swp\r\n!.asha/\r\n!important.swp\r\n")
+        self.initialize()
+        self.assertEqual("*.swp\r\n!important.swp\r\n\n", self.user_lines())
+        before = (self.ws / ".gitignore").read_bytes()
+        self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+        self.assertEqual(before, (self.ws / ".gitignore").read_bytes())
+
+    def test_the_block_an_earlier_init_wrote_is_replaced(self):
+        old = ["keep/", wi.IGNORE_BEGIN, "memory-local/", "!.asha/", ".asha/*", "!.asha/workspace.json",
+               "!.asha/workspace-init.json", ".asha/cache/", wi.IGNORE_END,
+               memory_v2.IGNORE_MARKER, "/Work/memory-migration/", "/Work/session-state/",
+               "!.asha/config.json", "!keep/this"]
+        (self.ws / ".gitignore").write_text("\n".join(old) + "\n", encoding="utf-8")
+        self.initialize()
+        lines = (self.ws / ".gitignore").read_text().splitlines()
+        self.assertEqual([], [x for x in lines if x.startswith("!.asha")])
+        for kept in ("keep/", "!keep/this", memory_v2.IGNORE_MARKER):
+            self.assertIn(kept, lines)
+        self.assertTrue(self.ignored(".asha/workspace.json"))
+
+    def test_doctor_reports_and_removes_a_reinclude(self):
+        self.initialize()
+        ignore = self.ws / ".gitignore"
+        clean = ignore.read_text()
+        ignore.write_text(clean + "!keep.me\n!.asha/\n!.asha/workspace.json\n")
+        report = wi.doctor_workspace(self.ws)
+        self.assertIn("managed_ignore_drift", {item["code"] for item in report["errors"]})
+        fixed = wi.doctor_workspace(self.ws, fix=True)
+        self.assertTrue(fixed["ok"], fixed)
+        lines = ignore.read_text().splitlines()
+        self.assertIn("!keep.me", lines)
+        self.assertEqual([], [x for x in lines if x.startswith("!.asha")])
+        self.assertTrue(self.ignored(".asha/workspace.json"))
+
+    def test_a_declared_plane_inside_the_folder_gets_no_reinclude(self):
+        entries = wi._ignore_entries("memory-local", "Memory", ".asha/notes")
+        self.assertEqual([], [x for x in entries if x.startswith("!") and ".asha" in x])
+
+    def test_a_fresh_clone_is_initialised_again_with_a_new_project_id(self):
+        self.initialize()
+        _git("add", "-A", cwd=self.ws)
+        _git("commit", "-qm", "scaffold", cwd=self.ws)
+        original = json.loads((self.ws / ".asha/config.json").read_text())["project_id"]
+        clone = self.home / "Code" / "clone"
+        _git("clone", "-q", str(self.ws), str(clone))
+        self.assertFalse((clone / ".asha").exists())
+        report = self.init(root=clone, repositories=[], no_git=False)
+        self.assertTrue(report["ok"], report)
+        config = json.loads((clone / ".asha/config.json").read_text())
+        self.assertNotEqual(original, config["project_id"])
+        self.assertEqual("", _git("status", "--porcelain", cwd=clone))
+        owned = json.loads((clone / wi.OWNERSHIP_PATH).read_text())["owned"]
+        self.assertEqual({"AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"}, set(owned))
+        self.assertTrue(wi.doctor_workspace(clone)["ok"])
+
+    def test_a_fresh_clone_with_a_changed_instruction_file_still_needs_a_choice(self):
+        self.initialize()
+        (self.ws / "AGENTS.md").write_text("our own text\n")
+        shutil.rmtree(self.ws / ".asha")
+        report = self.init(repositories=[], no_git=False)
+        self.assertFalse(report["ok"], report)
+        self.assertEqual(["AGENTS.md"], report["collisions"])
+        self.assertFalse((self.ws / ".asha").exists())
+
+    def test_resolution_and_save_scope_work_with_the_folder_untracked(self):
+        self.initialize()
+        _git("add", "-A", cwd=self.ws)
+        _git("commit", "-qm", "scaffold", cwd=self.ws)
+        self.assertEqual("", _git("ls-files", ".asha", cwd=self.ws))
+        project_id = json.loads((self.ws / ".asha/config.json").read_text())["project_id"]
+        found = project_root.detect_workspace(start=self.ws)
+        self.assertEqual((self.ws, []), (found.root, found.errors))
+        self.assertIsNotNone(found.manifest)
+        plane, errors = save_scope.resolve_plane("workspace", start=self.ws)
+        self.assertEqual([], errors)
+        self.assertIsNotNone(plane)
+        self.assertEqual(("session-1", project_id), learnings_manager._save_identity(self.ws, "session-1"))
 
 
 class KnowledgeToolRemovalCases(InitFixture):

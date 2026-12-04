@@ -66,6 +66,10 @@ import unicodedata
 import urllib.parse
 from pathlib import Path
 
+if str(Path(__file__).resolve().parent) not in sys.path:  # the sibling module, however this file was loaded
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mode_manifest  # noqa: E402
+
 try:
     import fcntl
 except ImportError:  # not POSIX: the footer append goes unlocked
@@ -77,7 +81,7 @@ DAY_FILE_GLOB = "day-[0-9][0-9][0-9][0-9].md"
 DAY_FILE_NAME = "day-{:04d}.md"
 MARKER = "Work/markers/rp-active"
 VALIDATOR_LOG = "Work/rp/_validator_log.jsonl"
-MODE_FILE = ".claude/modes/rp.yaml"
+MODE = "rp"  # its manifest: mode_manifest says where
 CANON_LAYOUT = "Memory/canon-layout.md"
 INVARIANTS = "Memory/invariants.md"
 DEFAULT_CHARACTER_GLOB = "Canon/Characters/*.md"
@@ -2651,8 +2655,8 @@ def load_config(project, path=None) -> dict:
     """The turnGate and sessionLog blocks of the project's rp mode file, over the defaults."""
     config = copy.deepcopy(DEFAULTS)
     warnings = []
-    mode = Path(path) if path else Path(project) / MODE_FILE
-    text = mode.read_text(encoding="utf-8", errors="replace") if mode.is_file() else ""
+    mode = Path(path) if path else mode_manifest.resolve(project, MODE)["path"]
+    text = mode.read_text(encoding="utf-8", errors="replace") if mode and mode.is_file() else ""
     block = _mode_block(text, "turnGate", warnings)
     log_block = _mode_block(text, "sessionLog", warnings)
     config["log"] = dict(LOG_DEFAULTS)
@@ -5692,12 +5696,25 @@ def cmd_log(args) -> int:
     return 0
 
 
+# The commands that run on the mode manifest's settings: each looks it up before it writes anything.
+MODE_COMMANDS = ("session", "check", "rotate", "ship", "settle", "pending", "brief")
+CONFIG_HELP = "mode file (default: the project's rp mode manifest; see the plugin README)"
+
+
+def _announce_mode(project: Path) -> None:
+    """Refuse a bad manifest location up front, and say once when the manifest is missing or in its old place."""
+    found = mode_manifest.resolve(project, MODE)
+    if found["notice"]:
+        rest = " The gate's defaults apply." if found["source"] == "none" else ""
+        print(f"NOTICE: {found['notice']}{rest}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="rp_gate.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     s = sub.add_parser("session", help="print the live session file and the gate settings")
     s.add_argument("--project-dir", default=".")
-    s.add_argument("--config", help=f"mode file (default: {MODE_FILE})")
+    s.add_argument("--config", help=CONFIG_HELP)
     u = sub.add_parser("turn", help="write the gate's turn file from the GM's final message: its five blocks, in order")
     u.add_argument("--project-dir", default=".")
     u.add_argument("--from", dest="from_file", required=True, help="the GM's final message as text, or - for stdin")
@@ -5709,7 +5726,7 @@ def main(argv=None) -> int:
     c.add_argument("--project-dir", default=".")
     c.add_argument("--session-file")
     c.add_argument("--turn-file", required=True, help="the GM turn file, or - for stdin")
-    c.add_argument("--config", help=f"mode file (default: {MODE_FILE})")
+    c.add_argument("--config", help=CONFIG_HELP)
     c.add_argument("--attempt", type=int, default=1)
     c.add_argument("--beat")
     c.add_argument("--recheck", action="store_true", help="re-lint after the edit pass fixed mechanical findings")
@@ -5744,7 +5761,7 @@ def main(argv=None) -> int:
                    help="/rp:end: only close a file an interrupted rotation left open, and write struck drafts waiting")
     r.add_argument("--allow-jump", action="store_true",
                    help=f"rotate past more than {MAX_DAY_JUMP} days: only on the Keeper's word")
-    r.add_argument("--config", help=f"mode file (default: {MODE_FILE})")
+    r.add_argument("--config", help=CONFIG_HELP)
     r.add_argument("--no-log", action="store_true")
     k = sub.add_parser("strike", help="keep a draft the gate rejected, for rotate to write as a STRUCK block")
     k.add_argument("--project-dir", default=".")
@@ -5765,7 +5782,7 @@ def main(argv=None) -> int:
     h.add_argument("--turn-file", required=True, help="the gated turn file, or - for stdin; its delta is applied")
     h.add_argument("--append-file", help="the text to append: the new day's Day Plan, if any, then the beat")
     h.add_argument("--beat", help="the beat label; with the text and the delta it makes a retry a no-op")
-    h.add_argument("--config", help=f"mode file (default: {MODE_FILE})")
+    h.add_argument("--config", help=CONFIG_HELP)
     h.add_argument("--no-log", action="store_true")
     h.add_argument("--provisional", action="store_true",
                    help="ship a first draft before its review (route.background eligible); settle applies the verdict")
@@ -5783,7 +5800,7 @@ def main(argv=None) -> int:
     e.add_argument("--findings-file", help="soft: the findings, verbatim, to carry to the next draft")
     e.add_argument("--delta-file", help="soft: a SCENE_STATE_DELTA correcting the state the findings name, applied "
                                         "to the frontmatter in the same write")
-    e.add_argument("--config", help=f"mode file (default: {MODE_FILE})")
+    e.add_argument("--config", help=CONFIG_HELP)
     e.add_argument("--no-log", action="store_true")
     b = sub.add_parser("brief", help="build this turn's GM brief from disk: state, Day Plan, beats, keyed entries")
     b.add_argument("--project-dir", default=".")
@@ -5791,7 +5808,7 @@ def main(argv=None) -> int:
     b.add_argument("--input-file", required=True, help="the Keeper's input, verbatim, or - for stdin")
     b.add_argument("--beat", help="the label of the beat being drafted (default: the last beat's number + 1)")
     b.add_argument("--budget", type=int, help="the brief's size in bytes (default: turnGate.briefBytes)")
-    b.add_argument("--config", help=f"mode file (default: {MODE_FILE})")
+    b.add_argument("--config", help=CONFIG_HELP)
     n = sub.add_parser("pending", help="the provisional beats whose review has not settled")
     n.add_argument("--project-dir", default=".")
     n.add_argument("--session-file", help="only this session file's (default: every pending review)")
@@ -5821,7 +5838,13 @@ def main(argv=None) -> int:
                 "rotate": cmd_rotate, "strike": cmd_strike, "split": cmd_split, "ship": cmd_ship,
                 "state": cmd_state, "summary": cmd_summary, "settle": cmd_settle, "pending": cmd_pending,
                 "brief": cmd_brief}
-    return commands[args.command](args)
+    try:
+        if args.command in MODE_COMMANDS and not getattr(args, "config", None):
+            _announce_mode(Path(args.project_dir))
+        return commands[args.command](args)
+    except mode_manifest.ModeManifestError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

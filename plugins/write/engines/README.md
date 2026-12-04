@@ -65,11 +65,26 @@ All paths must be **absolute** (the engine has no filesystem access and does no 
    .claude/workflows/rp-draft-loop.js  ->  <ASHA_ROOT>/plugins/write/engines/rp-draft-loop.js
    ```
 
-2. **Author mode manifests** under `.claude/modes/<mode>.yaml` (nested, human-readable; a project
-   may keep its own `mode-manifest-schema.md` alongside them). Each manifest declares `roots`,
-   `slots`, `models`, `extensions`.
+   The link is local wiring: `.claude/` is a tool folder and is not committed, so each clone makes
+   its own.
+
+2. **Author mode manifests** as `<mode>.yaml` in the project's mode manifest directory (nested,
+   human-readable; a project may keep its own `mode-manifest-schema.md` alongside them). That
+   directory is `modes/`, or the one `"mode_manifest_dir"` names, relative to the project root, in
+   the project's local `.asha/config.json`. Each manifest declares `roots`, `slots`, `models`,
+   `extensions`.
 3. **Resolve** a manifest into the flat `profileConfig` before invoking (the caller does this —
-   the engine cannot read files). The mapping:
+   the engine cannot read files). Find the file first, with the lookup the `rp` gate uses:
+
+   ```bash
+   python3 "$ASHA_ROOT/plugins/rp/tools/mode_manifest.py" <mode> --project-dir .
+   ```
+
+   It prints `{"mode", "path", "source", "notice"}`. It looks in the configured directory (without
+   the key, `modes/`), then in `.claude/modes/`, a fallback kept for one release; relay a `notice`
+   to the user. `path: null` means the project has no manifest for that mode. Exit 2 means the
+   configured location is refused (absolute, containing `..`, outside the project or not a
+   directory): stop, and do not look elsewhere. Then map the file's fields:
 
    | manifest field | → profileConfig key |
    |----------------|---------------------|

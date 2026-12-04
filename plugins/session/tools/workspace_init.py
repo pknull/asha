@@ -40,12 +40,7 @@ IGNORE_ENTRIES = (
     "Work/worktrees/",
     "/Work/session-state/",
     "/Work/memory-migration/",
-    "!.asha/",
-    ".asha/*",
-    "!.asha/workspace.json",
-    "!.asha/workspace-init.json",
-    ".asha/cache/",
-    ".asha/state/",
+    memory_v2.ASHA_IGNORE_RULE,
 )
 SKIP_DISCOVERY_DIRS = {".git", ".asha", "Work", "node_modules", ".venv", "venv"}
 
@@ -395,28 +390,19 @@ def _ignore_entries(personal_root: str, operational_root: str = "Memory",
                     shared_root: str = "knowledge", *,
                     memory_visibility: str = "tracked") -> tuple[str, ...]:
     if memory_visibility == "private":
-        # Keep the project contract (.asha/config.json) visible; drop only the
-        # workspace-manifest negations so the manifests stay private.
-        base: list[str] = []
-        for entry in IGNORE_ENTRIES[1:]:
-            if entry in ("!.asha/workspace.json", "!.asha/workspace-init.json"):
-                continue
-            base.append(entry)
-            if entry == ".asha/*":
-                base.append("!.asha/config.json")
         return (
             f"{personal_root.rstrip('/')}/",
-            *base,
+            *IGNORE_ENTRIES[1:],
             f"{operational_root.rstrip('/')}/",
             "Work/",
             f"{shared_root.rstrip('/')}/",
-            ".asha/workspace*.json",
         )
+    planes = (*_tracked_operational_entries(operational_root), *_tracked_tree_entries(shared_root))
     return (
         f"{personal_root.rstrip('/')}/",
         *IGNORE_ENTRIES[1:],
-        *_tracked_operational_entries(operational_root),
-        *_tracked_tree_entries(shared_root),
+        # A plane declared inside .asha/ stays ignored with the rest of the folder.
+        *(entry for entry in planes if not memory_v2.is_asha_reinclude(entry)),
     )
 
 
@@ -445,10 +431,10 @@ def _merge_ignore(existing: bytes, entries: Iterable[str] = IGNORE_ENTRIES) -> b
     except UnicodeDecodeError as exc:
         raise ValueError(f".gitignore is not UTF-8: {exc}") from exc
     managed_entries = tuple(entries)
-    lines = text.splitlines()
     output: list[str] = []
     in_block = False
-    for line in lines:
+    for raw in memory_v2.without_asha_reincludes(text).split("\n"):
+        line = raw.removesuffix("\r")  # compared without it, kept with it
         if line == IGNORE_BEGIN:
             in_block = True
             continue
@@ -457,8 +443,8 @@ def _merge_ignore(existing: bytes, entries: Iterable[str] = IGNORE_ENTRIES) -> b
             continue
         if in_block or line in managed_entries:
             continue
-        output.append(line)
-    while output and output[-1] == "":
+        output.append(raw)
+    while output and output[-1] in ("", "\r"):
         output.pop()
     if output:
         output.append("")
@@ -772,6 +758,11 @@ def initialize_workspace(*, root: Path | str, workspace_name: Optional[str] = No
                 report["adopted"].append(rel)
                 report["plan"].append({"path": rel, "action": "adopt",
                                        "current_sha256": _sha(current)})
+            elif current == content and rel in instruction_paths:
+                # A fresh clone: the ownership record was in .asha/ and is not committed. The
+                # file is byte for byte what would be written, so it is Asha's again.
+                owned[rel] = {"sha256": _sha(content), "repairable": True, "kind": "instruction"}
+                report["plan"].append({"path": rel, "action": "reclaim"})
             elif force:
                 write_set[target] = content
                 if rel in instruction_paths:

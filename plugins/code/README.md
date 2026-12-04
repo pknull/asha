@@ -1,6 +1,6 @@
 # Code Plugin
 
-**Version**: 1.7.1
+**Version**: 1.7.2
 
 Development workflows for implementation, debugging, review, refactoring,
 verification, PostgreSQL work, and guarded issue processing.
@@ -105,7 +105,7 @@ does not write telemetry or durable self-assessment records.
 This is not the ordinary way to fix one issue. It is the guarded unattended
 path for a backlog. It requires both:
 
-1. committed repository configuration at `.asha/issue-loop.json`; and
+1. the checkout's local configuration at `.asha/issue-loop.json` (never committed); and
 2. an entry for that repository under `issue_loop.repos` in
    `~/.asha/config.json`.
 

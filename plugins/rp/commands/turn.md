@@ -35,7 +35,7 @@ This command uses the conventional RP layout. A project adopting it supplies:
 | `Work/rp/.gate/carried/<run>.md` | soft findings of a background review, carried into the run's next drafts; cleared by the next reviewed beat |
 | `Work/rp/.gate/queued-input.md` | the Keeper's input held when the beat it answered was struck (Step 1b) |
 | `Work/rp/summaries/<campaign>/day-NNNN.md` | one summary per fiction day, published once after rotation closes the day |
-| `.claude/modes/rp.yaml` | optional: the `turnGate` block (policy, rewrite caps, models; see the plugin README) |
+| `modes/rp.yaml` | optional: the rp mode manifest, with the `turnGate` block (policy, rewrite caps, models; see the plugin README). `"mode_manifest_dir"` in `.asha/config.json` names another directory; `.claude/modes/rp.yaml` is read for one more release |
 
 ## Preconditions
 
@@ -70,6 +70,8 @@ The `session` command prints `{"path", "source", "warning", "gate", "live_state"
 `pending` lists provisional beats whose review has not settled: collect them in Step 1b before anything else.
 
 `run` reports typed run state: `schema` is true when the session frontmatter carries a `run:` block (stats, body facts, workings on or off, clocks; see the plugin README). Its `warnings` are yours, not the Keeper's: a malformed entry is fixed by hand between turns (as a `log_dir` line is added), and a hand-written current entry in the run state file goes back below the block at the next `state --refresh`. `notes` lists clocks past their day that no delta has fired or cleared (`key`, `day`): fire each in the fiction when it is due, then clear it (`<key>: null`) or move it in a delta. `check` reports the same as `lint.run_notes`. `state_block` says whether the run state file's generated copy of the block is behind the fiction day, and `summaries_due` lists closed days just behind the session with no summary yet, including one `/rp:start` closed (`summary`, run by Step 3e and `/rp:end`, walks the whole run and writes every missing one).
+
+A `NOTICE:` line on a gate command's stderr is about the mode manifest: none was found and the defaults apply, or it was read from `.claude/modes/` and should move. Tell the Keeper once per session, in one line, and proceed. An `ERROR:` line naming `mode_manifest_dir` or `.asha/config.json` means the manifest's location is refused: halt and give the Keeper the line.
 
 If any precondition fails, halt and inform the Keeper. Do not proceed.
 

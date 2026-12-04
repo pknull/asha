@@ -134,6 +134,39 @@ SessionStart handler suppresses the workspace publication body only at the
 root, preventing accidental duplicate injection without hiding either plane
 from a child session.
 
+### Local project state (`.asha/`)
+
+A project's `.asha/` is a tool folder: its configuration, workspace manifest,
+ownership record and Control transport files are local to one checkout. Both
+`/session:init` and workspace init ignore it whole (`.asha/`) and write nothing
+that re-includes part of it. When either meets a line that does (`!.asha/`,
+`!.asha/config.json`, `!/.asha/...`, `!**/.asha/...`) it removes that line and
+leaves the others; `asha workspace doctor --fix` does the same. Negations of
+paths below another directory (`!sample/.asha/config.json`) are left alone.
+Ignore rules do not untrack: files committed earlier stay tracked until
+`git rm -r --cached .asha`, a separate step.
+
+A fresh clone or new worktree therefore has no `.asha/` and is initialised
+again:
+
+- Set the project's own choices first. `memory_visibility` (below) and
+  `mode_manifest_dir` ([rp README](../plugins/rp/README.md)) live in
+  `.asha/config.json`. A private project cloned and initialised without
+  `"memory_visibility": "private"` gets the tracked rules, which make `Memory/`
+  committable: write the setting before running workspace init, and check
+  `git diff .gitignore` afterwards.
+- Initialisation assigns a new `project_id`. Learnings corroboration counts
+  evidence by that id, so a second clone counts as another project, and Control
+  project entries recorded under the old id need the project registered again.
+- For a workspace, pass `--name` and every `--repo` again, and restore any hand
+  edits to the manifest (custom memory roots, repository roles). `AGENTS.md`,
+  `CLAUDE.md` and the Copilot instructions that came with the clone are taken
+  back as Asha's when they are byte for byte what init would write; otherwise
+  init asks for `--adopt` or `--force`.
+
+Workspace detection, save scope resolution and learnings read these files from
+disk; none of them asks whether Git tracks them.
+
 ### Workspace Git visibility
 
 Workspace init and `asha workspace doctor --fix` read the optional top-level
@@ -149,13 +182,13 @@ the existing config, preserving the project identity and other settings:
 }
 ```
 
-Omitted or `"tracked"` preserves the current managed rules: operational Markdown,
-the shared notes root and workspace metadata remain trackable. `"private"` instead
-ignores the entire operational, shared and personal roots (normally `Memory/`,
-`knowledge/`, `memory-local/`), all of `Work/`, and `.asha/workspace*.json`. The
-private managed block contains no re-inclusion rules. Existing narrow recovery
-and migration ignores remain present. Unknown values fail before init or repair
-writes; repair also refuses an unreadable or missing project config.
+Omitted or `"tracked"` keeps operational Markdown and the shared notes root
+trackable. `"private"` instead ignores the entire operational, shared and
+personal roots (normally `Memory/`, `knowledge/`, `memory-local/`) and all of
+`Work/`; its managed block contains no re-inclusion rules. Both ignore `.asha/`.
+Existing narrow recovery and migration ignores remain present. Unknown values
+fail before init or repair writes; repair also refuses an unreadable or missing
+project config.
 
 Set this independently in each private component repository; workspace repair
 does not read an umbrella's setting or modify child repositories. Leave it absent

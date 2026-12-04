@@ -277,17 +277,57 @@ class PublishedMemoryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertTrue(ignore.read_text().endswith(
                 "# Asha Memory v2 recovery (managed)\n"
-                "/Work/memory-migration/\n/Work/session-state/\n"
+                ".asha/\n/Work/memory-migration/\n/Work/session-state/\n"
                 "# Asha Control private context (managed)\n"
                 "/.asha/control-task.json\n"
                 "/.asha/result.json\n/.asha/outbox/\n"
             ))
 
+    def test_initialize_ignores_the_tool_folder_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            memory_v2.initialize(root)
+            lines = (root / ".gitignore").read_text().splitlines()
+            self.assertIn(".asha/", lines)
+            self.assertEqual([], [x for x in lines if x.startswith("!")])
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+            staged = subprocess.run(["git", "-C", str(root), "ls-files"], check=True,
+                                    capture_output=True, text=True).stdout.splitlines()
+            self.assertIn("Memory/activeContext.md", staged)
+            self.assertEqual([], [x for x in staged if x.startswith(".asha/")])
+
+    def test_initialize_removes_old_reincludes_and_leaves_every_other_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".gitignore").write_bytes(
+                b"*.cache\r\n!.asha/\r\n.asha/*\n!.asha/config.json\n!important.cache\r\n"
+                b"!.asharc\n!/.asha/result.json\n!sub/.asha/config.json\nlast\n!.asha/workspace.json")
+            memory_v2.initialize(root)
+            kept = b"*.cache\r\n.asha/*\n!important.cache\r\n!.asharc\n!sub/.asha/config.json\nlast\n"
+            written = (root / ".gitignore").read_bytes()
+            self.assertEqual(kept + memory_v2.managed_ignore_text("").encode(), written)
+            memory_v2.initialize(root)
+            self.assertEqual(written, (root / ".gitignore").read_bytes())
+
+    def test_managed_ignore_upgrades_each_former_terminal_block_in_place(self):
+        from control_task_marker import CONTROL_IGNORE_BLOCK, LEGACY_CONTROL_IGNORE_BLOCK
+        former = (f"{memory_v2.IGNORE_MARKER}\n{memory_v2.MIGRATION_IGNORE_RULE}\n"
+                  f"{memory_v2.IGNORE_RULE}\n")
+        current = memory_v2.managed_ignore_text("")
+        self.assertIn("\n.asha/\n", current)
+        for tail in ("", LEGACY_CONTROL_IGNORE_BLOCK, CONTROL_IGNORE_BLOCK):
+            with self.subTest(tail=tail):
+                self.assertEqual("mine\n" + current, memory_v2.managed_ignore_text("mine\n" + former + tail))
+        self.assertEqual(current, memory_v2.managed_ignore_text(current))
+
     def test_legacy_control_suffix_upgrade_preserves_user_bytes_and_is_idempotent(self):
         from control_task_marker import CONTROL_IGNORE_BLOCK, LEGACY_CONTROL_IGNORE_BLOCK
-        memory = (f"{memory_v2.IGNORE_MARKER}\n{memory_v2.MIGRATION_IGNORE_RULE}\n"
+        former = (f"{memory_v2.IGNORE_MARKER}\n{memory_v2.MIGRATION_IGNORE_RULE}\n"
                   f"{memory_v2.IGNORE_RULE}\n")
-        for old_suffix in (LEGACY_CONTROL_IGNORE_BLOCK, memory + LEGACY_CONTROL_IGNORE_BLOCK):
+        memory = (f"{memory_v2.IGNORE_MARKER}\n.asha/\n{memory_v2.MIGRATION_IGNORE_RULE}\n"
+                  f"{memory_v2.IGNORE_RULE}\n")
+        for old_suffix in (LEGACY_CONTROL_IGNORE_BLOCK, former + LEGACY_CONTROL_IGNORE_BLOCK):
             with self.subTest(old_suffix=old_suffix), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 prefix = b"# user comment\r\n*.cache\r\n!important.cache\r\n"
@@ -298,7 +338,7 @@ class PublishedMemoryTests(unittest.TestCase):
                 memory_v2.initialize(root)
                 self.assertEqual((root / ".gitignore").read_bytes(), expected)
 
-    def test_every_private_rule_reasserts_after_root_negations_without_ignore_all(self):
+    def test_root_negations_of_the_private_rules_are_removed(self):
         from control_task_marker import CONTROL_IGNORE_RULES
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -310,23 +350,24 @@ class PublishedMemoryTests(unittest.TestCase):
             )
             ignore.write_bytes(before)
             memory_v2.initialize(root)
-            self.assertTrue(ignore.read_bytes().startswith(before))
+            self.assertIn(b"# keep this override history\n", ignore.read_bytes())
+            self.assertNotIn(b"!/.asha", ignore.read_bytes())
             for rule in CONTROL_IGNORE_RULES:
                 result = subprocess.run([
                     "git", "-C", str(root), "check-ignore", "--no-index", "--quiet", "--", rule[1:],
                 ])
                 self.assertEqual(result.returncode, 0, rule)
-            for unrelated in (".asha/config.json", ".asha/keep.txt", "sub/.asha/result.json",
-                              ".asha/outbox-file", ".asha/outbox-sibling/item"):
+            for rel, expected in ((".asha/config.json", 0), (".asha/keep.txt", 0), (".asharc", 1),
+                                  ("sub/asha/result.json", 1)):
                 result = subprocess.run([
-                    "git", "-C", str(root), "check-ignore", "--no-index", "--quiet", "--", unrelated,
+                    "git", "-C", str(root), "check-ignore", "--no-index", "--quiet", "--", rel,
                 ])
-                self.assertEqual(result.returncode, 1, unrelated)
+                self.assertEqual(result.returncode, expected, rel)
             once = ignore.read_bytes()
             memory_v2.initialize(root)
             self.assertEqual(ignore.read_bytes(), once)
 
-    def test_initialize_refuses_each_nested_private_negation(self):
+    def test_a_nested_negation_cannot_reopen_the_ignored_folder(self):
         for negation in ("!control-task.json", "!result.json", "!outbox/"):
             with self.subTest(negation=negation), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -334,8 +375,10 @@ class PublishedMemoryTests(unittest.TestCase):
                 memory_v2.initialize(root)
                 nested = root / ".asha/.gitignore"
                 nested.write_text(negation + "\n")
-                with self.assertRaisesRegex(ValueError, "not effectively ignored"):
-                    memory_v2.initialize(root)
+                memory_v2.initialize(root)
+                rel = ".asha/" + negation[1:] + ("probe" if negation.endswith("/") else "")
+                result = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "--quiet", "--", rel])
+                self.assertEqual(result.returncode, 0, rel)
                 self.assertEqual(nested.read_text(), negation + "\n")
 
     def test_initialize_fails_closed_on_malformed_existing_config(self):

@@ -24,7 +24,7 @@ mkdir -p "$HOME"
 git_q() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=master "$@" >/dev/null 2>&1; }
 
 # Fixture: a valid workspace with one present child repo and one declared-
-# but-missing repo; manifest committed in shared_git_root (the convention).
+# but-missing repo; the manifest is local to the checkout (.asha/ is ignored).
 WS="$HOME/Code/foundry"
 mkdir -p "$WS/.asha" "$WS/egregore"
 cat > "$WS/.asha/workspace.json" <<'EOF'
@@ -38,7 +38,7 @@ cat > "$WS/.asha/workspace.json" <<'EOF'
 }
 EOF
 git_q init "$WS"
-( cd "$WS" && echo x > README.md && git_q add README.md .asha/workspace.json && git_q commit -m init )
+( cd "$WS" && echo x > README.md && echo '.asha/' > .gitignore && git_q add README.md .gitignore && git_q commit -m init )
 git_q init "$WS/egregore"
 ( cd "$WS/egregore" && echo x > f && git_q add f && git_q commit -m init )
 
@@ -66,21 +66,18 @@ if [[ $rc -eq 0 && "$out" == *"foundry"* && "$out" == *"egregore"* \
     pass
 else fail "rc=$rc out=$out"; fi
 
-echo -n "Test WS-3: --json parses; active repo + tracked manifest... "
+echo -n "Test WS-3: --json parses; active repo... "
 out="$("$ASHA" workspace status --json --start "$WS/egregore" 2>&1)" && rc=0 || rc=$?
 if [[ $rc -eq 0 ]] \
    && [[ "$(printf '%s' "$out" | jq -r '.ok')" == "true" ]] \
-   && [[ "$(printf '%s' "$out" | jq -r '.active_repository')" == "egregore" ]] \
-   && [[ "$(printf '%s' "$out" | jq -r '.manifest_tracked')" == "true" ]]; then
+   && [[ "$(printf '%s' "$out" | jq -r '.active_repository')" == "egregore" ]]; then
     pass
 else fail "rc=$rc out=$out"; fi
 
-echo -n "Test WS-4: untracked manifest warns per convention... "
-( cd "$WS" && git_q rm --cached .asha/workspace.json )
+echo -n "Test WS-4: an ignored, untracked manifest draws no warning... "
 out="$("$ASHA" workspace status --json --start "$WS/egregore" 2>&1)" && rc=0 || rc=$?
 codes="$(printf '%s' "$out" | jq -r '.warnings[].code' 2>/dev/null || true)"
-( cd "$WS" && git_q add .asha/workspace.json )   # restore for later tests
-if [[ $rc -eq 0 && "$codes" == *"manifest_untracked"* ]]; then pass; else fail "rc=$rc codes=$codes"; fi
+if [[ $rc -eq 0 && "$codes" != *"manifest_"* ]]; then pass; else fail "rc=$rc codes=$codes"; fi
 
 echo -n "Test WS-5: invalid manifest -> exit 1 with guided repair... "
 out="$("$ASHA" workspace status --start "$BAD/child" 2>&1)" && rc=0 || rc=$?
