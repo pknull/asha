@@ -1,9 +1,10 @@
 # Code Plugin
 
-**Version**: 1.7.2
+**Version**: 1.8.0
 
 Development workflows for implementation, debugging, review, refactoring,
-verification, PostgreSQL work, and guarded issue processing.
+verification, game UX design review, PostgreSQL work, and guarded issue
+processing.
 
 ## Choose the right surface
 
@@ -14,6 +15,7 @@ verification, PostgreSQL work, and guarded issue processing.
 | Implement a non-trivial change | `/code:orchestrate` | Routes the task through bounded specialist phases and preserves handoffs |
 | Process eligible GitHub issues unattended | `/code:issue-loop` | Isolated worktrees, mechanical test gates, cold review, draft PRs only |
 | Diagnose one difficult bug | Ask for the `debugger` agent | Direct specialist use is clearer than a full feature workflow |
+| Design or critique a game's menus and input flow | Ask for the `game-ux-designer` agent | Read-only recommendation checked against the project's own rule documents |
 | Review or design PostgreSQL work | Ask for the `postgres` skill | Loads database-specific guidance without starting an orchestration |
 | Read or act on GitHub with `gh` | Ask for the `github-cli` skill | Portable gh foundation: bounded reads, explicit writes, separately authorized merge and release |
 
@@ -120,6 +122,7 @@ merges. See [engines/README.md](engines/README.md) for the operating contract.
 |---|---|---|
 | `codebase-historian` | Find repository prior art, earlier failures, and historical decisions | Before design when existing patterns matter |
 | `debugger` | Reproduce failures, test hypotheses, and isolate root causes | One difficult bug or unexplained failure |
+| `game-ux-designer` | Read-only game interaction design: input parity, focus, Back, recovery, precedent and ranked options | A panel seat or design review of a game screen or flow |
 | `refactor-cleaner` | Remove verified dead code and consolidate duplication | After behavior is pinned by tests |
 | `reviewer` | Read-only correctness, security, regression, and maintainability review | Independent final pass |
 | `tdd` | Test-first implementation using red, green, and refactor cycles | A bounded behavior change with clear acceptance criteria |
@@ -128,6 +131,21 @@ Direct agents do not replace the command's coordination contract. For example,
 `reviewer` supplies the canonical severity and evidence rules, whilst
 `/code:review` decides scope, applies multiple lenses, and validates the merged
 findings.
+
+### Briefing `game-ux-designer`
+
+The agent carries method only; each game's rules stay in its project. Name them
+in the request, or in a UX review brief that the project's instructions point to:
+
+- the rule authority: an interface map (general rules, input bindings,
+  supported inputs, one entry per screen), the spec that owns the screen in
+  question, and the current implementation if one exists;
+- any skills to load, if present.
+
+It reads those first. With no rule documents it says so and works from stated
+assumptions. The project's specs win, it settles no mechanic, and where the
+specs are silent it offers options for the owner. Claude Code alone enforces its
+read-only tool allowlist; the boundary is advisory on other harnesses.
 
 ## Skills
 

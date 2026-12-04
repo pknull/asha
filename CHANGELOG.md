@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — code 1.8.0: game UX designer agent
+
+- New agent `game-ux-designer`: a read-only seat for a panel or design review of
+  a game's menus, prompts and input flow. It covers mouse, keyboard and gamepad
+  parity, press counts, focus, Back, the cost of a stray press, cited precedent
+  and ranked options with kill criteria and one question for the owner.
+- It carries no game's rules. The caller or project names the rule documents and
+  any skills; without them it says so and works from stated assumptions.
+- Claude Code alone enforces its read-only tool allowlist; the boundary is
+  advisory on other harnesses.
+- Reinstall to render the new agent.
+
 ## Unreleased — session 3.8.0, rp 0.7.0, write 1.14.2, code 1.7.2: no tracked file in a tool folder, Memory ignored by default (#11)
 
 - A project says where its mode manifests live: `"mode_manifest_dir"` in its

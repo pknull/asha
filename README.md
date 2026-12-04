@@ -306,7 +306,7 @@ lifecycle callback into a semantic save.
 | **Core** | `session` | Explicit compact publication, bounded recovery, learning lifecycle, guardrails, loops, and workspace management |
 | **Identity** | `asha` | Capped hot identity plus task-selected cold references |
 | **Research** | `panel-system` | Multi-perspective analysis, expert panels, and decision-making |
-| **Development** | `code` | Code review, orchestration patterns, TDD, and guarded issue processing |
+| **Development** | `code` | Code review, orchestration patterns, TDD, game UX design review, and guarded issue processing |
 | **Creative** | `write` | Fiction writing, prose craft, continuity, and style analysis |
 | **Creative** | `rp` | Live roleplay lifecycle, continuity gating, and canon ratification |
 | **Tabletop** | `rpg` | Tabletop RPG rules and mechanics help (odds, design, encounters, builds, rulings, oracles) and library management |
@@ -324,7 +324,7 @@ The owning guide below is the catalogue for each plugin.
 |---|---|---|---|
 | `session` | `/session:*` or rendered `session-*` skills; `asha workspace …` | Memory v2 lifecycle, workspace management, guarded loops, process routing | [Session guide](plugins/session/README.md) |
 | `panel-system` | `/panel-system:panel` or `panel-system-panel` | Decomposition, interviews, adversarial analysis, recorded decisions | [Panel guide](plugins/panel/README.md) |
-| `code` | `/code:*` or rendered `code-*` skills | Implementation orchestration, debugging, review, verification, PostgreSQL work | [Code guide](plugins/code/README.md) |
+| `code` | `/code:*` or rendered `code-*` skills | Implementation orchestration, debugging, review, verification, game UX design review, PostgreSQL work | [Code guide](plugins/code/README.md) |
 | `write` | `/write:*` or rendered `write-*` skills | Fiction state, drafting workflows, editorial review, style analysis, export | [Write guide](plugins/write/README.md) |
 | `rp` | `/rp:*` or rendered `rp-*` skills | Live roleplay lifecycle, continuity gates, canon ratification | [RP guide](plugins/rp/README.md) |
 | `rpg` | Name the required skill, or `rpg-router` | Exact odds, mechanic and encounter design, character checks, rulings and oracles for any system; DriveThruRPG library audit, fetch and placement | [RPG guide](plugins/rpg/README.md) |
