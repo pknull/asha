@@ -228,8 +228,9 @@ See **[INSTALLER.md](INSTALLER.md)** for the per-harness layout diagrams and the
 Asha does not read host transcripts. Semantic memory is published only when the
 user explicitly invokes `/session:save`. The live model authors and validates
 `Memory/activeContext.md` (Objective, State, Next, Blockers; at most 4 KiB) and
-`Memory/decisions.md` (current binding decisions), then commits and pushes by
-default. Shipped readers use the publication lock through `memory_v2.py read`;
+`Memory/decisions.md` (current binding decisions). Root `Memory/` is local and
+ignored by default, so the save ends there; where Git tracks it, the save also
+commits and pushes. Shipped readers use the publication lock through `memory_v2.py read`;
 hooks never publish semantic Memory or invoke Git.
 
 Prompt/tool hooks atomically maintain ignored, mode-0600 recovery snapshots in
@@ -252,12 +253,12 @@ work  → hooks replace one small ignored recovery snapshot
       ↓
 save  → author + validate the two Memory files → publish as one locked pair
       ↓                                             ↓
-next start ← current handoff + active learnings   optional commit + push
+next start ← current handoff + active learnings   commit + push only where tracked
 ```
 
 1. **Initialize.** `/session:init` creates a stable project identity, the two
-   publication files, and narrow Git ignores for private recovery and migration
-   state. It refuses to reinterpret legacy Memory, which must be rewritten in
+   publication files, and Git ignores for `Memory/`, `.asha/` and private
+   recovery and migration state. It refuses to reinterpret legacy Memory, which must be rewritten in
    the v2 format first.
 2. **Orient.** Project and workspace readers acquire the publication lock and
    read the pair coherently. The handoff is a starting claim, not ground truth:
@@ -270,11 +271,13 @@ next start ← current handoff + active learnings   optional commit + push
    transcript and not semantic Memory.
 4. **Publish deliberately.** `/session:save` drafts both files from the live
    session, verifies claims, validates the schemas, and replaces the pair under
-   one project lock with rollback journaling. It commits and pushes by default;
-   `--no-push` retains the local commit and `--scope none` performs no Git work.
+   one project lock with rollback journaling. Ignored Memory (the default) is
+   neither committed nor pushed, and the save says so. Where Git tracks it, the
+   save commits and pushes; `--no-push` retains the local commit. `--scope none`
+   performs no Git work.
 5. **Carry only what remains useful.** The next session receives the compact
    current handoff and active global learnings. Superseded project state leaves
-   the publication; Git owns history. Learning candidates need corroboration
+   the publication. Learning candidates need corroboration
    before activation, and retired learnings remain on disk without loading.
 
 There is no append-only Asha transcript anywhere in this cycle. Harness-native
@@ -349,10 +352,10 @@ rules. They are not interchangeable:
 |---|---|---|---|---|
 | **Global identity and learnings** | User, all projects | `~/.asha/` | Separate user-managed store | Identity, operation rules, preferences, candidate/active/retired learnings |
 | **Machine state** | This machine | `~/.asha/state/`, `~/.asha/workspaces/`, `~/.asha/cache/` | Never commit; machine-managed | Control session, Room and retired-initiative records, retired task workspaces, rendered persona cache — everything under one `ASHA_HOME` root since the single-root migration |
-| **Repository operational memory** | One repository | `<repo>/Memory/` | Explicit save commit | Four-section handoff and current binding decisions |
-| **Workspace operational memory** | A group of repositories | `<workspace>/Memory/` | Explicit workspace-scope save | Cross-repository handoff and binding decisions |
+| **Repository operational memory** | One repository | `<repo>/Memory/` | Ignored by default; committed on save only where tracked | Four-section handoff and current binding decisions |
+| **Workspace operational memory** | A group of repositories | `<workspace>/Memory/` | Ignored by default; committed on workspace-scope save only where tracked | Cross-repository handoff and binding decisions |
 | **Private workspace memory** | User-local workspace material | `<workspace>/memory-local/` | Never commit | Private notes, material not ready for shared review |
-| **Shared workspace notes** | Shared/team workspace notes | `<workspace>/knowledge/` (manifest `shared_root`) | Ordinary commits; Asha only keeps it trackable | Cross-repository documentation as plain Markdown |
+| **Shared workspace notes** | Shared/team workspace notes | `<workspace>/knowledge/` (manifest `shared_root`) | Ignored by default; ordinary commits with `"memory_visibility": "tracked"` | Cross-repository documentation as plain Markdown |
 
 Harness-owned memory, such as Claude's auto-memory, is a separate sixth store.
 Asha does not write it or depend upon it.
@@ -363,7 +366,7 @@ Asha does not write it or depend upon it.
 cd /path/to/repository
 asha claude                         # or codex / copilot
 /session:init                       # first use only
-/session:save --no-push             # explicit checkpoint
+/session:save --no-push             # explicit checkpoint; no commit while Memory is ignored
 ```
 
 Outside a workspace, use bare `/session:save`; workspace-only `--scope` flags
@@ -382,14 +385,13 @@ asha workspace init --root . --name example --repo child-a --repo child-b
 asha workspace doctor --root .
 ```
 
-For a component repository whose local workspace state must stay private, merge
-`"memory_visibility": "private"` into that project's `.asha/config.json` before
-workspace init or repair. Then run `asha workspace doctor --root . --fix` for an
-existing workspace. This ignores `Memory/`, `Work/`, `knowledge/` and
-`memory-local/`; repair keeps them ignored. Omit the setting (or use
-`"tracked"`) in the umbrella and ordinary projects to retain current behavior.
-The setting is local to that project, does not propagate to children, and does
-not untrack existing files or remove Git history. See
+Workspace init keeps `Memory/`, `Work/`, `knowledge/`, `memory-local/` and
+`.asha/` ignored. A project that commits its Memory and shared notes opts in by
+merging `"memory_visibility": "tracked"` into its own `.asha/config.json` before
+workspace init or repair; the setting does not propagate to children. For an
+existing workspace, apply the current rules with
+`asha workspace doctor --root . --fix`. Neither untracks existing files or
+removes Git history; see
 [workspace visibility](docs/memory-architecture.md#workspace-git-visibility).
 
 Then choose the launch point by ownership:
@@ -418,8 +420,8 @@ context is bounded to the operational handoff; private `memory-local/` and
 shared `knowledge/` notes are not dumped into every prompt.
 
 The shared `knowledge/` folder is ordinary Markdown: workspace init creates it
-empty, the ignore policy keeps it trackable (or ignored under private
-visibility), and Asha neither lints nor writes it. Use `asha workspace --help`
+empty, the ignore policy keeps it out of Git unless the project opts in with
+`"tracked"`, and Asha neither lints nor writes it. Use `asha workspace --help`
 and each leaf command's `--help` for exact flags. The complete ownership, read,
 write, and save model is documented in
 [Memory architecture](docs/memory-architecture.md).

@@ -388,7 +388,7 @@ def _tracked_operational_entries(root: str) -> tuple[str, ...]:
 
 def _ignore_entries(personal_root: str, operational_root: str = "Memory",
                     shared_root: str = "knowledge", *,
-                    memory_visibility: str = "tracked") -> tuple[str, ...]:
+                    memory_visibility: str = "private") -> tuple[str, ...]:
     if memory_visibility == "private":
         return (
             f"{personal_root.rstrip('/')}/",
@@ -419,17 +419,48 @@ def _load_project_config(root: Path, *, required: bool = False
         if why or loaded is None:
             return None, _issue("config_invalid", f"project config is unavailable or invalid: {why}", path=rel)
         config = loaded
-    if config.get("memory_visibility", "tracked") not in ("tracked", "private"):
+    if config.get("memory_visibility", "private") not in ("tracked", "private"):
         return None, _issue("memory_visibility_invalid",
                             'memory_visibility must be "tracked" or "private"', path=rel)
     return config, None
 
 
-def _merge_ignore(existing: bytes, entries: Iterable[str] = IGNORE_ENTRIES) -> bytes:
+def _ignore_text(existing: bytes) -> str:
     try:
-        text = existing.decode("utf-8")
+        return existing.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f".gitignore is not UTF-8: {exc}") from exc
+
+
+def _managed_rules(existing: bytes) -> list[str]:
+    """The ignore rules inside the managed block; comments and re-includes are not rules."""
+    rules: list[str] = []
+    in_block = False
+    for raw in _ignore_text(existing).split("\n"):
+        line = raw.removesuffix("\r")
+        if line in (IGNORE_BEGIN, IGNORE_END):
+            in_block = line == IGNORE_BEGIN
+        elif in_block and line.strip() and not line.startswith(("#", "!")):
+            rules.append(line)
+    return rules
+
+
+def _ignore_policy(existing: bytes, roots: dict[str, Any], config: dict[str, Any]) -> tuple[str, ...]:
+    """The managed block to write over `existing`. Only "memory_visibility": "tracked" may loosen it:
+    otherwise every rule already in the block stays, because the config and the custom roots that
+    wrote it are local files a clone does not have."""
+    visibility = config.get("memory_visibility", "private")
+    entries = _ignore_entries(roots["personal_root"], roots["operational_root"], roots["shared_root"],
+                              memory_visibility=visibility)
+    if visibility == "tracked":
+        return entries
+    kept = (rule for rule in _managed_rules(existing)
+            if rule not in entries and rule.removesuffix("*") not in entries)
+    return (*entries, *dict.fromkeys(kept))
+
+
+def _merge_ignore(existing: bytes, entries: Iterable[str] = IGNORE_ENTRIES) -> bytes:
+    text = _ignore_text(existing)
     managed_entries = tuple(entries)
     output: list[str] = []
     in_block = False
@@ -788,14 +819,10 @@ def initialize_workspace(*, root: Path | str, workspace_name: Optional[str] = No
     if gitignore is None:
         report["errors"] = [_issue("path_escape", ".gitignore path escapes or traverses a symlink", path=".gitignore")]
         return report
-    ignore_entries = _ignore_entries(
-        manifest["memory"]["personal_root"],
-        manifest["memory"]["operational_root"],
-        manifest["memory"]["shared_root"],
-        memory_visibility=config.get("memory_visibility", "tracked"),
-    )
     try:
-        ignore_bytes = _merge_ignore(gitignore.read_bytes() if gitignore.exists() else b"", ignore_entries)
+        existing = gitignore.read_bytes() if gitignore.exists() else b""
+        ignore_entries = _ignore_policy(existing, manifest["memory"], config)
+        ignore_bytes = _merge_ignore(existing, ignore_entries)
     except (OSError, ValueError) as exc:
         report["errors"] = [_issue("gitignore_unusable", str(exc), path=".gitignore")]
         return report
@@ -949,14 +976,9 @@ def _doctor_once(root: Path) -> dict[str, Any]:
         ignore_bytes = ignore_path.read_bytes() if ignore_path else b""
         ignore_lines = ignore_bytes.decode("utf-8").splitlines()
         if config is not None:
-            visibility = config.get("memory_visibility", "tracked")
+            visibility = config.get("memory_visibility", "private")
             report["memory_visibility"] = visibility
-            entries = _ignore_entries(
-                manifest["memory"]["personal_root"],
-                manifest["memory"]["operational_root"],
-                manifest["memory"]["shared_root"],
-                memory_visibility=visibility,
-            )
+            entries = _ignore_policy(ignore_bytes, manifest["memory"], config)
             if _merge_ignore(ignore_bytes, entries) != ignore_bytes:
                 report["errors"].append(_issue(
                     "managed_ignore_drift",
@@ -1036,6 +1058,15 @@ def _doctor_once(root: Path) -> dict[str, Any]:
         elif not state["is_git_worktree"]:
             report["warnings"].append(_issue("repo_not_git", "declared repository is not a Git worktree", path=rel))
 
+    operational = manifest["memory"]["operational_root"]
+    memory_dir = _generated_target(root, operational)
+    tracked = memory_v2.tracked_while_ignored(memory_dir) if memory_dir else []
+    if tracked:
+        report["warnings"].append(_issue(
+            "memory_tracked_while_ignored",
+            memory_v2.tracked_while_ignored_message(tracked), path=operational,
+        ))
+
     for rel, record in sorted(metadata.get("owned", {}).items()):
         target = _generated_target(root, rel)
         state = "ok"
@@ -1099,14 +1130,10 @@ def _doctor_fix(root: Path, report: dict[str, Any]) -> tuple[bool, list[str], Op
     gitignore = _generated_target(root, ".gitignore")
     if gitignore is None:
         return False, [], _issue("fix_path_unsafe", ".gitignore path is no longer safe")
-    ignore_entries = _ignore_entries(
-        manifest["memory"]["personal_root"],
-        manifest["memory"]["operational_root"],
-        manifest["memory"]["shared_root"],
-        memory_visibility=config.get("memory_visibility", "tracked"),
-    )
     try:
-        ignore = _merge_ignore(gitignore.read_bytes() if gitignore.exists() else b"", ignore_entries)
+        existing = gitignore.read_bytes() if gitignore.exists() else b""
+        ignore_entries = _ignore_policy(existing, manifest["memory"], config)
+        ignore = _merge_ignore(existing, ignore_entries)
     except (OSError, ValueError) as exc:
         return False, [], _issue("gitignore_unusable", str(exc), path=".gitignore")
     if not gitignore.exists() or gitignore.read_bytes() != ignore:

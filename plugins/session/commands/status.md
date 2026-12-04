@@ -21,6 +21,8 @@ python3 "$TOOLS/learnings_manager.py" maintain --project-dir "$PROJECT_DIR"
 ```
 
 Report published file byte sizes, the stable project id, silence/RP markers,
+any `tracked_while_ignored` files (Git ignores Memory but still tracks them;
+report it, change nothing),
 the newest snapshot as **unpublished recovery**, learning counts by state, and
 the stale candidates `maintain` lists (each awaits `extend --id` or
 `retire --id --reason`; nothing retires on its own). `maintain` is the one

@@ -31,9 +31,16 @@ Memory/decisions.md       # current binding decisions only
 
 The command authors both files from live model context, validates them, and
 publishes them under a project lock with rollback/recovery journaling before
-showing the diff. It then commits and pushes by default. `--no-push` stops after commit;
-`--scope none` publishes without Git. No lifecycle hook, transcript parser,
-timer, or background process may publish semantic memory.
+showing the change.
+
+Root `Memory/` is local working memory, ignored by initialisation and not
+tracked. Where Git ignores both files and tracks neither, a save ends at
+publication, with no commit and no push, and says so in one line. Where Git
+tracks them (a project that opted in with `"memory_visibility": "tracked"`, or
+still has them in its index) or does not ignore them, the save commits the pair
+and pushes; `--no-push` stops after commit. `--scope none` publishes without
+Git. No lifecycle hook, transcript parser, timer, or background process may
+publish semantic memory.
 
 Hooks maintain ignored crash-recovery hints:
 
@@ -51,6 +58,7 @@ one-way `tools/migrate_learnings_okf.py` has run (see `docs/okf.md`). Evidence
 is deduplicated by stable `(session_id, project_id)`. A candidate activates only
 after three distinct sessions across two projects. Evidence uses a local
 session-id heuristic resolved by explicit save; it is not a security authority.
+A second clone of one project has its own id and counts as a second project.
 Only active learnings load at start. SessionStart also reads the initialized
 project's published pair through the shared lock and runs `maintain`, which
 replays a pending journal and lists candidates stale 90 days after their last
@@ -60,8 +68,8 @@ corroboration; nothing retires without the Keeper's `retire` or `extend`.
 
 | Command | Role |
 |---|---|
-| `init` | Create/preserve the v2 files, stable project id, and recovery ignore rule |
-| `save` | Sole semantic publisher; validate, commit, and push explicitly |
+| `init` | Create/preserve the v2 files, stable project id, and the `Memory/`, `.asha/` and recovery ignore rules |
+| `save` | Sole semantic publisher; validate, then commit and push where Git tracks Memory |
 | `status` | Report publication validation, newest recovery hint, and learning states |
 | `silence` / `restore` | Disable or re-enable all persistence |
 | `loop` | Guarded autonomous workflow with explicit checkpoints |
@@ -139,12 +147,16 @@ for the repository; workspace state answers what coordinates the repositories.
 # work normally; hooks maintain only ignored recovery hints
 /session:status
 /session:save --no-push "Implement parser boundary"
+# Memory is ignored by default: nothing to commit. Where it is tracked,
 # inspect/test the local commit, then push deliberately
 ```
 
 ## Configuration and safety
 
 - `.asha/config.json` must carry a stable `project_id` and `memory_version: 2`.
+- `Memory/` and `.asha/` are not tracked. Only `"memory_visibility": "tracked"`
+  in that config opts a project's Memory into Git; see
+  [Workspace Git visibility](../../docs/memory-architecture.md#workspace-git-visibility).
 - Publication is limited to the selected plane's two files.
 - Init never deletes legacy (pre-v2) files. It refuses a published
   `activeContext.md` or `decisions.md` that is not valid v2 until you rewrite it
@@ -163,7 +175,13 @@ for the repository; workspace state answers what coordinates the repositories.
 Initialization ignores `.asha/` whole and removes the lines that re-included
 it (#11): the tool folder is never committed. A fresh clone is initialised
 again, gets a new project id, and takes back unchanged instruction files;
-`asha workspace status` no longer asks for a committed manifest. Run
+`asha workspace status` no longer asks for a committed manifest.
+
+Root `Memory/` is ignored by default too, by `/session:init`, workspace init and
+doctor repair. `"memory_visibility": "tracked"` is now an explicit opt-in, and
+without it an existing private ignore block is never loosened. A save of ignored
+Memory publishes and makes no commit; doctor and status report Memory that is
+ignored yet still tracked, and change nothing. Run
 `asha workspace doctor --root . --fix` in an existing workspace.
 
 ### 3.7.0

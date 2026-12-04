@@ -23,8 +23,13 @@ This creates only:
 Memory/activeContext.md              # four-section, 4 KiB publication
 Memory/decisions.md                  # current binding decisions
 Work/session-state/                  # ignored unpublished recovery snapshots
-.gitignore                           # .asha/, Memory recovery and Control private rules
+.gitignore                           # .asha/, Memory/, recovery and Control private rules
 ```
+
+Root `Memory/` is local working memory: it is ignored (`/Memory/`) and never
+committed unless the config says `"memory_visibility": "tracked"`. Files already
+tracked stay tracked; `/session:status` lists them as `tracked_while_ignored`,
+and removing them from the index is the user's separate step.
 
 `.asha/` is a tool folder: it is ignored whole and never committed. A line that
 re-includes it (`!.asha/`, `!.asha/config.json` and the like) is removed; every
@@ -33,21 +38,23 @@ them from the index. A fresh clone is initialised again and gets a new
 `project_id`; see
 [local project state](../../../docs/memory-architecture.md#local-project-state-asha).
 
-For repositories that also use workspace init/repair, the optional project config
-setting `"memory_visibility": "private"` keeps the workspace's `Memory/`, `Work/`,
-`knowledge/` and `memory-local/` ignored. Preserve existing config keys and the
-project identity when adding it, and set it again in a fresh clone before the
-workspace rules are applied. `/session:init` preserves
-this setting; apply its workspace rules with `asha workspace init` or, for an
-existing workspace, `asha workspace doctor --root . --fix`. Omitted or `"tracked"`
-retains the existing trackable workspace publications. This setting neither
-untracks existing files nor changes save scope; Git cleanup is a separate step.
+Workspace init and `asha workspace doctor --fix` follow the same default: their
+managed block keeps `Memory/`, `Work/`, `knowledge/`, `memory-local/` and
+`.asha/` ignored, and never loosens a private block that is already there. A
+project that commits its Memory and shared notes sets
+`"memory_visibility": "tracked"`, keeping the other config keys and the project
+identity, and sets it again in a fresh clone before initialising.
+`"private"` is still accepted and means the default. `/session:init` preserves
+the setting; apply the workspace rules with `asha workspace init` or, for an
+existing workspace, `asha workspace doctor --root . --fix`. Neither untracks
+files; see
+[Workspace Git visibility](../../../docs/memory-architecture.md#workspace-git-visibility).
 
 Initialization preserves an existing `project_id`, existing published v2
 files, and all legacy material. If either published path contains a legacy or
 invalid v2 handoff, initialization fails before changing the config; rewrite
 that file in the v2 format first. It never deletes or silently republishes
-legacy material. It ignores `.asha/` whole, adds narrow ignores for
+legacy material. It ignores `.asha/` whole and `/Memory/`, adds narrow ignores for
 `/Work/session-state/` and the private `/Work/memory-migration/` directory that
 holds earlier migration reviews and backups, and keeps the fixed Control
 transport rules `/.asha/control-task.json`, `/.asha/result.json`, and

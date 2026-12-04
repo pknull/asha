@@ -1154,6 +1154,10 @@ PY
     git -C "$PWD" check-ignore --no-index -q -- '.asha/control-task.json' \
       && pass "current project working tree is ready to keep the Control task marker private" \
       || nope "current project working tree leaves .asha/control-task.json trackable (run /session:init, commit the rule before using that immutable base)"
+    # Report only: the index is the project's, and nothing here changes it.
+    if [[ -n "$(git -C "$PWD/Memory" ls-files --cached --ignored --exclude-standard -- . 2>/dev/null || true)" ]]; then
+      warn "current project ignores Memory/ but Git still tracks it (nothing changed; untracking is a separate step you take yourself)"
+    fi
   else
     grep -Fxq '/Work/session-state/' "$PWD/.gitignore" 2>/dev/null \
       && pass "current non-Git project declares /Work/session-state/ ignored" \

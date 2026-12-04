@@ -157,6 +157,29 @@ class ValidWorkspaceCases(StatusFixture):
         self.assertEqual(rc, 0)
         self.assertNotIn("manifest tracked", out)
 
+    def test_tracked_memory_that_the_rules_ignore_is_reported_and_left_alone(self):
+        memory = self.ws / "Memory"
+        memory.mkdir(exist_ok=True)
+        (memory / "activeContext.md").write_text("x\n", encoding="utf-8")
+
+        def warned():
+            return [w for w in ws.build_status(start=self.egregore)["warnings"]
+                    if w["code"] == "memory_tracked_while_ignored"]
+
+        (self.ws / ".gitignore").write_text("/Memory/\n", encoding="utf-8")
+        self.assertEqual([], warned())  # untracked and ignored is the ordinary case
+        _git("add", "-f", "Memory/activeContext.md", cwd=self.ws)
+        index = subprocess.run(["git", "-C", str(self.ws), "ls-files", "-s"], capture_output=True).stdout
+        self.assertEqual(1, len(warned()))
+        self.assertIn("activeContext.md", warned()[0]["message"])
+        rc, out = _run_cli(["workspace_status.py", "--start", str(self.egregore)])
+        self.assertEqual(0, rc)
+        self.assertIn("memory_tracked_while_ignored", out)
+        self.assertEqual(index, subprocess.run(["git", "-C", str(self.ws), "ls-files", "-s"],
+                                               capture_output=True).stdout)
+        (self.ws / ".gitignore").write_text("", encoding="utf-8")
+        self.assertEqual([], warned())  # a project that tracks Memory and does not ignore it
+
     def test_cli_valid_exit_zero_json(self):
         rc, out = _run_cli(["workspace_status.py", "--json",
                             "--start", str(self.egregore)])

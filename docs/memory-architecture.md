@@ -28,6 +28,11 @@ Memory/activeContext.md
 Memory/decisions.md
 ```
 
+A project's root `Memory/` is local working memory, not project content: it is
+ignored by default and never committed unless the project opts in
+([visibility](#workspace-git-visibility)). The files stay on disk and sessions
+read and write them either way.
+
 `activeContext.md` is no more than 4,096 UTF-8 bytes and has exactly four
 level-one headings, in order: Objective, State, Next, Blockers. The latter two
 hold at most five items each. `decisions.md` contains only current binding
@@ -38,8 +43,11 @@ forming a history.
 checks claims against disk, and calls `memory_v2.py publish`. Both drafts are
 validated before publication. A project lock serializes publishers; a private,
 ignored recovery journal rolls both files back after a partial replacement and
-is replayed before the next validation/publication. The explicit command then
-commits and pushes unless `--scope none` or `--no-push` says otherwise.
+is replayed before the next validation/publication. Where Git tracks Memory, or
+does not ignore it, the explicit command then commits the pair and pushes unless
+`--scope none` or `--no-push` says otherwise. Where both files are ignored and
+untracked, the save ends at publication: no commit, no push, one line saying so,
+and success. The command asks `git check-ignore`, not a setting.
 Every shipped reader acquires the same lock through `memory_v2.py read`, so it
 cannot observe a mixed pair during the two sequential file replacements.
 
@@ -96,7 +104,9 @@ from `.asha/config.json`, kind, and reviewed reason. Explicit save resolves
 available native environment seams, with Copilot recovery as a fallback. Duplicate
 `(session_id, project_id)` evidence does not count twice. Activation requires
 three distinct positive sessions across two projects. This automatic gate is a
-user-controlled corroboration heuristic, not a security boundary. Activation
+user-controlled corroboration heuristic, not a security boundary: a project is
+the `project_id` in its local config, so a second clone of one project counts as
+a second project. Activation
 measures recurrence, not effect: nothing checks that an active learning improves
 outcomes. Only active learnings are rendered at SessionStart, within a
 4,500-byte budget; learnings past it, and a render that fails, are named rather
@@ -123,7 +133,8 @@ record of the completed migration.
 The shared workspace root (`knowledge/` by default), private `memory-local/`,
 and harness-native memory remain independent of the operational pair. The
 shared root is an ordinary folder of Markdown notes: workspace init creates it
-empty and the ignore policy below keeps it trackable, but Asha no longer lints,
+empty and the ignore policy below keeps it out of Git unless the project opts in
+with `"tracked"`. Asha no longer lints,
 indexes or promotes into it (the knowledge, promotion, work-item and worktree
 tools were removed on 2026-10-07).
 
@@ -149,15 +160,14 @@ Ignore rules do not untrack: files committed earlier stay tracked until
 A fresh clone or new worktree therefore has no `.asha/` and is initialised
 again:
 
-- Set the project's own choices first. `memory_visibility` (below) and
-  `mode_manifest_dir` ([rp README](../plugins/rp/README.md)) live in
-  `.asha/config.json`. A private project cloned and initialised without
-  `"memory_visibility": "private"` gets the tracked rules, which make `Memory/`
-  committable: write the setting before running workspace init, and check
-  `git diff .gitignore` afterwards.
+- Set the project's own choices first: `mode_manifest_dir`
+  ([rp README](../plugins/rp/README.md)) and, only for a project that commits
+  its Memory, `"memory_visibility": "tracked"` (below) live in
+  `.asha/config.json`. Without the latter, initialisation keeps `Memory/`
+  ignored.
 - Initialisation assigns a new `project_id`. Learnings corroboration counts
-  evidence by that id, so a second clone counts as another project, and Control
-  project entries recorded under the old id need the project registered again.
+  evidence by that id, and Control project entries recorded under the old id
+  need the project registered again.
 - For a workspace, pass `--name` and every `--repo` again, and restore any hand
   edits to the manifest (custom memory roots, repository roles). `AGENTS.md`,
   `CLAUDE.md` and the Copilot instructions that came with the clone are taken
@@ -169,30 +179,44 @@ disk; none of them asks whether Git tracks them.
 
 ### Workspace Git visibility
 
-Workspace init and `asha workspace doctor --fix` read the optional top-level
-`memory_visibility` in the selected project's `.asha/config.json`. Merge it into
-the existing config, preserving the project identity and other settings:
+Workspace init and `asha workspace doctor --fix` write a managed `.gitignore`
+block that ignores the whole operational, shared and personal roots (normally
+`Memory/`, `knowledge/`, `memory-local/`), all of `Work/`, and `.asha/`, with no
+re-inclusion rules. `/session:init` ignores `/Memory/`, `.asha/` and its narrow
+recovery and migration directories in its own block.
+
+The optional top-level `memory_visibility` key in the selected project's
+`.asha/config.json` changes this in one case:
 
 ```json
 {
   "initialized": true,
   "memory_version": 2,
   "project_id": "existing-project-id",
-  "memory_visibility": "private"
+  "memory_visibility": "tracked"
 }
 ```
 
-Omitted or `"tracked"` keeps operational Markdown and the shared notes root
-trackable. `"private"` instead ignores the entire operational, shared and
-personal roots (normally `Memory/`, `knowledge/`, `memory-local/`) and all of
-`Work/`; its managed block contains no re-inclusion rules. Both ignore `.asha/`.
-Existing narrow recovery and migration ignores remain present. Unknown values
-fail before init or repair writes; repair also refuses an unreadable or missing
-project config.
+- Absent, or `"private"`: the default above. `"private"` is still accepted and
+  now says only what happens anyway.
+- `"tracked"`: an explicit opt-in for a project that commits these folders.
+  Operational Markdown (`Memory/*.md`) and the shared notes root stay trackable,
+  `/session:init` writes no `/Memory/` rule, and saves commit. `.asha/` stays
+  ignored.
 
-Set this independently in each private component repository; workspace repair
-does not read an umbrella's setting or modify child repositories. Leave it absent
-or `"tracked"` in the umbrella. Apply an existing workspace's policy with:
+Workspace init and repair refuse any other value before writing, and repair
+refuses an unreadable or missing project config. `/session:init` treats any
+other value as the default.
+
+Without an explicit `"tracked"`, neither workspace init nor repair loosens a
+managed block that is already there: its rules are kept beside the default ones,
+because the config and custom roots that wrote them are local files that a clone
+does not have. To drop such a rule, delete the line. Only `"tracked"` replaces
+the block.
+
+Workspace repair does not read an umbrella's setting or modify child
+repositories. An existing workspace that never set the key shows
+`managed_ignore_drift` until repaired:
 
 ```bash
 asha workspace doctor --root . --fix
@@ -204,11 +228,12 @@ selected policy at the end of `.gitignore`. The installation drift check delegat
 initialized workspace checks to this same doctor; even with `--fix`, it reports
 workspace drift without repairing project files.
 
-This setting controls workspace ignore generation, not Memory publication or save
-scope. `/session:init` preserves the config; it does not generate the workspace
-block. Git ignores do not untrack already committed files or erase history. Any
-index/history cleanup is a separate authorized step. Use a no-Git publication
-path for private Memory; this setting does not change Git save behavior.
+Git ignores do not untrack files or erase history. Untracked Memory is not drift.
+A project whose rules ignore Memory while its index still tracks it is reported
+(`memory_tracked_while_ignored` from workspace doctor and status,
+`tracked_while_ignored` from `/session:status`, a warning from the drift check)
+and nothing is changed; until the files are removed from the index, saves keep
+committing them. Any index or history cleanup is a separate authorized step.
 
 ## Harness seams
 

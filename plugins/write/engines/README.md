@@ -83,8 +83,8 @@ All paths must be **absolute** (the engine has no filesystem access and does no 
    It prints `{"mode", "path", "source", "notice"}`. It looks in the configured directory (without
    the key, `modes/`), then in `.claude/modes/`, a fallback kept for one release; relay a `notice`
    to the user. `path: null` means the project has no manifest for that mode. Exit 2 means the
-   configured location is refused (absolute, containing `..`, outside the project or not a
-   directory): stop, and do not look elsewhere. Then map the file's fields:
+   location or the manifest is refused (absolute, containing `..`, outside the project, not a
+   directory, or unreadable): stop, and do not look elsewhere. Then map the file's fields:
 
    | manifest field | → profileConfig key |
    |----------------|---------------------|

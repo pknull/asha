@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — session 3.8.0, rp 0.7.0, write 1.14.2, code 1.7.2: no tracked file in a tool folder (#11)
+## Unreleased — session 3.8.0, rp 0.7.0, write 1.14.2, code 1.7.2: no tracked file in a tool folder, Memory ignored by default (#11)
 
 - A project says where its mode manifests live: `"mode_manifest_dir"` in its
   local `.asha/config.json`, a directory relative to the project root, and
@@ -8,10 +8,14 @@
   the same way (`plugins/rp/tools/mode_manifest.py`).
 - `.claude/modes/` is still read for one release when the manifest is only
   there, and the gate prints one notice saying where to move it. With no
-  manifest the gate's defaults apply, as before, and it now says so.
+  manifest the gate's defaults apply, as before, without a notice.
 - A configured location that is absolute, contains `..`, resolves outside the
   project or is not a directory is refused: the gate command exits 2 and
-  writes nothing.
+  writes nothing. So is a manifest directory that cannot be searched, or a
+  manifest that cannot be read.
+- `--config <file>` is loaded once and used for session resolution too, so
+  `rotate`, `check`, `ship` and `brief` no longer consult the implicit location
+  when a file is named.
 - `/session:init` and workspace init ignore `.asha/` whole and write no line
   that re-includes it. They and `asha workspace doctor --fix` remove such lines
   and leave the others. Private visibility no longer keeps
@@ -19,7 +23,21 @@
   are removed from the index.
 - A fresh clone is initialised again and gets a new project id. Instruction
   files that arrived with the clone are taken back when byte for byte what init
-  would write. Set `memory_visibility` before initialising a private clone.
+  would write.
+- A project's root `Memory/` is never tracked unless the project says so.
+  `/session:init` ignores `/Memory/`; without `memory_visibility`, workspace
+  init and doctor repair ignore the operational, shared and personal roots and
+  all of `Work/`, and keep every rule an existing managed block already has.
+  `"private"` is still accepted and means the same. `"tracked"` remains as the
+  explicit opt-in that keeps Memory and the shared notes root trackable.
+- A save whose Memory files Git ignores publishes them and makes no commit and
+  no push, says so in one line and succeeds. A project that tracks Memory, or
+  does not ignore it, commits and pushes as before, also when an ignore rule
+  covers a tracked file.
+- `asha workspace doctor`, `asha workspace status`, `/session:status` and the
+  drift check report Memory that is ignored yet still tracked, and change
+  nothing. Untracked Memory is not drift. An existing workspace that never set
+  `memory_visibility` shows `managed_ignore_drift` until repaired.
 - `asha workspace status` no longer reports `manifest_tracked` or warns
   `manifest_untracked` and `manifest_outside_shared_git_root`.
 - The issue loop's `.asha/issue-loop.json` is described as the checkout's local

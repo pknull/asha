@@ -12,6 +12,9 @@ unpublished recovery. Candidate learnings have no SessionStart authority.
 
 ## Published semantic memory
 
+Root `Memory/` is local working memory: ignored by default and never forced into
+Git. A save commits it only where Git tracks it or does not ignore it.
+
 `Memory/activeContext.md` is at most 4,096 UTF-8 bytes and has exactly:
 
 ```markdown
@@ -55,7 +58,8 @@ in that order; Copilot may use its current/latest validated recovery snapshot.
 The manager reads the actual project `project_id` from config.
 Activation requires three distinct sessions across two projects. Propose at
 most three candidates per explicit save. This is a user-controlled heuristic
-over local evidence, not a security authority. Contradiction and retirement are
+over local evidence, not a security authority: a second clone of one project
+counts as a second project. Contradiction and retirement are
 visible state transitions; neither silently deletes a record. Once migrated
 (`docs/okf.md`), the store is an OKF v0.2 bundle: records carry `status`,
 `generated`, `stale_after` and, only after the Keeper's `verify`, `verified`;

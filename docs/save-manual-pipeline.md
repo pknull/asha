@@ -61,28 +61,49 @@ python3 "$TOOLS/memory_v2.py" publish \
 The validator checks both drafts before replacing either published file.
 After publication, resolve `SAVE_SESSION_ID` only when proposing optional
 learning evidence. Missing identity skips that optional step; it never blocks
-publication, commit, or push.
+publication or the Git step.
 
 ## 4. Review and verify
 
-Inspect the exact Memory diff and run the repository's required verification.
+Inspect the exact Memory diff (where Git ignores Memory there is none: use the
+publication receipt's `changed` list and `before`/`after` hashes) and run the
+repository's required verification.
 Correct stale or unverifiable claims by changing the drafts and publishing
 again. Recovery state remains unpublished and ignored.
 
-## 5. Commit and push
+## 5. Commit and push, where Git tracks Memory
 
-Unless the effective scope is `none`:
-
-```bash
-git -C "$COMMIT_REPO" add -- \
-  "$MEMORY_REL/activeContext.md" "$MEMORY_REL/decisions.md"
-git -C "$COMMIT_REPO" commit -m "Session save: $(date -u '+%Y-%m-%d %H:%M UTC')"
-```
-
-Unless the effective scope is `none` or `--no-push` was requested:
+Unless the effective scope is `none`, run this for the selected plane, with
+`NO_PUSH=1` when `--no-push` was requested. `git check-ignore` reports a file
+only when it is ignored and untracked. Memory is ignored by default: the save is
+then complete once published, with no commit and no push, and the step says so
+in one line and succeeds. A file Git still tracks, or does not ignore, is
+committed and pushed. Never force an ignored file in with `git add -f`.
 
 ```bash
-python3 "$TOOLS/push_retry.py" ensure --project-dir "$COMMIT_REPO"
+MEMORY_STAGE=()
+for NAME in activeContext.md decisions.md; do
+  FILE="${MEMORY_REL:+$MEMORY_REL/}$NAME"
+  rc=0; git -C "$COMMIT_REPO" check-ignore -q -- "$FILE" || rc=$?
+  case "$rc" in
+    0) ;;                          # ignored and untracked: it stays local
+    1) MEMORY_STAGE+=("$FILE") ;;  # tracked (whatever the ignore rules say), or not ignored
+    *) exit "$rc" ;;               # Git could not answer
+  esac
+done
+if [ "${#MEMORY_STAGE[@]}" -eq 0 ]; then
+  echo "Memory saved; Git ignores it here, so no commit and no push."
+else
+  for FILE in "${MEMORY_STAGE[@]}"; do
+    if git -C "$COMMIT_REPO" ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
+      git -C "$COMMIT_REPO" add -u -- "$FILE" || exit  # plain add fails on a tracked file under an ignore rule
+    else
+      git -C "$COMMIT_REPO" add -- "$FILE" || exit
+    fi
+  done
+  git -C "$COMMIT_REPO" commit -m "Session save: ${MESSAGE:-$(date -u '+%Y-%m-%d %H:%M UTC')}" || exit
+  [ -n "${NO_PUSH:-}" ] || python3 "$TOOLS/push_retry.py" ensure --project-dir "$COMMIT_REPO"
+fi
 ```
 
 If `Work/markers/silence` exists, stop before all publication, learning, Git,

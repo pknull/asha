@@ -2656,7 +2656,7 @@ def load_config(project, path=None) -> dict:
     config = copy.deepcopy(DEFAULTS)
     warnings = []
     mode = Path(path) if path else mode_manifest.resolve(project, MODE)["path"]
-    text = mode.read_text(encoding="utf-8", errors="replace") if mode and mode.is_file() else ""
+    text = mode_manifest.read(mode) if mode else ""
     block = _mode_block(text, "turnGate", warnings)
     log_block = _mode_block(text, "sessionLog", warnings)
     config["log"] = dict(LOG_DEFAULTS)
@@ -5155,10 +5155,10 @@ def scan_citations(project, plan: dict, roots: list[str]) -> dict:
 # -------------------------------------------------------------------- CLI
 
 
-def _session_for(project: Path, given):
+def _session_for(project: Path, given, config=None):
     if given:
         return given, None
-    resolved = resolve_session_file(project)
+    resolved = resolve_session_file(project, config=config)
     return resolved["path"], resolved["warning"]
 
 
@@ -5248,7 +5248,8 @@ def _opening_line(project: Path, fields: dict):
 
 def cmd_rotate(args) -> int:
     project = Path(args.project_dir)
-    session, warning = _session_for(project, args.session_file)
+    config = load_config(project, args.config)
+    session, warning = _session_for(project, args.session_file, config)
     if warning:
         print(f"WARNING: {warning}", file=sys.stderr)
     text = None
@@ -5261,7 +5262,7 @@ def cmd_rotate(args) -> int:
     try:
         result = rotate(project, session, day=args.day, turn_text=text, heading=args.heading, beat=args.beat,
                         start=args.start, repair_only=args.repair, allow_jump=args.allow_jump,
-                        config=load_config(project, args.config), log=not args.no_log)
+                        config=config, log=not args.no_log)
     except ValueError as exc:
         print(f"ERROR: {exc}.", file=sys.stderr)
         return 2
@@ -5304,14 +5305,15 @@ def _read_arg_file(name):
 
 def cmd_ship(args) -> int:
     project = Path(args.project_dir)
-    session, warning = _session_for(project, args.session_file)
+    config = load_config(project, args.config)
+    session, warning = _session_for(project, args.session_file, config)
     if warning:
         print(f"WARNING: {warning}", file=sys.stderr)
     try:
         text = _read_arg_file(args.turn_file)
         append = Path(args.append_file).read_text(encoding="utf-8") if args.append_file else None
         result = ship(project, session, turn_text=text, append_text=append, beat=args.beat,
-                      config=load_config(project, args.config), log=not args.no_log, provisional=args.provisional,
+                      config=config, log=not args.no_log, provisional=args.provisional,
                       attempt=args.attempt, max_rewrites=args.max_rewrites, reviewed=args.reviewed)
     except (ValueError, UnicodeDecodeError) as exc:
         print(f"ERROR: {exc}.", file=sys.stderr)
@@ -5327,12 +5329,13 @@ def cmd_ship(args) -> int:
 
 def cmd_brief(args) -> int:
     project = Path(args.project_dir)
-    session, warning = _session_for(project, args.session_file)
+    config = load_config(project, args.config)
+    session, warning = _session_for(project, args.session_file, config)
     if warning:
         print(f"WARNING: {warning}", file=sys.stderr)
     try:
         keeper = _read_arg_file(args.input_file)
-        report = write_brief(project, session, keeper, config=load_config(project, args.config), budget=args.budget,
+        report = write_brief(project, session, keeper, config=config, budget=args.budget,
                              beat=args.beat)
     except (ValueError, UnicodeDecodeError) as exc:
         print(f"ERROR: {exc}.", file=sys.stderr)
@@ -5483,10 +5486,10 @@ def cmd_check(args) -> int:
     except OSError as exc:
         print(f"ERROR: cannot read the turn file: {exc}", file=sys.stderr)
         return 2
-    session, warning = _session_for(project, args.session_file)
+    config = load_config(project, args.config)
+    session, warning = _session_for(project, args.session_file, config)
     if warning:
         print(f"WARNING: {warning}", file=sys.stderr)
-    config = load_config(project, args.config)
     scene = load_scene(project, session)
     started = time.perf_counter()
     _state, invariants = _state_reports(project, session)
@@ -5702,11 +5705,10 @@ CONFIG_HELP = "mode file (default: the project's rp mode manifest; see the plugi
 
 
 def _announce_mode(project: Path) -> None:
-    """Refuse a bad manifest location up front, and say once when the manifest is missing or in its old place."""
-    found = mode_manifest.resolve(project, MODE)
-    if found["notice"]:
-        rest = " The gate's defaults apply." if found["source"] == "none" else ""
-        print(f"NOTICE: {found['notice']}{rest}", file=sys.stderr)
+    """Refuse a bad manifest location up front, and say once when the manifest is in its old place."""
+    notice = mode_manifest.resolve(project, MODE)["notice"]
+    if notice:
+        print(f"NOTICE: {notice}", file=sys.stderr)
 
 
 def main(argv=None) -> int:

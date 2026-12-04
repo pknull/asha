@@ -197,6 +197,9 @@ class BootstrapCases(InitFixture):
         self.repo("frontend")
         self.repo("service")
         self.parent_git()
+        # Only with Memory tracked is Work/ open enough for a negation to take effect.
+        (self.ws / ".asha").mkdir()
+        (self.ws / ".asha/config.json").write_text('{"memory_visibility": "tracked"}\n')
         report = self.init(no_git=False)
         self.assertTrue(report["ok"], report)
         ignore = self.ws / ".gitignore"
@@ -213,6 +216,8 @@ class BootstrapCases(InitFixture):
         self.repo("frontend")
         self.repo("service")
         self.parent_git()
+        (self.ws / ".asha").mkdir()
+        (self.ws / ".asha/config.json").write_text('{"memory_visibility": "tracked"}\n')
         (self.ws / ".gitignore").write_text(
             ".asha/\nMemory/\nknowledge/\nservice/\n", encoding="utf-8"
         )
@@ -410,12 +415,18 @@ class MemoryVisibilityCases(InitFixture):
             )
             self.assertEqual(0, probe.returncode, rel)
 
-    def test_default_and_explicit_tracked_modes_keep_current_rules(self):
+    def test_default_and_explicit_private_write_the_same_rules(self):
         self.assertTrue(self.initialize()["ok"])
+        self.assert_private()
         before = (self.ws / ".gitignore").read_bytes()
-        self.configure("tracked")
+        self.assertEqual("private", wi.doctor_workspace(self.ws)["memory_visibility"])
+        self.configure("private")
         self.assertTrue(self.initialize()["ok"])
         self.assertEqual(before, (self.ws / ".gitignore").read_bytes())
+
+    def test_explicit_tracked_opts_in(self):
+        self.configure("tracked")
+        self.assertTrue(self.initialize()["ok"])
         for rel in ("Memory/activeContext.md", "Memory/decisions.md", "knowledge/notes.md"):
             self.assertEqual(1, subprocess.run(
                 ["git", "-C", str(self.ws), "check-ignore", "--no-index", "-q", rel],
@@ -442,6 +453,7 @@ class MemoryVisibilityCases(InitFixture):
         self.assertFalse((child / ".asha").exists())
 
     def test_repair_replaces_tracked_block_without_reintroducing_negations(self):
+        self.configure("tracked")
         self.assertTrue(self.initialize()["ok"])
         publications = {p: (self.ws / "Memory" / p).read_bytes()
                         for p in ("activeContext.md", "decisions.md")}
@@ -539,6 +551,148 @@ class MemoryVisibilityCases(InitFixture):
                 self.assertEqual(before, self.generated_snapshot())
 
 
+class MemoryIgnoredByDefaultCases(InitFixture):
+    """Issue #11, the owner's ruling: root Memory/ is local working memory. Without
+    "memory_visibility" it is ignored, and nothing loosens a private block."""
+
+    def setUp(self):
+        super().setUp()
+        self.parent_git()
+
+    def initialize(self, **kwargs):
+        args = {"repositories": [], "no_git": False}
+        args.update(kwargs)
+        report = self.init(**args)
+        self.assertTrue(report["ok"], report)
+        return report
+
+    def configure(self, visibility, root=None):
+        path = (root or self.ws) / ".asha/config.json"
+        path.parent.mkdir(exist_ok=True)
+        config = json.loads(path.read_text()) if path.exists() else {}
+        config.pop("memory_visibility", None)
+        if visibility is not None:
+            config["memory_visibility"] = visibility
+        path.write_text(json.dumps(config) + "\n", encoding="utf-8")
+
+    def block(self, root=None):
+        lines = ((root or self.ws) / ".gitignore").read_text().splitlines()
+        return lines[lines.index(wi.IGNORE_BEGIN) + 1:lines.index(wi.IGNORE_END)]
+
+    def ignored(self, rel, root=None):
+        return subprocess.run(["git", "-C", str(root or self.ws), "check-ignore", "--no-index", "-q", rel],
+                              capture_output=True).returncode == 0
+
+    def assert_kept_out(self, root=None, extra=()):
+        block = self.block(root)
+        self.assertEqual([], [line for line in block if line.startswith("!")], block)
+        for rel in ("Memory/activeContext.md", "Memory/decisions.md", "Memory/invariants.md",
+                    "Work/notes.md", ".asha/config.json", *extra):
+            self.assertTrue(self.ignored(rel, root), rel)
+
+    def commit_all(self, message="scaffold", root=None):
+        _git("add", "-A", cwd=root or self.ws)
+        _git("commit", "-qm", message, cwd=root or self.ws)
+
+    def clone(self):
+        target = self.home / "Code" / "clone"
+        _git("clone", "-q", str(self.ws), str(target))
+        return target
+
+    def test_a_fresh_clone_initialised_with_no_config_keeps_memory_ignored(self):
+        self.configure("private")
+        self.initialize()
+        self.commit_all()
+        source = self.block()
+        clone = self.clone()
+        self.assertFalse((clone / ".asha").exists())
+        self.initialize(root=clone)
+        self.assertEqual(source, self.block(clone))
+        self.assert_kept_out(clone)
+        _git("add", "-A", cwd=clone)
+        self.assertEqual("", _git("status", "--porcelain", cwd=clone))
+
+    def test_an_existing_private_block_survives_init_and_doctor_without_the_key(self):
+        self.initialize()
+        manifest_path = self.ws / wi.MANIFEST_PATH
+        manifest = json.loads(manifest_path.read_text())
+        manifest["memory"].update(shared_root="docs/kb", personal_root="private/notes")
+        manifest_path.write_text(json.dumps(manifest))
+        self.configure("private")
+        self.initialize(force=True)
+        self.commit_all()
+        clone = self.clone()
+        # The custom roots were named only in the untracked manifest and config.
+        self.initialize(root=clone, force=True)
+        custom = ("docs/kb/note.md", "private/notes/n.md")
+        self.assert_kept_out(clone, custom)
+        before = (clone / ".gitignore").read_bytes()
+        self.initialize(root=clone)
+        self.assertEqual(before, (clone / ".gitignore").read_bytes())
+        report = wi.doctor_workspace(clone)
+        self.assertTrue(report["ok"], report)
+        fixed = wi.doctor_workspace(clone, fix=True)
+        self.assertTrue(fixed["ok"], fixed)
+        self.assertEqual(before, (clone / ".gitignore").read_bytes())
+        self.assert_kept_out(clone, custom)
+
+    def test_doctor_without_the_key_removes_a_later_reinclude(self):
+        self.initialize()
+        ignore = self.ws / ".gitignore"
+        ignore.write_text(ignore.read_text() + "!Memory/\n!Memory/*.md\n!Work/\n")
+        report = wi.doctor_workspace(self.ws)
+        self.assertIn("managed_ignore_drift", {item["code"] for item in report["errors"]})
+        self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+        for rel in ("Memory/activeContext.md", "Work/notes.md"):
+            self.assertTrue(self.ignored(rel), rel)
+
+    def test_explicit_tracked_survives_session_init_and_removing_it_ignores_again(self):
+        self.configure("tracked")
+        self.initialize()
+        memory_v2.initialize(self.ws)
+        self.assertFalse(self.ignored("Memory/activeContext.md"))
+        self.configure(None)
+        self.assertTrue(wi.doctor_workspace(self.ws, fix=True)["ok"])
+        self.assert_kept_out()
+
+    def warned(self, report):
+        return [item for item in report["warnings"] if item["code"] == "memory_tracked_while_ignored"]
+
+    def test_untracked_memory_is_neither_drift_nor_a_warning(self):
+        self.initialize()
+        self.commit_all()
+        report = wi.doctor_workspace(self.ws)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual([], self.warned(report))
+
+    def test_tracked_memory_under_ignore_rules_is_reported_and_left_alone(self):
+        self.initialize()
+        _git("add", "-f", "Memory/activeContext.md", cwd=self.ws)
+        self.commit_all()
+        index = _git("ls-files", "-s", cwd=self.ws)
+        before = (self.ws / ".gitignore").read_bytes()
+        for fix in (False, True):
+            report = wi.doctor_workspace(self.ws, fix=fix)
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(1, len(self.warned(report)), report)
+            self.assertIn("activeContext.md", self.warned(report)[0]["message"])
+        self.assertEqual(index, _git("ls-files", "-s", cwd=self.ws))
+        self.assertEqual(before, (self.ws / ".gitignore").read_bytes())
+        self.assertEqual("", _git("status", "--porcelain", "--", "Memory", cwd=self.ws))
+
+    def test_a_project_that_tracked_memory_before_is_moved_to_ignored_but_not_untracked(self):
+        self.configure("tracked")
+        self.initialize()
+        self.commit_all()
+        index = _git("ls-files", "-s", cwd=self.ws)
+        self.assertEqual([], self.warned(wi.doctor_workspace(self.ws)))
+        self.configure(None)
+        fixed = wi.doctor_workspace(self.ws, fix=True)
+        self.assertTrue(fixed["ok"], fixed)
+        self.assertEqual(1, len(self.warned(fixed)), fixed)
+        self.assertEqual(index, _git("ls-files", "-s", cwd=self.ws))
+
+
 class ToolFolderIgnoreCases(InitFixture):
     """Issue #11: .asha/ is a tool folder, ignored whole; no line brings part of it back."""
 
@@ -576,7 +730,7 @@ class ToolFolderIgnoreCases(InitFixture):
         _git("add", "-A", cwd=self.ws)
         staged = _git("ls-files", cwd=self.ws).splitlines()
         self.assertEqual([], [x for x in staged if ".asha" in x.split("/")])
-        self.assertIn("Memory/activeContext.md", staged)
+        self.assertEqual([], [x for x in staged if x.startswith("Memory/")])
         self.assertIn("AGENTS.md", staged)
 
     def test_old_reinclude_lines_are_removed_and_nothing_else(self):

@@ -192,34 +192,40 @@ git -C "$VISIBILITY_PROJECT" init -q
 python3 "$REPO_ROOT/plugins/session/tools/workspace_init.py" init \
   --root "$VISIBILITY_PROJECT" --name visibility-test --json >/dev/null
 out="$(cd "$VISIBILITY_PROJECT" && run --target copilot 2>&1)"; rc=$?
-if [[ $rc -eq 0 && "$out" == *"current workspace doctor validates configured memory visibility"* ]]; then
-  ok "drift accepts default tracked workspace policy"
+if [[ $rc -eq 0 && "$out" == *"current workspace doctor validates configured memory visibility"* ]] \
+    && git -C "$VISIBILITY_PROJECT" check-ignore --no-index -q Memory/activeContext.md \
+    && [[ "$out" != *"still tracks"* ]]; then
+  ok "drift accepts untracked, ignored Memory under the default policy"
 else
-  fail "drift accepts default tracked workspace policy (rc=$rc)"
+  fail "drift accepts untracked, ignored Memory under the default policy (rc=$rc)"
 fi
-python3 - "$VISIBILITY_PROJECT/.asha/config.json" <<'PY'
-import json, pathlib, sys
+set_visibility() {
+  python3 -c 'import json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 config = json.loads(path.read_text())
-config['memory_visibility'] = 'private'
-path.write_text(json.dumps(config) + '\n')
-PY
+config.pop("memory_visibility", None)
+if sys.argv[2]:
+    config["memory_visibility"] = sys.argv[2]
+path.write_text(json.dumps(config) + "\n")' "$VISIBILITY_PROJECT/.asha/config.json" "$1"
+}
+set_visibility tracked
 cp "$VISIBILITY_PROJECT/.gitignore" "$SANDBOX/visibility-ignore-before"
 out="$(cd "$VISIBILITY_PROJECT" && run --target copilot --fix 2>&1)"; rc=$?
 if [[ $rc -eq 1 && "$out" == *"managed_ignore_drift"* ]] \
     && cmp -s "$SANDBOX/visibility-ignore-before" "$VISIBILITY_PROJECT/.gitignore"; then
-  ok "drift --fix flags private policy mismatch without mutating workspace rules"
+  ok "drift --fix flags a visibility policy mismatch without mutating workspace rules"
 else
-  fail "drift --fix flags private policy mismatch without mutating workspace rules (rc=$rc)"
+  fail "drift --fix flags a visibility policy mismatch without mutating workspace rules (rc=$rc)"
 fi
-python3 "$REPO_ROOT/plugins/session/tools/workspace_init.py" doctor \
-  --root "$VISIBILITY_PROJECT" --fix --json >/dev/null
-out="$(cd "$VISIBILITY_PROJECT" && run --target copilot 2>&1)"; rc=$?
-if [[ $rc -eq 0 && "$out" == *"current workspace doctor validates configured memory visibility"* ]] \
-    && git -C "$VISIBILITY_PROJECT" check-ignore --no-index -q Memory/activeContext.md; then
-  ok "drift accepts repaired private workspace policy"
+set_visibility ""
+git -C "$VISIBILITY_PROJECT" add -f Memory/activeContext.md
+index_before="$(git -C "$VISIBILITY_PROJECT" ls-files -s)"
+out="$(cd "$VISIBILITY_PROJECT" && run --target copilot --fix 2>&1)"; rc=$?
+if [[ $rc -eq 0 && "$out" == *"WARN  current project ignores Memory/ but Git still tracks it"* ]] \
+    && [[ "$index_before" == "$(git -C "$VISIBILITY_PROJECT" ls-files -s)" ]]; then
+  ok "drift reports tracked Memory that the rules ignore and leaves the index alone"
 else
-  fail "drift accepts repaired private workspace policy (rc=$rc)"
+  fail "drift reports tracked Memory that the rules ignore and leaves the index alone (rc=$rc)"
 fi
 
 IGNORE_PROJECT="$SANDBOX/ignore-project"

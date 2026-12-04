@@ -2,12 +2,14 @@
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 TOOLS = REPO / "plugins/rp/tools"
@@ -159,11 +161,8 @@ class LookupOrderTests(ModuleCase):
         self.assertEqual((got["path"], got["source"]), (wanted, "fallback"))
         self.assertIn("table/modes/rp.yaml", got["notice"])
 
-    def test_no_manifest_says_where_it_looked(self):
-        got = self.resolve()
-        self.assertEqual((got["path"], got["source"]), (None, "none"))
-        self.assertIn("modes/rp.yaml", got["notice"])
-        self.assertIn(".claude/modes/rp.yaml", got["notice"])
+    def test_no_manifest_is_ordinary_and_has_no_notice(self):
+        self.assertEqual(self.resolve(), {"mode": "rp", "path": None, "source": "none", "notice": None})
 
     def test_the_mode_names_the_file(self):
         wanted = self.p.write("modes/novel-draft.yaml", "a: 1\n")
@@ -258,14 +257,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout),
                          {"mode": "rp", "path": str(wanted), "source": "default", "notice": None})
 
-    def test_fallback_and_none_print_the_notice_once(self):
-        for source in ("none", "fallback"):
+    def test_only_the_fallback_prints_a_notice_once(self):
+        for source, count in (("none", 0), ("fallback", 1)):
             if source == "fallback":
                 self.p.write(".claude/modes/rp.yaml", "a: 1\n")
             done = self.cli("rp")
             self.assertEqual(done.returncode, 0)
             self.assertEqual(json.loads(done.stdout)["source"], source)
-            self.assertEqual(len(notices(done.stderr)), 1)
+            self.assertEqual(len(notices(done.stderr)), count)
 
     def test_refusal_exits_2_with_nothing_on_stdout(self):
         self.p.config({"mode_manifest_dir": "../outside"})
@@ -299,14 +298,15 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gate["review"], "every")
         self.assertEqual(notices(err), [])
 
-    def test_no_manifest_keeps_the_defaults_and_says_so(self):
+    def test_no_manifest_keeps_the_defaults_without_a_notice(self):
         gate, err = self.session_gate()
         self.assertEqual(gate["review"], rp_gate.DEFAULTS["review"])
         self.assertEqual(gate["models"], rp_gate.DEFAULTS["models"])
         self.assertEqual(gate["warnings"], [])
-        self.assertEqual(len(notices(err)), 1)
-        self.assertIn("modes/rp.yaml", notices(err)[0])
-        self.assertIn("defaults apply", notices(err)[0])
+        self.assertEqual(notices(err), [])
+        turn = str(self.p.root / "Work/rp/.gate/turn.md")
+        for argv in (("check", "--turn-file", turn, "--no-log"), ("rotate",), ("pending",)):
+            self.assertEqual(notices(run(*argv, "--project-dir", self.root)[2]), [], argv)
 
     def test_a_tool_folder_manifest_behaves_as_before_apart_from_the_notice(self):
         self.p.write(".claude/modes/rp.yaml", MANIFEST)
@@ -356,6 +356,116 @@ class GateTests(unittest.TestCase):
                               capture_output=True, text=True, cwd=self.p.outside)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["gate"]["review"], "every")
+
+
+@unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root searches and reads anything")
+class UnreadableTests(unittest.TestCase):
+    """A manifest directory that cannot be searched, or a manifest that cannot be read, is refused like any
+    other bad location: typed error, exit 2, no traceback, nothing written."""
+
+    def project(self, *manifests, config=None):
+        self.p = Project(self)
+        self.p.session()
+        if config:
+            self.p.config(config)
+        for rel in manifests:
+            self.p.write(rel, "turnGate:\n  review: every\n")
+        return str(self.p.root)
+
+    def refused(self, locked, *extra, module=True):
+        root = self.p.root
+        turn = str(root / "Work/rp/.gate/turn.md")
+        beat = str(self.p.write("Work/rp/.gate/beat.md", "Sabe stacks the last crate.\n"))
+        files = {x: x.read_bytes() for x in root.rglob("*") if x.is_file()}
+        mode = locked.stat().st_mode
+        locked.chmod(0)
+        try:
+            if module:
+                mm = _load("mode_manifest")
+                with self.assertRaises(mm.ModeManifestError):
+                    mm.resolve(root, "rp")
+                done = subprocess.run([sys.executable, str(TOOLS / "mode_manifest.py"), "rp", "--project-dir",
+                                       str(root)], capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                self.assertIn("ERROR:", done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+            commands = [("session",), ("check", "--turn-file", turn), ("rotate",),
+                        ("ship", "--turn-file", turn, "--append-file", beat), ("brief", "--input-file", beat)]
+            if module:
+                commands += [("pending",), ("settle", "--key", "abc", "--verdict", "clean")]
+            for argv in commands:
+                code, out, err = run(*argv, "--project-dir", str(root), *extra)
+                self.assertEqual((code, out), (2, ""), (argv, err))
+                self.assertIn("ERROR:", err)
+        finally:
+            locked.chmod(mode)
+        self.assertEqual({x: x.read_bytes() for x in root.rglob("*") if x.is_file()}, files)
+
+    def test_a_configured_directory_that_cannot_be_searched(self):
+        self.project("table/rp.yaml", ".claude/modes/rp.yaml", config={"mode_manifest_dir": "table"})
+        self.refused(self.p.root / "table")
+
+    def test_the_default_directory_that_cannot_be_searched(self):
+        self.project("modes/rp.yaml", ".claude/modes/rp.yaml")
+        self.refused(self.p.root / "modes")
+
+    def test_a_fallback_directory_that_cannot_be_searched(self):
+        self.project(".claude/modes/rp.yaml")
+        self.refused(self.p.root / ".claude/modes")
+
+    def test_a_manifest_that_cannot_be_read(self):
+        for rel, config in (("table/rp.yaml", {"mode_manifest_dir": "table"}), ("modes/rp.yaml", None),
+                            (".claude/modes/rp.yaml", None)):
+            with self.subTest(rel=rel):
+                self.project(rel, config=config)
+                self.refused(self.p.root / rel)
+
+    def test_a_named_file_that_cannot_be_read(self):
+        self.project("elsewhere.yaml")
+        named = self.p.root / "elsewhere.yaml"
+        self.refused(named, "--config", str(named), module=False)
+
+    def test_a_named_file_in_a_directory_that_cannot_be_searched(self):
+        self.project("held/rp.yaml")
+        self.refused(self.p.root / "held", "--config", str(self.p.root / "held/rp.yaml"), module=False)
+
+
+CLOSED_LOG = SESSION.replace("---\n", '---\nstatus: closed\nlog_dir: "Work/rp/test/log"\n', 1)
+
+
+class NamedConfigResolutionTests(unittest.TestCase):
+    """--config is loaded once and settles session resolution too: with no live session and a closed log that
+    could rotate, nothing consults the implicit location or its refusals."""
+
+    def setUp(self):
+        self.p = Project(self)
+        self.p.write("Work/rp/rp_session_2026-10-17.md", CLOSED_LOG)
+        self.p.write("Work/markers/rp-active", "")
+        self.p.config({"mode_manifest_dir": "../outside"})
+
+    def commands(self):
+        turn = str(self.p.write("Work/rp/.gate/turn.md", TURN))
+        beat = str(self.p.write("Work/rp/.gate/beat.md", "Sabe stacks the last crate.\n"))
+        return (("rotate", "--start", "--day", "5"), ("check", "--turn-file", turn, "--no-log"),
+                ("ship", "--turn-file", turn, "--append-file", beat, "--no-log"), ("brief", "--input-file", beat))
+
+    def test_the_named_file_serves_resolution_and_the_command(self):
+        explicit = str(self.p.write("elsewhere.yaml", "turnGate:\n  review: every\n"))
+        for argv in self.commands():
+            with self.subTest(command=argv[0]):
+                with mock.patch.object(rp_gate, "load_config", wraps=rp_gate.load_config) as loaded:
+                    _code, _out, err = run(*argv, "--project-dir", str(self.p.root), "--config", explicit)
+                self.assertNotIn("mode_manifest_dir", err)
+                self.assertIn("can still rotate", err)
+                self.assertEqual(loaded.call_count, 1)
+
+    def test_the_named_files_rotation_setting_governs_resolution(self):
+        explicit = str(self.p.write("elsewhere.yaml", "sessionLog:\n  rotation: off\n"))
+        for argv in self.commands():
+            with self.subTest(command=argv[0]):
+                _code, _out, err = run(*argv, "--project-dir", str(self.p.root), "--config", explicit)
+                self.assertNotIn("mode_manifest_dir", err)
+                self.assertNotIn("can still rotate", err)
 
 
 class DocumentationTests(unittest.TestCase):

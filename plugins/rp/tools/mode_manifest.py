@@ -4,20 +4,23 @@
 The project names the directory with "mode_manifest_dir" in its local
 .asha/config.json, relative to the project root; without the key it is modes/.
 A manifest found only in .claude/modes/ is still used, for one release, with a
-notice. A configured location that is absolute, leaves the project or is not a
-directory is refused, never followed. Standard library only.
+notice; a project without a manifest is ordinary. A configured location that is
+absolute, leaves the project or is not a directory is refused, never followed,
+and so is a directory that cannot be searched or a manifest that cannot be read.
+Standard library only.
 
     python3 mode_manifest.py <mode> [--project-dir .]
 
 prints {"mode", "path", "source", "notice"} as JSON: source is configured,
-default, fallback or none (path null). A notice also goes to stderr. Exit 2
-when refused.
+default, fallback or none (path null). The fallback's notice also goes to
+stderr. Exit 2 when refused.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -29,7 +32,27 @@ MODE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 class ModeManifestError(ValueError):
-    """The mode name, the configured directory or the configuration naming it is refused."""
+    """The mode name, the configured directory, the configuration naming it or the manifest is refused."""
+
+
+def _is_file(path: Path) -> bool:
+    """Whether a file is there. A directory that cannot be searched is refused, not read as empty."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise ModeManifestError(f"cannot look for {path}: {exc.strerror}") from None
+
+
+def read(path: Path) -> str:
+    """A manifest's text, "" where there is no such file; one that cannot be read is refused."""
+    if not _is_file(path):
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ModeManifestError(f"cannot read {path}: {exc.strerror}") from None
 
 
 def _leaves(path: Path, root: Path) -> bool:
@@ -86,18 +109,17 @@ def resolve(project, mode: str) -> dict:
     wanted = (Path(configured or DEFAULT_DIR) / f"{mode}.yaml").as_posix()
     fallback = f"{FALLBACK_DIR}/{mode}.yaml"
     found = {"mode": mode, "path": None, "source": "none", "notice": None}
-    if (project / wanted).is_file():
+    if _is_file(project / wanted):
         if _leaves(project / wanted, project):
             raise ModeManifestError(f"{wanted} resolves outside the project; it is not followed")
+        read(project / wanted)  # one that cannot be read is refused here, before a command writes anything
         found.update(path=project / wanted, source="default" if configured is None else "configured")
-    elif (project / fallback).is_file():
+    elif _is_file(project / fallback):
+        read(project / fallback)
         found.update(path=project / fallback, source="fallback", notice=(
             f"reading the {mode} mode manifest from {fallback}, a fallback kept for one release. Move it to "
             f'{wanted}, or set "{CONFIG_KEY}" in {CONFIG_FILE} to another directory, relative to the project '
             "root, and move it there."))
-    else:
-        looked = " and ".join(dict.fromkeys((wanted, fallback)))
-        found["notice"] = f"no {mode} mode manifest: looked for {looked}."
     return found
 
 

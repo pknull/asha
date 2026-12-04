@@ -277,7 +277,7 @@ class PublishedMemoryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertTrue(ignore.read_text().endswith(
                 "# Asha Memory v2 recovery (managed)\n"
-                ".asha/\n/Work/memory-migration/\n/Work/session-state/\n"
+                ".asha/\n/Memory/\n/Work/memory-migration/\n/Work/session-state/\n"
                 "# Asha Control private context (managed)\n"
                 "/.asha/control-task.json\n"
                 "/.asha/result.json\n/.asha/outbox/\n"
@@ -294,8 +294,8 @@ class PublishedMemoryTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
             staged = subprocess.run(["git", "-C", str(root), "ls-files"], check=True,
                                     capture_output=True, text=True).stdout.splitlines()
-            self.assertIn("Memory/activeContext.md", staged)
-            self.assertEqual([], [x for x in staged if x.startswith(".asha/")])
+            self.assertIn(".gitignore", staged)
+            self.assertEqual([], [x for x in staged if x.startswith((".asha/", "Memory/"))])
 
     def test_initialize_removes_old_reincludes_and_leaves_every_other_byte(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -321,11 +321,66 @@ class PublishedMemoryTests(unittest.TestCase):
                 self.assertEqual("mine\n" + current, memory_v2.managed_ignore_text("mine\n" + former + tail))
         self.assertEqual(current, memory_v2.managed_ignore_text(current))
 
+    def test_only_explicit_tracked_leaves_memory_out_of_the_managed_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            memory_v2.initialize(root)
+            ignore, config = root / ".gitignore", root / ".asha/config.json"
+            default = ignore.read_text()
+            self.assertIn("\n/Memory/\n", default)
+            settings = json.loads(config.read_text())
+            for value, ignored in (("tracked", False), ("private", True), ("trakced", True), ("tracked", False),
+                                   (None, True)):
+                with self.subTest(value=value):
+                    settings.pop("memory_visibility", None)
+                    if value is not None:
+                        settings["memory_visibility"] = value
+                    config.write_text(json.dumps(settings))
+                    memory_v2.initialize(root)
+                    self.assertEqual(1, ignore.read_text().count(memory_v2.IGNORE_MARKER))
+                    self.assertEqual(ignored, "/Memory/" in ignore.read_text().splitlines())
+                    probe = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "-q",
+                                            "Memory/activeContext.md"], check=False)
+                    self.assertEqual(0 if ignored else 1, probe.returncode)
+            self.assertEqual(default, ignore.read_text())
+
+    def test_the_block_without_the_memory_rule_is_upgraded_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            earlier = memory_v2.managed_ignore_text("").replace("/Memory/\n", "")
+            (root / ".gitignore").write_text("mine\n" + earlier)
+            memory_v2.initialize(root)
+            self.assertEqual("mine\n" + memory_v2.managed_ignore_text(""), (root / ".gitignore").read_text())
+
+    def test_status_reports_tracked_memory_that_the_rules_ignore_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args):
+                return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                                      text=True).stdout
+
+            git("init", "-q")
+            memory_v2.initialize(root)
+            self.assertEqual([], memory_v2.status(root)["tracked_while_ignored"])
+            git("add", "-f", "Memory/decisions.md")
+            index, ignore = git("ls-files", "-s"), (root / ".gitignore").read_bytes()
+            self.assertEqual(["decisions.md"], memory_v2.status(root)["tracked_while_ignored"])
+            memory_v2.initialize(root)
+            self.assertEqual(index, git("ls-files", "-s"))
+            self.assertEqual(ignore, (root / ".gitignore").read_bytes())
+
+    def test_status_outside_git_reports_nothing_tracked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            memory_v2.initialize(Path(tmp))
+            self.assertEqual([], memory_v2.status(Path(tmp))["tracked_while_ignored"])
+
     def test_legacy_control_suffix_upgrade_preserves_user_bytes_and_is_idempotent(self):
         from control_task_marker import CONTROL_IGNORE_BLOCK, LEGACY_CONTROL_IGNORE_BLOCK
         former = (f"{memory_v2.IGNORE_MARKER}\n{memory_v2.MIGRATION_IGNORE_RULE}\n"
                   f"{memory_v2.IGNORE_RULE}\n")
-        memory = (f"{memory_v2.IGNORE_MARKER}\n.asha/\n{memory_v2.MIGRATION_IGNORE_RULE}\n"
+        memory = (f"{memory_v2.IGNORE_MARKER}\n.asha/\n/Memory/\n{memory_v2.MIGRATION_IGNORE_RULE}\n"
                   f"{memory_v2.IGNORE_RULE}\n")
         for old_suffix in (LEGACY_CONTROL_IGNORE_BLOCK, former + LEGACY_CONTROL_IGNORE_BLOCK):
             with self.subTest(old_suffix=old_suffix), tempfile.TemporaryDirectory() as tmp:

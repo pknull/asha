@@ -380,6 +380,13 @@ def build_status(start: Optional[Path] = None) -> dict:
                  f"declared repository {rel} exists but is not a git "
                  f"worktree")
 
+    operational_rel = str(manifest.get("memory", {}).get("operational_root") or "Memory")
+    operational = _contained(ws_root / operational_rel, ws_root)
+    if operational is not None:
+        tracked = memory_v2.tracked_while_ignored(operational)
+        if tracked:
+            warn("memory_tracked_while_ignored", memory_v2.tracked_while_ignored_message(tracked))
+
     report["active_repository"] = _active_repository(
         ws_root, repos, start_path
     )

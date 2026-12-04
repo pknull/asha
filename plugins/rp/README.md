@@ -109,15 +109,18 @@ clone.
 2. Else `.claude/modes/<mode>.yaml`, a fallback kept for one release. It is
    read as before, and each command prints one `NOTICE:` line on stderr saying
    where to move it and how to set the key.
-3. Else there is no manifest: the gate's defaults apply, and the notice says so.
+3. Else there is no manifest. That is ordinary: the gate's defaults apply, and
+   nothing is printed.
 
 A configured value that is absolute, contains `..`, resolves outside the
 project (a link included) or is not a directory is refused: the gate command
 prints an `ERROR:` line, exits 2 and writes nothing, rather than reading
 another manifest. A manifest in the configured or default directory that links
-outside the project, and an `.asha/config.json` that is not a JSON object, are
-refused the same way. `--config <file>` names a manifest directly and does no
-lookup.
+outside the project, a manifest directory that cannot be searched, a manifest
+that cannot be read, and an `.asha/config.json` that is not a JSON object are
+refused the same way. `--config <file>` names a manifest directly: it is read
+once, for session resolution too, and no lookup is done. A named file that
+cannot be read is refused likewise.
 
 ## Canon layout — the nouns stay in the project
 

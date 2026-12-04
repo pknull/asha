@@ -1,6 +1,6 @@
 ---
 name: session-save
-description: "Publish compact Memory v2 from live context, validate, commit, and push"
+description: "Publish compact Memory v2 from live context and validate; commit and push only where Git tracks Memory"
 argument-hint: "[--scope repo|workspace|none] [--no-push] [commit message]"
 allowed-tools: ["Bash", "Read", "Write"]
 ---
@@ -74,7 +74,9 @@ compare-and-swap and no Git seam; see `docs/session-hub.md`.
 5. Inspect and show the resulting change. For effective scope `none`, use only
    the exact before/after Memory hashes and changed-path list emitted by
    `save_none.py`; do not invoke `git diff`, Git discovery, staging, commit, or
-   push. For `repo` or `workspace`, show the Git diff. Run relevant verification
+   push. For `repo` or `workspace`, show the Git diff; where Git ignores Memory
+   there is none, so show the receipt's `changed` list and `before`/`after`
+   hashes. Run relevant verification
    for code/config changed during the session. Correct and republish stale,
    vague, or unverifiable drafts.
 6. Subject to silence, a save may author learning proposals. In a Control
@@ -108,9 +110,10 @@ compare-and-swap and no Git seam; see `docs/session-hub.md`.
 
    A learning activates only after three distinct session ids across two
    project ids. This is a user-controlled corroboration heuristic over local
-   save evidence, not a security boundary. Candidates are not SessionStart
-   instructions. A learning proposal failure is non-fatal after publication:
-   report it and continue to diff, commit, and push.
+   save evidence, not a security boundary: a second clone of one project has its
+   own project id and counts as a second project. Candidates are not
+   SessionStart instructions. A learning proposal failure is non-fatal after
+   publication: report it and continue to the diff and the Git step.
 
    Once the store carries the OKF marker, run the strict bundle gate after the
    learning writes and report its verdict beside the Memory result. Exit 1 is
@@ -128,20 +131,41 @@ compare-and-swap and no Git seam; see `docs/session-hub.md`.
        || echo "learnings indexes are stale (a derived write failed earlier); the next learning save rebuilds them" >&2
    fi
    ```
-7. Unless the **effective** scope is `none`, stage only the selected plane's
-   `Memory/activeContext.md` and `Memory/decisions.md`, then commit. Do not
-   stage unrelated work:
+7. Unless the **effective** scope is `none`, run the Git step below, exactly as
+   written, for the selected plane. Set `NO_PUSH=1` for `--no-push`. It asks
+   `git check-ignore` about each of the two files; that reports a file only when
+   it is ignored **and** untracked. Memory is ignored by default, and then the
+   save is complete once published: **no commit and no push**, the step prints
+   one line saying so, and the save succeeds. Report that line; never force the
+   files in with `git add -f`. A file that Git still tracks (whatever the ignore
+   rules say), or does not ignore, is staged, committed, and pushed through the
+   durable push path unless `--no-push`. Only the plane's `activeContext.md` and
+   `decisions.md` are staged; do not stage unrelated work:
 
    ```bash
-   git -C "$COMMIT_REPO" add -- "$MEMORY_REL/activeContext.md" "$MEMORY_REL/decisions.md"
-   git -C "$COMMIT_REPO" commit -m "Session save: ${MESSAGE:-$(date -u '+%Y-%m-%d %H:%M UTC')}"
-   ```
-
-8. Unless the effective scope is `none` or `--no-push`, publish the commit through the durable
-   push path:
-
-   ```bash
-   python3 "$TOOLS/push_retry.py" ensure --project-dir "$COMMIT_REPO"
+   MEMORY_STAGE=()
+   for NAME in activeContext.md decisions.md; do
+     FILE="${MEMORY_REL:+$MEMORY_REL/}$NAME"
+     rc=0; git -C "$COMMIT_REPO" check-ignore -q -- "$FILE" || rc=$?
+     case "$rc" in
+       0) ;;                          # ignored and untracked: it stays local
+       1) MEMORY_STAGE+=("$FILE") ;;  # tracked (whatever the ignore rules say), or not ignored
+       *) exit "$rc" ;;               # Git could not answer
+     esac
+   done
+   if [ "${#MEMORY_STAGE[@]}" -eq 0 ]; then
+     echo "Memory saved; Git ignores it here, so no commit and no push."
+   else
+     for FILE in "${MEMORY_STAGE[@]}"; do
+       if git -C "$COMMIT_REPO" ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
+         git -C "$COMMIT_REPO" add -u -- "$FILE" || exit  # plain add fails on a tracked file under an ignore rule
+       else
+         git -C "$COMMIT_REPO" add -- "$FILE" || exit
+       fi
+     done
+     git -C "$COMMIT_REPO" commit -m "Session save: ${MESSAGE:-$(date -u '+%Y-%m-%d %H:%M UTC')}" || exit
+     [ -n "${NO_PUSH:-}" ] || python3 "$TOOLS/push_retry.py" ensure --project-dir "$COMMIT_REPO"
+   fi
    ```
 
 ## Control publication record

@@ -63,6 +63,8 @@ MIGRATION_IGNORE_RULE = "/Work/memory-migration/"
 IGNORE_MARKER = "# Asha Memory v2 recovery (managed)"
 # .asha/ is a tool folder: ignored whole, never committed.
 ASHA_IGNORE_RULE = ".asha/"
+# Root Memory/ is local working memory: ignored unless the config says "memory_visibility": "tracked".
+MEMORY_IGNORE_RULE = "/Memory/"
 _ASHA_REINCLUDE = re.compile(r"!(?:/|\*\*/)*\.asha(?:/|\s*$)")
 
 
@@ -484,13 +486,15 @@ def require_v2_config(project_dir: Path) -> dict[str, Any]:
 def _ensure_ignore(project_dir: Path) -> None:
     path = secure_path(project_dir, ".gitignore", create_parents=True)
     existing = path.read_bytes().decode("utf-8") if path.exists() else ""
-    desired = managed_ignore_text(existing)
+    tracked = read_project_config(project_dir).get("memory_visibility") == "tracked"
+    desired = managed_ignore_text(existing, tracked=tracked)
     if existing != desired:
         atomic_write(path, desired)
 
     git_dir = project_dir / ".git"
     if git_dir.exists():
         probes = (".asha/config.json",
+                  *(() if tracked else ("Memory/activeContext.md",)),
                   "Work/session-state/.asha-ignore-probe.json",
                   "Work/memory-migration/.asha-ignore-probe.json",
                   *(rule[1:] for rule in CONTROL_IGNORE_RULES))
@@ -517,16 +521,19 @@ def without_asha_reincludes(text: str) -> str:
     return "".join(line for line in ended if not is_asha_reinclude(line.rstrip("\n")))
 
 
-def managed_ignore_text(existing: str) -> str:
+def managed_ignore_text(existing: str, tracked: bool = False) -> str:
     existing = without_asha_reincludes(existing)
     former = f"{IGNORE_MARKER}\n{MIGRATION_IGNORE_RULE}\n{IGNORE_RULE}\n"  # before .asha/ was ignored whole
-    memory = f"{IGNORE_MARKER}\n{ASHA_IGNORE_RULE}\n{MIGRATION_IGNORE_RULE}\n{IGNORE_RULE}\n"
+    shared = f"{IGNORE_MARKER}\n{ASHA_IGNORE_RULE}\n{MIGRATION_IGNORE_RULE}\n{IGNORE_RULE}\n"  # Memory tracked
+    private = (f"{IGNORE_MARKER}\n{ASHA_IGNORE_RULE}\n{MEMORY_IGNORE_RULE}\n"
+               f"{MIGRATION_IGNORE_RULE}\n{IGNORE_RULE}\n")
+    memory = shared if tracked else private
     managed = memory + CONTROL_IGNORE_BLOCK
     if existing.endswith(managed):
         return existing
     # A managed block that ends the file, whole or from an earlier release, is replaced where it stands.
     suffixes = [block + control for control in (CONTROL_IGNORE_BLOCK, LEGACY_CONTROL_IGNORE_BLOCK, "")
-                for block in (memory, former)] + [LEGACY_CONTROL_IGNORE_BLOCK]
+                for block in (private, shared, former)] + [LEGACY_CONTROL_IGNORE_BLOCK]
     for suffix in suffixes:
         if existing == suffix or existing.endswith("\n" + suffix):
             return existing[:-len(suffix)] + managed
@@ -1008,6 +1015,26 @@ def initialize(project_dir: Path) -> str:
     return project_id
 
 
+def tracked_while_ignored(memory_dir: Path) -> list[str]:
+    """Files in the Memory directory that Git tracks although its ignore rules ignore them. Reads only;
+    empty outside Git."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(memory_dir), "ls-files", "-z", "--cached", "--ignored", "--exclude-standard",
+             "--", "."], capture_output=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    return sorted(name for name in result.stdout.decode("utf-8", "replace").split("\0") if name)
+
+
+def tracked_while_ignored_message(names: list[str]) -> str:
+    shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return (f"Git ignores Memory here but still tracks: {shown}. Nothing was changed; "
+            "removing them from the index is a separate step you take yourself.")
+
+
 def status(project_dir: Path) -> dict[str, Any]:
     root = secure_project_root(project_dir)
     config = require_v2_config(root)
@@ -1020,6 +1047,7 @@ def status(project_dir: Path) -> dict[str, Any]:
         "decisions_bytes": len(decisions.encode("utf-8")),
         "silenced": silenced,
         "rp_active": secure_path(root, "Work/markers/rp-active").exists(),
+        "tracked_while_ignored": tracked_while_ignored(root / "Memory"),
     }
 
 
