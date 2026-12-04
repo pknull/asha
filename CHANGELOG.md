@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased — image 2.3.0: headshots from a reference photo
+
+- New `image-headshot` skill (`plugins/image/skills/headshot/`): professional
+  headshots made from someone's photo that keep their face, age and
+  proportions unchanged. It is a brief and a set of checks, not a backend:
+  generation runs on a harness's own image tool when that tool takes an input
+  image, or on a fal edit model through `image-fal` and its price gate. Local
+  ComfyUI is ruled out because its workflows cannot keep a face.
+- An identity block and identity constraints shared by every style, four
+  per-job slots (`{subject}`, `{keep}`, `{expression}`, `{wardrobe}`) so no
+  person is written into the skill, and one file per look under
+  `references/`. The first is `editorial-mono.md`: a high-contrast
+  black-and-white studio portrait, one large softbox, a graduated grey
+  backdrop, a dark crew-neck, 4:5 vertical. It describes the look instead of
+  naming a photographer or publication.
+- Each result is checked against the reference photo: identity, AI-portrait
+  tells, the style's own checks and the pixel aspect ratio. Only a failure a
+  viewer would notice (not recognisably the subject, or an AI tell) sends a
+  result back; the rest are reported as notes. Two to four candidates go in
+  one job, since identity drift is the usual failure; on a paid route a
+  regeneration needs its own go-ahead. An upload to fal makes the photo
+  readable by URL, so the skill asks first.
+- Tried live on Codex 0.172.0's built-in image tool, which takes a local
+  reference photo as input; both candidates kept the subject recognisable.
+- `tests/python/test_image_headshot.py` guards the route rule, the
+  style-file section contract, that every slot is defined, and that no
+  gendered subject or host path is written into the skill. Reinstall a target
+  to pick up the new skill.
+
 ## Unreleased — code 1.8.0: game UX designer agent
 
 - New agent `game-ux-designer`: a read-only seat for a panel or design review of

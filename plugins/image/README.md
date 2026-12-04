@@ -1,10 +1,11 @@
 # Image Plugin
 
-**Version**: 2.2.0
+**Version**: 2.3.0
 
 Image and asset generation with two backends, local Stable Diffusion through
 ComfyUI workflows and hosted generation through fal.ai, plus the tool layer for
-driving Blender from scripts and the craft layer for building 3D assets.
+driving Blender from scripts, the craft layer for building 3D assets, and
+headshot briefs for any image route that takes a reference photo.
 
 ## When to use it
 
@@ -31,11 +32,16 @@ to the craft skill (`image-3d-craft`), which loads `image-blender` for the
 mechanics; installing Blender belongs to the packages layer, and a project's
 style to that project's own documents.
 
+Headshots (`image-headshot`) are a brief and a set of checks, not a backend:
+the skill says what a portrait made from someone's photo must keep and how to
+judge a result, then runs on a harness's own image tool or a fal edit model
+through `image-fal`, whichever can take the reference photo.
+
 ## Invocation by harness
 
 The plugin has no command or agent. Ask for the task naturally or name the
-skill (`image-generation`, `image-fal`, `image-blender` or `image-3d-craft`) on
-Claude, Codex, Copilot, or OpenCode.
+skill (`image-generation`, `image-fal`, `image-blender`, `image-3d-craft` or
+`image-headshot`) on Claude, Codex, Copilot, OpenCode or Pi.
 
 ```text
 Use image-generation to turn this scene into an SDXL prompt and negative prompt.
@@ -47,6 +53,7 @@ Use image-blender to render scene.blend headless on the GPU and show which devic
 Use image-blender to export the selected objects of scene.blend to GLB and check the file.
 Use image-3d-craft to set a texel density and polycount budget for this prop at a 5 m camera.
 Use image-3d-craft to check crate.blend for floating and penetrating parts before export.
+Use image-headshot to make an editorial black-and-white headshot from me.jpg.
 ```
 
 ## Skills
@@ -118,6 +125,27 @@ Skill contents:
 - `skills/3d-craft/references/` — `modelling.md`, `uvs.md`, `materials.md`, `lighting-baking.md`, `budgets.md`, `godot.md`
 - `skills/3d-craft/scripts/godot_report.gd` — Godot report on imported scenes: surfaces, LODs, vertex colours, UV2, materials, collision, bounds
 
+### headshot (installs as `image-headshot`)
+
+Professional headshots from a reference photo, in a chosen style, that keep the
+subject's face, age and proportions unchanged. The skill holds the brief and
+the checks; generation goes through any route that takes an input image (a
+harness's own image tool, or a fal edit model through `image-fal` and its price
+gate), never local text-to-image, which cannot keep a face.
+
+- Inputs: one to three reference photos of someone who agreed to it, and
+  per-job subject notes (`{subject}`, `{keep}`, `{expression}`, `{wardrobe}`)
+  that never enter the skill.
+- An identity block and identity constraints shared by every style, and one
+  file per look.
+- Every result is checked against the reference before it is shown: identity,
+  AI-portrait tells, the style's own checks, and the pixel aspect ratio.
+
+Skill contents:
+
+- `skills/headshot/SKILL.md` — inputs, route choice, prompt assembly, candidates and cost, checks, report
+- `skills/headshot/references/editorial-mono.md` — high-contrast black-and-white studio portrait, 4:5 (the default style)
+
 ## Installation
 
 ```bash
@@ -135,7 +163,8 @@ for finished-quality assets, 3D models, rigs, audio or video. `image-blender`
 triggers on Blender, bpy, headless renders, .blend files, Cycles devices and
 glTF or FBX export. `image-3d-craft` triggers on topology, UV unwrapping, texel
 density, PBR materials, lighting an asset, baking, LODs, polycount budgets and
-preparing an asset for a game engine.
+preparing an asset for a game engine. `image-headshot` triggers on a headshot,
+profile photo or studio portrait made from someone's photo.
 
 ```text
 Design a prompt for: ethereal forest scene with bioluminescent mushrooms
@@ -148,6 +177,7 @@ assumptions rather than inventing a locally installed model or node.
 
 ## Version History
 
+- **2.3.0**: Added the `headshot` skill (`image-headshot`): identity-preserving headshots from a reference photo on any image route that takes one, with an editorial monochrome style
 - **2.2.0**: Added the `blender` skill (`image-blender`), the tool layer for scripting Blender 5.2 LTS headless, and the `3d-craft` skill (`image-3d-craft`), the craft layer for game 3D assets
 - **2.1.0**: Added the `fal` skill (`image-fal`) for paid hosted fal.ai generation, with the local-first routing rule and a per-job price gate
 - **2.0.0**: Converted `image-engineer` agent to `generation` skill (`image-generation`); moved generator templates into the skill directory
