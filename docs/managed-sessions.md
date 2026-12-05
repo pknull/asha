@@ -173,10 +173,11 @@ labels omits `--basis`; a session caller must pass `--basis own|keeper`.
 300 characters, other than `Operator decision`. `keeper` relays the owner's
 decision. An own-basis allow must pass the precise
 [request and path checks](session-hub.md#native-permission-decisions): known
-Claude file tools or Bash, or a Codex command approval, with clean canonical
-in-project paths. Protected files and directories, screenshot retry reads,
-Codex file changes, permission grants and network amendments need the owner.
-A refusal leaves the request pending. On Claude, a denial does not fail the
+Claude file tools or Bash, or a Codex command approval or file change, with
+clean canonical in-project paths. Protected files and directories, screenshot
+retry reads, terminal input, permission grants and network access or amendments
+need the owner. A refusal names the rule that matched and leaves the request
+pending; a Codex request's question opens with the same verdict. On Claude, a denial does not fail the
 job's turn; the row notes it ([Denied calls](session-hub.md#status-and-input)).
 The check is not a security boundary against the local user: labels come from
 the environment. It cannot judge shell effects; for Bash and Codex command
@@ -505,17 +506,40 @@ picker presents each question and returns the entered answers on the same native
 request. Answers do not enqueue another model turn. Native command decisions
 reuse `session permission`; grants never create future command rules. Permission
 profile grants retain the exact requested profile and expire at the end of the
-native turn. File approvals require retained exact changes and an operator or
-relayed owner decision; own-basis allows are refused because later patch
-notifications can change what runs without updating the stored item. Session
-root grants are refused. Command approvals require the provider to disclose
+native turn. File approvals require a retained full file item. Own-basis
+approval also requires all paths to be in project (#12). A changed patch
+update before review invalidates the cached item until a full item arrives.
+A changed file item or patch update
+that differs from the reviewed changes withdraws the pending request and fails
+the turn. Session root grants are refused. Command approvals require the provider to disclose
 the exact command and working directory. Review data is bounded at 256 KiB
 per request, 4 MiB per turn and 128 requests; the separate file-item cache
-holds up to 2 MiB. Larger ordinary patches still emit tool progress, but
-approval requires complete retained review bytes. Native nonblocking
+holds up to 2 MiB. Larger ordinary patches still emit tool progress. A file
+approval without retained review data is refused. Native nonblocking
 questions and secret inputs are explicitly unsupported by this per-turn
 transport. A successful turn/start response proves input acknowledgement
 only; it is not a consumption or completion receipt.
+
+A structured Codex utility keeps the user's native subagents (#6). Control
+follows a subagent thread once its own session names it: a `thread/started`
+whose `parentThreadId` (or spawn source) is the session's thread or a followed
+subagent, a `collabAgentToolCall` it sent, or a `subAgentActivity` item. Up to
+64 subagent threads are followed per turn; one more fails the turn by name.
+A followed subagent's output and terminal status belong to its own turn. Its
+turn start and end appear as `subagent` progress, and its tool calls as
+`collabAgentToolCall` tool events. A child request must match that child's
+observed active turn. Control stops the session turn if a child request arrives
+without that binding. The question names the child thread. A matching child
+turn end withdraws its pending requests. The session turn end withdraws any
+remaining child requests and ignores later child frames. A frame from any other thread
+still fails the turn ("Codex frame belongs to another thread"). Tracked Asha
+launches, which disable native agents, still refuse native delegation.
+
+One Codex record may be up to 16 MiB, since a completed command item carries
+its whole output on one line; a longer record stops the turn with "Codex sent
+one record larger than 16 MiB". Other harnesses keep the 1 MiB record limit.
+A failed structured turn's row reads `Turn failed (CATEGORY): REASON` from its
+recovery record, rather than only `failed`.
 
 Copilot and OpenCode managed adapters remain explicitly unavailable. Existing
 interactive and worker paths remain available. Live historical-state cutover

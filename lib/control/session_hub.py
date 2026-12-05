@@ -788,6 +788,10 @@ class Hub:
                 row['reason'] = row['result'] or 'Native turn completed'
             else:
                 row['reason'] = row.get('question') or state.get('state', 'unknown')
+                recovery = row.get('recovery') or {}
+                if not row.get('question') and state.get('state') == 'failed' and recovery.get('reason'):
+                    # #6: the row said only "failed"; the recorded cause names what to inspect.
+                    row['reason'] = f"Turn failed ({recovery.get('category', 'unknown')}): {recovery['reason']}"
             if row.get('runtime_warning') and row['pending_messages']:
                 row['reason'] = row['runtime_warning']
             row['capabilities'] = {'attach': 'conversation-view', 'send': 'turn-boundary', 'permissions': 'native',

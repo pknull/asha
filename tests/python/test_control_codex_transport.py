@@ -60,3 +60,40 @@ assert sys.stdin.read()==''
         with self.assertRaises(StoreError):
             list(transport.events("x" * (256 * 1024 + 1)))
         self.assertTrue(transport.input_not_submitted)
+
+    HANDSHAKE = '''
+def read(): return json.loads(sys.stdin.readline())
+def send(frame): print(json.dumps(frame),flush=True)
+init=read()
+send({'id':init['id'],'result':{'userAgent':'fake'}})
+read()
+start=read()
+send({'id':start['id'],'result':{'thread':{'id':'native-1'},'cwd':start['params']['cwd'],
+ 'approvalPolicy':'untrusted','approvalsReviewer':'user','sandbox':{'type':'workspaceWrite','networkAccess':False}}})
+turn=read()
+send({'id':turn['id'],'result':{'turn':{'id':'turn-1','status':'inProgress','items':[]}}})
+'''
+
+    def test_command_record_over_one_mebibyte_is_tolerated(self):
+        # #6: a review turn failed with "provider stream record exceeds limit"
+        # after ordinary commands; a completed command item carries its whole
+        # aggregated output on one line.
+        events, _ = self.run_fixture(self.HANDSHAKE + '''
+output='line of output\\n'*(3*1024*1024//15)
+send({'method':'item/completed','params':{'threadId':'native-1','turnId':'turn-1','item':{
+ 'id':'cmd-1','type':'commandExecution','command':'git diff','status':'completed','exitCode':0,'aggregatedOutput':output}}})
+send({'method':'turn/completed','params':{'threadId':'native-1','turn':{'id':'turn-1','status':'completed','items':[]}}})
+sys.stdin.read()
+''')
+        tool = [payload for kind, payload in events if kind == 'tool'][-1]
+        self.assertEqual((tool['tool_id'], tool['output_truncated'], len(tool['output'])), ('cmd-1', True, 16000))
+        self.assertEqual(events[-1][0], 'completed')
+
+    def test_record_over_the_codex_limit_names_the_limit(self):
+        from lib.control.session_harness import CODEX_RECORD_LIMIT
+        with self.assertRaisesRegex(StoreError, f'^Codex sent one record larger than {CODEX_RECORD_LIMIT // (1024 * 1024)} MiB'):
+            self.run_fixture(self.HANDSHAKE + f'''
+sys.stdout.write('{{"method":"item/completed","params":{{"pad":"' + 'x'*({CODEX_RECORD_LIMIT}+1) + '"}}}}\\n')
+sys.stdout.flush()
+sys.stdin.read()
+''')

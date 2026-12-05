@@ -59,6 +59,7 @@ class CodexNativeTests(unittest.TestCase):
                               **(params or {})}}
         if changes is not None:
             payload['item'] = {'id': 'tool-1', 'type': 'fileChange', 'changes': changes}
+            payload['file_changes_complete'] = True
         # Missing cwd/empty changes cannot be opened through describe(). Seed a
         # retained snapshot to exercise the decision boundary independently.
         admission = copy.deepcopy(payload)
@@ -122,16 +123,150 @@ class CodexNativeTests(unittest.TestCase):
         self.policy_case('item/commandExecution/requestApproval', params={'cwd': None}, retained=True)
 
     def test_chair_own_command_parameter_allowlist(self):
-        for key in ('networkApprovalContext', 'proposedNetworkPolicyAmendments',
-                    'proposedExecpolicyAmendment', 'additionalPermissions', 'grantRoot',
-                    'environmentId', 'inventedPermission', 'type'):
+        # #12: Codex 0.172.0 sends availableDecisions, environmentId and
+        # proposedExecpolicyAmendment on every command approval. The reply is
+        # one plain accept, never an amendment, so those three are metadata.
+        for key in ('additionalPermissions', 'grantRoot', 'inventedPermission', 'type'):
             for value in ({'scope': 'expanded'}, False, None):
                 with self.subTest(key=key, value=value):
                     self.policy_case('item/commandExecution/requestApproval',
                                      params={key: value}, allowed=value is None)
+        for key, value, allowed in (
+                ('networkApprovalContext', None, True),
+                ('networkApprovalContext', {'host': 'example.invalid', 'protocol': 'https'}, False),
+                ('networkApprovalContext', False, False),
+                ('proposedNetworkPolicyAmendments', None, True), ('proposedNetworkPolicyAmendments', [], True),
+                ('proposedNetworkPolicyAmendments', [{'host': 'example.invalid', 'action': 'allow'}], False),
+                ('proposedNetworkPolicyAmendments', {'scope': 'expanded'}, False),
+                ('proposedExecpolicyAmendment', None, True), ('proposedExecpolicyAmendment', ['make', 'check'], True),
+                ('proposedExecpolicyAmendment', {'scope': 'expanded'}, False),
+                ('proposedExecpolicyAmendment', [7], False),
+                ('environmentId', None, True), ('environmentId', 'local', True),
+                ('environmentId', 'cloud-box', False), ('environmentId', False, False),
+                ('availableDecisions', None, True),
+                ('availableDecisions', ['accept', {'acceptWithExecpolicyAmendment': {
+                    'execpolicy_amendment': ['make', 'check']}}, 'cancel'], True),
+                ('availableDecisions', ['decline', 'cancel'], False), ('availableDecisions', 'accept', False)):
+            with self.subTest(key=key, value=value):
+                self.policy_case('item/commandExecution/requestApproval', params={key: value}, allowed=allowed)
         self.policy_case('item/commandExecution/requestApproval', params={
             'approvalId': 'approval-note', 'commandActions': [{'type': 'unknown', 'command': 'inspect notes'}],
             'reason': 'Inspect local notes', 'kind': 'command'}, allowed=True)
+
+    def recorded_command(self, **changes):
+        """A command approval shaped as Codex 0.172.0 sent one (invented command and paths)."""
+        command = "/usr/bin/zsh -lc 'python3 tests/run_suite.py --home local/test-home'"
+        return {'availableDecisions': ['accept', {'acceptWithExecpolicyAmendment': {
+                    'execpolicy_amendment': ['/usr/bin/zsh', '-lc', 'python3 tests/run_suite.py']}}, 'cancel'],
+                'command': command, 'commandActions': [{'command': command, 'type': 'unknown'}],
+                'cwd': str(self.root), 'environmentId': 'local', 'itemId': 'exec-1', 'kind': 'command',
+                'proposedExecpolicyAmendment': ['/usr/bin/zsh', '-lc', 'python3 tests/run_suite.py'],
+                'reason': 'Run the project suite with a throwaway HOME inside the workspace?', **changes}
+
+    def test_chair_own_allows_recorded_0_172_in_project_command_and_file_add(self):
+        self.policy_case('item/commandExecution/requestApproval', params=self.recorded_command(), allowed=True)
+        (self.root / 'Work').mkdir()
+        self.policy_case('item/fileChange/requestApproval', params={'grantRoot': None, 'reason': None},
+                         changes=[{'path': str(self.root / 'Work' / 'evidence' / 'run.py'), 'kind': {'type': 'add'},
+                                   'diff': '"""Invented helper."""\n'}], allowed=True)
+
+    def own_refusal(self, request):
+        own = dict(profile='chair', harness='codex', session_id='review', basis='own', reason='Reviewed operation')
+        with self.assertRaises(StoreError) as caught:
+            self.native.decide(request['request_id'], 'allow', expected_digest=request['digest'], **own)
+        return str(caught.exception)
+
+    def test_owner_only_requests_name_the_rule_in_refusal_and_question(self):
+        (self.root / 'escape').symlink_to(self.root.parent, target_is_directory=True)
+        cases = (
+            ('item/commandExecution/requestApproval', self.recorded_command(
+                networkApprovalContext={'host': 'api.example.invalid', 'protocol': 'https'}),
+             None, 'network access to api.example.invalid'),
+            ('item/commandExecution/requestApproval', self.recorded_command(
+                proposedNetworkPolicyAmendments=[{'host': 'example.invalid', 'action': 'allow'}]), None, 'network'),
+            ('item/commandExecution/requestApproval', self.recorded_command(environmentId='cloud-box'), None,
+             'environment "cloud-box"'),
+            ('item/commandExecution/requestApproval', self.recorded_command(cwd=str(self.root.parent)), None,
+             'outside the project'),
+            ('item/commandExecution/requestApproval', self.recorded_command(kind='writeStdin'), None,
+             'input to a running terminal'),
+            ('item/commandExecution/requestApproval', self.recorded_command(inventedPermission=True), None,
+             'unrecognised Codex request field inventedPermission'),
+            ('item/permissions/requestApproval', {'permissions': {'network': {'enabled': True}}}, None,
+             'permission profile'),
+            ('item/fileChange/requestApproval', {}, [{'path': str(self.root.parent / 'note'), 'kind': {'type': 'add'},
+                                                     'diff': 'Quiet.'}], 'outside the project'),
+            ('item/fileChange/requestApproval', {}, [{'path': str(self.root / 'escape' / 'note'),
+                                                     'kind': {'type': 'add'}, 'diff': 'Quiet.'}], 'symlink'),
+            ('item/fileChange/requestApproval', {}, [{'path': str(self.root / '.env'), 'kind': {'type': 'update'},
+                                                     'diff': 'Quiet.'}], 'protected'),
+        )
+        import uuid
+        for method, params, changes, rule in cases:
+            with self.subTest(rule=rule):
+                rpc_id = str(uuid.uuid4())
+                payload = {'protocol': 'codex-app-server-v2', 'rpc_id': rpc_id, 'method': method,
+                           'params': {'threadId': 'thread-1', 'turnId': 'native-turn-1', 'itemId': 'tool-1',
+                                      'startedAtMs': 0, **({'cwd': str(self.root)} if 'permissions' in params else {}),
+                                      **params}}
+                if changes is not None:
+                    payload['item'] = {'id': 'tool-1', 'type': 'fileChange', 'changes': changes}
+                    payload['file_changes_complete'] = True
+                request = self.native.open(self.sid, self.generation, self.turn, request_key(rpc_id), payload)
+                first = request['question'].splitlines()[0]
+                self.assertTrue(first.startswith("Own basis: the owner's decision ("), first)
+                self.assertIn(rule, first)
+                message = self.own_refusal(request)
+                self.assertEqual(len(message.splitlines()), 1)
+                self.assertTrue(message.startswith("This kind of request is the owner's decision (--basis keeper): "),
+                                message)
+                self.assertIn(rule, message)
+                self.assertEqual(self.native.get(request['request_id'])['state'], 'pending')
+
+    def test_chair_answerable_request_says_so_in_its_question(self):
+        import uuid
+        rpc_id = str(uuid.uuid4())
+        request = self.native.open(self.sid, self.generation, self.turn, request_key(rpc_id), {
+            'protocol': 'codex-app-server-v2', 'rpc_id': rpc_id, 'method': 'item/commandExecution/requestApproval',
+            'params': {'threadId': 'thread-1', 'turnId': 'native-turn-1', 'startedAtMs': 0, **self.recorded_command()}})
+        first = request['question'].splitlines()[0]
+        self.assertTrue(first.startswith('Own basis: the chair may decide'), first)
+        self.assertIn('read the command', first)
+
+    def test_file_review_requires_complete_scope_before_admission(self):
+        for rpc_id, scope in enumerate(({}, {'file_changes_complete': False}), 1):
+            with self.subTest(scope=scope):
+                payload = {'protocol': 'codex-app-server-v2', 'rpc_id': rpc_id,
+                           'method': 'item/fileChange/requestApproval', **scope,
+                           'params': {'threadId': 'thread-1', 'turnId': 'native-turn-1',
+                                      'itemId': 'note-1', 'startedAtMs': 0},
+                           'item': {'id': 'note-1', 'type': 'fileChange', 'changes': [
+                               {'path': str(self.root / 'note'), 'kind': {'type': 'add'}, 'diff': 'Draft.'}]}}
+                with self.assertRaisesRegex(StoreError, 'requires complete retained changes'):
+                    self.native.open(self.sid, self.generation, self.turn, request_key(rpc_id), payload)
+                from lib.control.codex_native import frame
+                with self.assertRaisesRegex(StoreError, 'requires complete retained changes'):
+                    frame({'payload': {'request': payload}, 'kind': 'native-permission', 'answer': 'allow'})
+
+    def test_subagent_request_is_opened_with_its_thread_named(self):
+        import uuid
+        def payload(**changes):
+            rpc_id = str(uuid.uuid4())
+            body = {'protocol': 'codex-app-server-v2', 'rpc_id': rpc_id, 'subagent_thread': 'child-1',
+                    'method': 'item/commandExecution/requestApproval',
+                    'params': {'threadId': 'child-1', 'turnId': 'child-turn', 'startedAtMs': 0,
+                               **self.recorded_command()}}
+            body.update(changes)
+            return request_key(rpc_id), body
+        request = self.native.open(self.sid, self.generation, self.turn, *payload())
+        self.assertIn('Requested by a Codex subagent (thread "child-1") of this session', request['question'])
+        self.assertEqual(self.native.decide(request['request_id'], 'allow', expected_digest=request['digest'],
+                                            profile='chair', harness='codex', basis='own',
+                                            reason='Reviewed suite run')['answer'], 'allow')
+        for changes in ({'subagent_thread': 'child-2'}, {'subagent_thread': 'thread-1'},
+                        {'subagent_thread': ''}, {'subagent_thread': None}):
+            with self.subTest(changes=changes), self.assertRaises(StoreError):
+                self.native.open(self.sid, self.generation, self.turn, *payload(**changes))
 
     def test_chair_own_command_requires_command_and_plain_kind(self):
         for params in ({'kind': 'writeStdin'}, {'kind': 'invented'}, {'command': None}):
@@ -139,17 +274,20 @@ class CodexNativeTests(unittest.TestCase):
                 self.policy_case('item/commandExecution/requestApproval', params=params, retained=True)
         self.policy_case('item/commandExecution/requestApproval', allowed=True)
 
-    def test_chair_own_file_changes_refused_regardless_of_parameters(self):
+    def test_chair_own_file_changes_allow_only_known_parameters(self):
+        # #12: in-project file changes are the chair's to decide (Keeper,
+        # 2026-11-30); any parameter outside the 0.172.0 schema stays the owner's.
         changes = [{'path': str(self.root / 'note'), 'kind': {'type': 'add'}, 'diff': 'Quiet.'}]
         for key in ('networkApprovalContext', 'proposedNetworkPolicyAmendments',
                     'proposedExecpolicyAmendment', 'additionalPermissions', 'grantRoot',
                     'environmentId', 'inventedPermission', 'cwd', 'command', 'kind', 'type'):
-            for value in ({'scope': 'expanded'}, False, None):
+            for value in ({'scope': 'expanded'}, False):
                 with self.subTest(key=key, value=value):
                     self.policy_case('item/fileChange/requestApproval', changes=changes,
                                      params={key: value}, retained=True)
-        self.policy_case('item/fileChange/requestApproval', changes=changes,
-                         params={'reason': 'Update local notes'})
+        for params in ({'reason': 'Update local notes'}, {'reason': None, 'grantRoot': None}, {}):
+            with self.subTest(params=params):
+                self.policy_case('item/fileChange/requestApproval', changes=changes, params=params, allowed=True)
 
     def test_clarification_decision_points_to_answer_native(self):
         request = self.open()
@@ -165,20 +303,32 @@ class CodexNativeTests(unittest.TestCase):
                 self.assertNotIn('--basis keeper', str(caught.exception))
                 self.assertEqual(self.native.get(request['request_id']), request)
 
-    def test_chair_own_file_changes_refused_including_local_paths_and_moves(self):
+    def test_chair_own_file_changes_check_every_path_and_move(self):
         (self.root / 'escape').symlink_to(self.root.parent, target_is_directory=True)
         local = {'path': str(self.root / 'note'), 'kind': {'type': 'update'}, 'diff': 'Quiet.'}
-        for path, allowed in ((str(self.root / 'note'), False), (str(self.root.parent / 'note'), False),
-                              (str(self.root / '..' / 'note'), False),
-                              (str(self.root / 'escape' / 'note'), False), ('note', False)):
+        for path, allowed in ((str(self.root / 'note'), True), (str(self.root / 'new' / 'dir' / 'note'), True),
+                              (str(self.root.parent / 'note'), False),
+                              (str(self.root / '..' / 'note'), False), (str(self.root / 'escape' / 'note'), False),
+                              ('note', False), ('~/note', False), (str(self.root / 'note') + ' ', False),
+                              (str(self.root / '.git' / 'config'), False), (str(self.root / '.env.local'), False),
+                              (str(self.root / '.codex' / 'config.toml'), False)):
             with self.subTest(path=path):
                 self.policy_case('item/fileChange/requestApproval',
                                  changes=[local, dict(local, path=path)], allowed=allowed)
-        for move, allowed in ((str(self.root / 'moved'), False), (str(self.root.parent / 'moved'), False)):
+        for move, allowed in ((str(self.root / 'moved'), True), (str(self.root.parent / 'moved'), False),
+                              (str(self.root / '.asha' / 'moved'), False), ('moved', False)):
             with self.subTest(move=move):
                 self.policy_case('item/fileChange/requestApproval',
                     changes=[local, dict(local, kind={'type': 'update', 'move_path': move})], allowed=allowed)
+        # A delete inside the project is in-project work; outside it is the owner's.
+        for path, allowed in ((str(self.root / 'old-note'), True), (str(self.root.parent / 'old-note'), False)):
+            with self.subTest(delete=path):
+                self.policy_case('item/fileChange/requestApproval',
+                                 changes=[dict(local, path=path, kind={'type': 'delete'})], allowed=allowed)
         self.policy_case('item/fileChange/requestApproval', changes=[], retained=True)
+        for kind in ({'type': 'rename'}, {'type': 'add', 'move_path': str(self.root / 'x')}, 'add', None):
+            with self.subTest(kind=kind):
+                self.policy_case('item/fileChange/requestApproval', changes=[dict(local, kind=kind)], retained=True)
 
     def test_chair_own_malformed_codex_frames_are_store_errors(self):
         from lib.control.native_requests import _check_project_paths
@@ -291,11 +441,12 @@ class CodexNativeTests(unittest.TestCase):
         from lib.control.codex_native import describe, scope_note
         payload = {"protocol": "codex-app-server-v2", "rpc_id": 1,
             "method": "item/fileChange/requestApproval", "params": {"threadId": "t", "turnId": "u", "itemId": "f", "startedAtMs": 0},
+            "file_changes_complete": True,
             "item": {"id": "f", "type": "fileChange", "changes": [{"path": "/elsewhere/chapter.md", "kind": {"type": "add"}, "diff": "Quiet."}]}}
         self.assertEqual(describe(payload)[0], "native-permission")
         self.assertIn("File access outside the session directory", scope_note(payload, str(self.root)))
         payload["item"]["changes"][0].pop("diff")
-        with self.assertRaises(StoreError):
+        with self.assertRaisesRegex(StoreError, "lacks a diff"):
             describe(payload)
 
     def test_operator_cli_refuses_managed_labels_but_not_the_owner_process(self):

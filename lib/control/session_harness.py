@@ -176,6 +176,12 @@ class JsonLineTransport:
         self.input_started = False
         self.open_request = self.cancel_request = self.poll_responses = self.response_submitted = None
 
+    # One newline-delimited record; a longer one stops the turn unparsed.
+    record_limit = 1024 * 1024
+
+    def record_too_large(self):
+        return StoreError("provider stream record exceeds limit")
+
     def events(self, prompt, *, cancelled=lambda: False):
         protocol = self.make_protocol(prompt) if self.structured else None
         self.protocol = protocol
@@ -285,8 +291,8 @@ class JsonLineTransport:
                     while b"\n" in output:
                         line, _, tail = output.partition(b"\n")
                         output[:] = tail
-                        if len(line) > 1024 * 1024:
-                            raise StoreError("provider stream record exceeds limit")
+                        if len(line) > self.record_limit:
+                            raise self.record_too_large()
                         if not line.strip():
                             continue
                         try:
@@ -299,8 +305,8 @@ class JsonLineTransport:
                                 raise StoreError("provider emitted events after its terminal result")
                             terminal = terminal or event in {"completed", "failed"}
                             yield event, payload
-                    if len(output) > 1024 * 1024:
-                        raise StoreError("provider stream record exceeds limit")
+                    if len(output) > self.record_limit:
+                        raise self.record_too_large()
             # Closing all streams is not necessarily process exit. Bound it and
             # retain the leader until the owned process group has been stopped.
             if protocol and not process.stdin.closed:
@@ -419,7 +425,18 @@ class ClaudeTransport(JsonLineTransport):
         return decode_claude(value)
 
 
+# #6: a completed command item carries its whole aggregated output on one
+# line, so an ordinary build or diff exceeds the 1 MiB default.
+CODEX_RECORD_LIMIT = 16 * 1024 * 1024
+
+
 class CodexTransport(JsonLineTransport):
+    record_limit = CODEX_RECORD_LIMIT
+
+    def record_too_large(self):
+        return StoreError(f"Codex sent one record larger than {CODEX_RECORD_LIMIT // (1024 * 1024)} MiB "
+                          "(usually a command's whole output); Control stopped the turn rather than buffer it")
+
     def __init__(self, argv, **kwargs):
         if kwargs.get("structured") is False:
             raise StoreError("Codex requires the app-server structured transport")

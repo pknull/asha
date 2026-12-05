@@ -126,7 +126,8 @@ class CodexProtocolTests(unittest.TestCase):
         from lib.control.codex_protocol import METADATA_METHODS
         contract = json.loads((Path(__file__).parents[1] / "fixtures/codex-app-server-methods-0.172.0.json").read_text())
         explicit = {"serverRequest/resolved", "thread/goal/cleared", "model/rerouted", "turn/started",
-            "turn/completed", "item/agentMessage/delta", "item/started", "item/completed", "error"}
+            "turn/completed", "item/agentMessage/delta", "item/started", "item/completed", "error",
+            "item/fileChange/patchUpdated"}  # #6: validated, since it replaces the changes a review shows
         self.assertEqual(len(contract["server_notifications"]), 87)
         tolerated = 0
         for method, fields in contract["server_notifications"].items():
@@ -470,12 +471,10 @@ class CodexProtocolTests(unittest.TestCase):
         self.notify(p, "item/started", item=change)
         p.feed(approval)
         self.assertEqual(opened[0][1]["item"], change)
+        self.assertIs(opened[0][1]["file_changes_complete"], True)
         self.notify(p, "item/completed", item={**change, "status": "completed"})
         p.feed(approval)
         self.assertEqual(len(opened), 1)
-        self.notify(p, "item/completed", item={**change, "changes": [{**change["changes"][0], "diff": "Different"}]})
-        with self.assertRaisesRegex(StoreError, "reused or changed"):
-            p.feed(approval)
         with self.assertRaisesRegex(StoreError, "session-wide"):
             p.feed({**approval, "id": 2, "params": {**approval["params"], "grantRoot": "/tmp"}})
 
@@ -565,3 +564,296 @@ class CodexProtocolTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             p.feed({"id": init["id"], "error": {"code": -32600, "message": "rejected"}})
         self.assertTrue(p.input_not_submitted)
+
+    # #6: a structured utility keeps the user's native subagent tools. The
+    # shapes are the installed 0.172.0 schema's (Thread.parentThreadId,
+    # SubAgentActivity, CollabAgentToolCall); a live turn failed with "Codex
+    # frame belongs to another thread" when its first subagent frame arrived.
+    def child_frames(self, p, child='child-1'):
+        frames = (
+            ('thread/status/changed', {'threadId': child, 'status': {'type': 'active', 'activeFlags': []}}),
+            ('turn/started', {'threadId': child, 'turn': {'id': 'child-turn', 'status': 'inProgress', 'items': []}}),
+            ('item/started', {'threadId': child, 'turnId': 'child-turn',
+                              'item': {'id': 'c1', 'type': 'commandExecution', 'command': 'ls'}}),
+            ('item/commandExecution/outputDelta', {'threadId': child, 'turnId': 'child-turn', 'itemId': 'c1', 'delta': 'x'}),
+            ('item/agentMessage/delta', {'threadId': child, 'turnId': 'child-turn', 'itemId': 'm1', 'delta': 'Child'}),
+            ('item/completed', {'threadId': child, 'turnId': 'child-turn',
+                                'item': {'id': 'm1', 'type': 'agentMessage', 'text': 'Child answer'}}),
+            ('thread/tokenUsage/updated', {'threadId': child, 'turnId': 'child-turn', 'tokenUsage': {}}),
+            ('model/rerouted', {'threadId': child, 'turnId': 'child-turn', 'fromModel': 'a', 'toModel': 'b'}),
+            ('error', {'threadId': child, 'turnId': 'child-turn', 'willRetry': False,
+                       'error': {'codexErrorInfo': 'usageLimitExceeded'}}),
+            ('turn/completed', {'threadId': child, 'turn': {'id': 'child-turn', 'status': 'completed', 'items': []}}),
+            ('thread/closed', {'threadId': child}),
+        )
+        events = []
+        for method, params in frames:
+            events += p.feed({'method': method, 'params': params})
+        return events
+
+    def spawn(self, p, child='child-1', parent='thread-1'):
+        return p.feed({'method': 'thread/started', 'params': {'thread': {
+            'id': child, 'parentThreadId': parent, 'agentNickname': 'Scout', 'agentRole': 'explorer',
+            'cwd': '/tmp', 'ephemeral': False, 'preview': '', 'turns': [],
+            'source': {'subAgent': {'thread_spawn': {'parent_thread_id': parent, 'depth': 1}}}}}})
+
+    def test_subagent_thread_frames_neither_fail_nor_answer_the_turn(self):
+        p = self.protocol(native_settings=True); self.ready(p)
+        self.assertEqual(self.spawn(p), [('progress', {'subtype': 'subagent', 'activity': 'thread-started',
+                                                       'thread_id': 'child-1'})])
+        events = self.child_frames(p)
+        self.assertFalse(p.terminal)
+        self.assertFalse(any(kind in {'completed', 'failed', 'text', 'provider-status', 'initialized'}
+                             for kind, _ in events), events)
+        self.assertIn(('progress', {'subtype': 'subagent', 'activity': 'turn-completed',
+                                    'thread_id': 'child-1', 'status': 'completed'}), events)
+        self.notify(p, 'item/completed', item={'id': 'answer', 'type': 'agentMessage', 'text': 'Parent answer'})
+        done = self.complete(p)
+        self.assertEqual(done[-1][0], 'completed')
+        self.assertEqual(done[-1][1]['summary'], 'Parent answer')
+
+    def test_subagent_threads_are_learned_from_parent_activity_items(self):
+        p = self.protocol(native_settings=True); self.ready(p)
+        events = self.notify(p, 'item/started', item={'id': 'sa-1', 'type': 'subAgentActivity', 'kind': 'started',
+                                                      'agentThreadId': 'child-1', 'agentPath': '/root/scout'})
+        self.assertEqual(events, [('progress', {'subtype': 'subagent', 'activity': 'started', 'thread_id': 'child-1'})])
+        self.child_frames(p)
+        # A subagent's own subagent (depth 2) is learned from its spawn as well.
+        self.assertEqual(self.spawn(p, 'grandchild', parent='child-1')[0][1]['thread_id'], 'grandchild')
+        self.child_frames(p, 'grandchild')
+        self.assertEqual(self.complete(p)[-1][0], 'completed')
+
+    def test_collab_tool_call_is_reported_activity_and_names_its_receivers(self):
+        p = self.protocol(native_settings=True); self.ready(p)
+        call = {'id': 'spawn-1', 'type': 'collabAgentToolCall', 'tool': 'spawnAgent', 'status': 'inProgress',
+                'senderThreadId': 'thread-1', 'receiverThreadIds': [], 'agentsStates': {}, 'prompt': 'Look'}
+        started = self.notify(p, 'item/started', item=call)
+        self.assertEqual(started, [('tool', {'tool_id': 'spawn-1', 'name': 'collabAgentToolCall',
+                                             'agent_tool': 'spawnAgent', 'status': 'inProgress'})])
+        done = self.notify(p, 'item/completed', item=dict(call, status='completed', receiverThreadIds=['child-1'],
+                                                          agentsStates={'child-1': {'status': 'running'}}))
+        self.assertEqual(done[0], ('tool', {'tool_id': 'spawn-1', 'name': 'collabAgentToolCall',
+                                            'agent_tool': 'spawnAgent', 'status': 'completed'}))
+        self.child_frames(p)
+        self.assertEqual(self.complete(p)[-1][0], 'completed')
+
+    def test_legacy_tracked_launches_still_refuse_native_delegation(self):
+        p = self.protocol(); self.ready(p)
+        with self.assertRaisesRegex(StoreError, 'native Codex agent delegation is unsupported'):
+            self.notify(p, 'item/started', item={'id': 'spawn-1', 'type': 'collabAgentToolCall', 'tool': 'spawnAgent',
+                                                 'status': 'inProgress', 'senderThreadId': 'thread-1',
+                                                 'receiverThreadIds': [], 'agentsStates': {}})
+        p = self.protocol(); self.ready(p)
+        self.spawn(p)
+        with self.assertRaisesRegex(StoreError, 'another thread'):
+            self.child_frames(p)
+
+    def test_unrelated_threads_still_fail_closed(self):
+        p = self.protocol(native_settings=True); self.ready(p)
+        self.assertEqual(self.spawn(p, 'orphan', parent='stranger'), [])
+        for child in ('stranger', 'orphan'):
+            with self.subTest(child=child), self.assertRaisesRegex(StoreError, 'another thread'):
+                p.feed({'method': 'thread/status/changed', 'params': {'threadId': child, 'status': {'type': 'idle'}}})
+        with self.assertRaisesRegex(StoreError, 'another thread'):
+            p.feed({'id': 3, 'method': 'item/commandExecution/requestApproval', 'params': {
+                'threadId': 'stranger', 'turnId': 'x', 'itemId': 'c', 'startedAtMs': 0, 'command': 'ls', 'cwd': '/tmp'}})
+
+    def test_subagent_count_is_bounded_and_named(self):
+        from lib.control.codex_protocol import MAX_SUBAGENT_THREADS
+        p = self.protocol(native_settings=True); self.ready(p)
+        for index in range(MAX_SUBAGENT_THREADS):
+            self.spawn(p, f'child-{index}')
+        self.assertEqual(self.spawn(p, 'child-0'), [])  # repeated, not counted twice
+        with self.assertRaisesRegex(StoreError, f'more than {MAX_SUBAGENT_THREADS} subagent threads'):
+            self.spawn(p, 'one-too-many')
+
+    def subagent_request(self, rpc_id, item='c2'):
+        return {'id': rpc_id, 'method': 'item/commandExecution/requestApproval', 'params': {
+            'threadId': 'child-1', 'turnId': 'child-turn', 'itemId': item, 'startedAtMs': 0,
+            'command': 'make check', 'cwd': '/tmp'}}
+
+    def child_turn(self, p, status='inProgress', *, thread='child-1', turn='child-turn'):
+        return p.feed({'method': 'turn/started' if status == 'inProgress' else 'turn/completed',
+                       'params': {'threadId': thread, 'turn': {'id': turn, 'status': status}}})
+
+    def test_child_turn_end_withdraws_only_its_own_requests(self):
+        cancelled, replies = [], []
+        p = self.protocol(native_settings=True, open_request=mock.Mock(),
+                          cancel_request=lambda key, **evidence: cancelled.append((key, evidence)),
+                          poll_responses=lambda: list(replies), submitted=mock.Mock())
+        self.ready(p)
+        self.spawn(p)
+        self.spawn(p, 'child-2')
+        self.child_turn(p)
+        self.child_turn(p, thread='child-2')
+        for rpc_id, thread, turn in ((1, 'thread-1', 'turn-1'), (2, 'child-1', 'child-turn'),
+                                     (3, 'child-2', 'child-turn'), (4, 'child-1', 'child-turn')):
+            frame = self.subagent_request(rpc_id)
+            frame['params'].update(threadId=thread, turnId=turn)
+            p.feed(frame)
+        replies.append({'request_id': 'local-2', 'frame': {'id': 2, 'result': {'decision': 'accept'}}})
+        p.poll()
+        self.child_turn(p, 'completed', turn='unrelated-turn')
+        self.assertFalse(cancelled)
+        self.child_turn(p, 'completed')
+        self.assertEqual(cancelled, [('codex:2', {'response_not_submitted': True}),
+                                     ('codex:4', {'response_not_submitted': True})])
+        self.assertEqual(set(p.requests), {'codex:1', 'codex:3'})
+        self.assertEqual(self.drain(p), [])
+        self.assertFalse(p.terminal)
+
+    def test_child_requests_require_a_matching_active_turn(self):
+        opened = mock.Mock()
+        p = self.protocol(native_settings=True, open_request=opened)
+        self.ready(p)
+        self.spawn(p)
+        with self.assertRaisesRegex(StoreError, 'active Codex subagent turn'):
+            p.feed(self.subagent_request(1))
+        self.child_turn(p)
+        self.child_turn(p, 'completed')
+        self.child_turn(p)  # The duplicate start cannot reopen the completed turn.
+        with self.assertRaisesRegex(StoreError, 'active Codex subagent turn'):
+            p.feed(self.subagent_request(2))
+        self.child_turn(p, turn='next-turn')
+        request = self.subagent_request(3)
+        with self.assertRaisesRegex(StoreError, 'active Codex subagent turn'):
+            p.feed(request)
+        opened.assert_not_called()
+        request['params']['turnId'] = 'next-turn'
+        p.feed(request)
+        opened.assert_called_once()
+
+    def test_child_turn_end_during_partial_reply_records_uncertainty(self):
+        cancel = mock.Mock()
+        p = self.protocol(native_settings=True, open_request=mock.Mock(), cancel_request=cancel,
+                          poll_responses=lambda: [{'request_id': 'local-1', 'frame': {
+                              'id': 1, 'result': {'decision': 'accept'}}}])
+        self.ready(p)
+        self.spawn(p)
+        self.child_turn(p)
+        p.feed(self.subagent_request(1))
+        p.poll()
+        p.advance(1)
+        with self.assertRaisesRegex(StoreError, 'subagent turn ended during response transmission'):
+            self.child_turn(p, 'interrupted')
+        cancel.assert_called_once_with('codex:1', response_not_submitted=False)
+        self.assertFalse(p.requests)
+
+    def test_child_file_review_does_not_reuse_another_turns_item(self):
+        opened = mock.Mock()
+        p = self.protocol(native_settings=True, open_request=opened)
+        self.ready(p)
+        self.spawn(p)
+        self.child_turn(p)
+        self.notify(p, 'item/started', threadId='child-1', turnId='child-turn', item=self.file_item())
+        self.child_turn(p, 'completed')
+        self.child_turn(p, turn='next-turn')
+        request = self.file_approval()
+        request['params'].update(threadId='child-1', turnId='next-turn')
+        with self.assertRaisesRegex(StoreError, 'lacks exact retained changes'):
+            p.feed(request)
+        opened.assert_not_called()
+
+    def test_subagent_request_is_reviewed_and_answered_like_the_sessions_own(self):
+        opened, replies, submitted = [], [], []
+        p = self.protocol(native_settings=True, open_request=lambda key, payload: opened.append((key, payload)),
+                          poll_responses=lambda: list(replies), submitted=submitted.append)
+        self.ready(p); self.spawn(p)
+        self.child_turn(p)
+        p.feed(self.subagent_request(9))
+        key, payload = opened[0]
+        self.assertEqual(key, 'codex:9')
+        self.assertEqual(payload['subagent_thread'], 'child-1')
+        self.assertEqual(payload['params']['threadId'], 'child-1')
+        replies.append({'request_id': 'local-9', 'frame': {'id': 9, 'result': {'decision': 'accept'}}})
+        p.poll(); replies.clear()
+        self.assertEqual(self.drain(p), [{'id': 9, 'result': {'decision': 'accept'}}])
+        self.assertEqual(submitted, ['local-9'])
+        self.assertEqual(p.feed({'method': 'serverRequest/resolved', 'params': {'threadId': 'child-1', 'requestId': 9}}), [])
+        self.assertEqual(self.complete(p)[-1][0], 'completed')
+
+    def test_parent_end_withdraws_subagent_requests_and_ignores_late_subagent_work(self):
+        cancelled = []
+        p = self.protocol(native_settings=True, open_request=lambda *args: None,
+                          cancel_request=lambda key, **evidence: cancelled.append((key, evidence)))
+        self.ready(p); self.spawn(p)
+        self.child_turn(p)
+        p.feed(self.subagent_request(10))
+        self.assertEqual(self.complete(p)[-1][0], 'completed')
+        self.assertEqual(cancelled, [('codex:10', {'response_not_submitted': True})])
+        self.assertEqual(self.child_frames(p), [])
+        self.assertEqual(p.feed(self.subagent_request(11, item='c3')), [])
+        self.assertEqual(self.spawn(p, 'late-child', parent='child-1'), [])
+
+    def file_item(self, path='/tmp/a.md', diff='One.'):
+        return {'id': 'file-1', 'type': 'fileChange', 'status': 'inProgress',
+                'changes': [{'path': path, 'kind': {'type': 'add'}, 'diff': diff}]}
+
+    def file_approval(self, rpc_id=1):
+        return {'id': rpc_id, 'method': 'item/fileChange/requestApproval', 'params': {
+            'threadId': 'thread-1', 'turnId': 'turn-1', 'itemId': 'file-1', 'startedAtMs': 0, 'grantRoot': None}}
+
+    def test_patch_update_cannot_restore_complete_scope_after_eviction(self):
+        opened = mock.Mock()
+        p = self.protocol(open_request=opened)
+        self.ready(p)
+        original = self.file_item('/tmp/first.md')
+        self.notify(p, 'item/started', item=original)
+        for index in range(128):
+            self.notify(p, 'item/started', item=dict(self.file_item(), id=f'other-{index}'))
+        self.assertNotIn('file-1', p.items)
+        latest = self.file_item()['changes']
+        self.notify(p, 'item/fileChange/patchUpdated', itemId='file-1', changes=latest)
+        with self.assertRaisesRegex(StoreError, 'lacks exact retained changes'):
+            p.feed(self.file_approval())
+        opened.assert_not_called()
+
+    def test_changed_full_file_item_withdraws_pending_approval(self):
+        opened, cancel = mock.Mock(), mock.Mock()
+        p = self.protocol(open_request=opened, cancel_request=cancel)
+        self.ready(p)
+        self.notify(p, 'item/started', item=self.file_item())
+        p.feed(self.file_approval())
+        with self.assertRaisesRegex(StoreError, 'changed file changes under review'):
+            self.notify(p, 'item/completed', item=self.file_item(diff='New draft.'))
+        cancel.assert_called_once_with('codex:1', response_not_submitted=True)
+        self.assertFalse(p.requests)
+
+    def test_patch_update_before_review_requires_a_fresh_full_item(self):
+        a_more = {'path': '/tmp/a.md', 'kind': {'type': 'add'}, 'diff': 'One more.'}
+        b = {'path': '/tmp/b.md', 'kind': {'type': 'add'}, 'diff': 'Two.'}
+        for started in (True, False):
+            with self.subTest(item_started=started):
+                opened = []
+                p = self.protocol(open_request=lambda *args: opened.append(args)); self.ready(p)
+                if started:
+                    self.notify(p, 'item/started', item=self.file_item())
+                self.assertEqual(self.notify(p, 'item/fileChange/patchUpdated', itemId='file-1', changes=[a_more]),
+                                 [('progress', {'subtype': 'item/fileChange/patchUpdated'})])
+                self.notify(p, 'item/fileChange/patchUpdated', itemId='file-1', changes=[b])
+                with self.assertRaisesRegex(StoreError, 'lacks exact retained changes'):
+                    p.feed(self.file_approval())
+                self.assertEqual(opened, [])
+                self.notify(p, 'item/started', item=dict(self.file_item(), changes=[a_more, b]))
+                p.feed(self.file_approval())
+                self.assertEqual(opened[0][1]['item']['changes'], [a_more, b])
+                self.assertIs(opened[0][1]['file_changes_complete'], True)
+        p = self.protocol(open_request=lambda *args: None); self.ready(p)
+        for bad in ([{'kind': {'type': 'add'}, 'diff': ''}], ['a.md'], {'path': '/tmp/a.md'}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(StoreError, 'invalid Codex patch update'):
+                self.notify(p, 'item/fileChange/patchUpdated', itemId='file-1', changes=bad)
+
+    def test_patch_changed_under_review_fails_closed(self):
+        for changed in (self.file_item('/tmp/a.md', 'Other.')['changes'],
+                        self.file_item('/elsewhere/b.md', 'Two.')['changes'],
+                        self.file_item()['changes'] + self.file_item('/tmp/c.md')['changes'], []):
+            with self.subTest(changed=changed):
+                p = self.protocol(open_request=lambda *args: None, cancel_request=mock.Mock()); self.ready(p)
+                self.notify(p, 'item/started', item=self.file_item())
+                p.feed(self.file_approval())
+                self.assertEqual(self.notify(p, 'item/fileChange/patchUpdated', itemId='file-1',
+                                             changes=self.file_item()['changes']),
+                                 [('progress', {'subtype': 'item/fileChange/patchUpdated'})])
+                with self.assertRaisesRegex(StoreError, 'changed file changes under review'):
+                    self.notify(p, 'item/fileChange/patchUpdated', itemId='file-1', changes=changed)
+                p.cancel_request.assert_called_once_with('codex:1', response_not_submitted=True)

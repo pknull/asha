@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — session 3.9.0: structured Codex keeps native subagents (#6), the chair decides in-project Codex requests (#12)
+
+- A structured Codex utility no longer fails when its native subagents work.
+  Control follows each subagent thread its session starts (a `thread/started`
+  naming the session as parent, a `collabAgentToolCall` it sent, or a
+  `subAgentActivity` item), up to 64 per turn. A subagent's frames never
+  answer, fail or end the session's turn; its permission requests are reviewed
+  like the session's own, with its thread named in the question. A frame from
+  any other thread still fails the turn. Tracked launches still refuse native
+  delegation.
+- A Codex record may be up to 16 MiB, since a completed command carries its
+  whole output on one line; past that the turn stops with a reason naming the
+  limit. Other harnesses keep 1 MiB.
+- A failed structured turn's row reads `Turn failed (CATEGORY): REASON`
+  instead of `failed`, so the cause shows in `session list` and `session show`.
+- Codex 0.172.0 command approvals are no longer refused for carrying
+  `environmentId`, `availableDecisions` and `proposedExecpolicyAmendment`;
+  each has its own rule, and Control still replies with one plain accept.
+- In-project Codex file changes may be allowed on the chair's own basis, with
+  every path and move checked. Patch updates before the request are merged in
+  by path, so no path shown is dropped; one that alters the changes after
+  their request opened fails the turn rather than apply unreviewed changes.
+- Network access or policy changes, another environment, terminal input,
+  permission profiles and unknown fields stay the Keeper's. A refusal names the
+  rule that matched, and each Codex request's question opens with the own-basis
+  verdict.
+
 ## Unreleased — launcher identity refusal and uninstall ownership (#9, #10)
 
 - `asha claude`, `asha codex`, `asha copilot` and `asha opencode` no longer

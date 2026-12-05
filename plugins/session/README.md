@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.8.0
+**Version**: 3.9.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -170,6 +170,16 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.9.0
+
+A structured Codex utility keeps its native subagents (#6): Control follows the
+subagent threads its session starts, and their frames no longer fail the turn.
+A Codex record may be up to 16 MiB, and a failed structured row names its
+recorded reason. On its own basis the chair may now allow in-project Codex file
+changes and the command approvals Codex 0.172.0 sends (#12); network, other
+environments, terminal input, permission profiles and unknown fields stay the
+Keeper's, and each refusal and Codex request question names the rule.
 
 ### 3.8.0
 

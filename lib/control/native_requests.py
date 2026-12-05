@@ -14,10 +14,16 @@ from .store import StoreError
 
 
 # Protocol metadata describes this invocation; it cannot expand its grants.
+# The last five are Codex 0.172.0 fields, each checked by its own rule below:
+# Control replies with one plain accept, never an amendment (#12).
 CODEX_COMMAND_PARAMETERS = frozenset({
     'threadId', 'turnId', 'itemId', 'approvalId', 'startedAtMs',
     'command', 'commandActions', 'cwd', 'reason', 'kind',
+    'environmentId', 'availableDecisions', 'proposedExecpolicyAmendment',
+    'networkApprovalContext', 'proposedNetworkPolicyAmendments',
 })
+CODEX_FILE_PARAMETERS = frozenset({'threadId', 'turnId', 'itemId', 'startedAtMs', 'reason'})
+REFUSAL = "This kind of request is the owner's decision (--basis keeper)"
 PROTECTED_PROJECT_NAMES = {
     'components': frozenset({'.git', '.claude', '.codex', '.asha'}),
     'files': frozenset({'.mcp.json', '.env', '.netrc'}),
@@ -48,9 +54,72 @@ def _decision_caller(*, profile, harness, session_id, basis, reason):
                                 _identity_part(session_id, "unbound"), basis))
 
 
+class _Refusal(StoreError):
+    """An own-basis allow refused; ``rule`` names what made it the owner's decision (#12)."""
+    def __init__(self, rule=None):
+        self.rule = rule
+        super().__init__(REFUSAL + (": " + rule if rule else ""))
+
+
+def _check_codex(request, inside):
+    method, params = request["method"], request["params"]
+    if method == "item/permissions/requestApproval":
+        raise _Refusal("a permission profile grant for the rest of the turn")
+    if method == "item/commandExecution/requestApproval":
+        allowed = CODEX_COMMAND_PARAMETERS
+    elif method == "item/fileChange/requestApproval":
+        if params.get("grantRoot") is not None:
+            raise _Refusal("a session-wide write grant (grantRoot)")
+        allowed = CODEX_FILE_PARAMETERS
+    else:
+        raise _Refusal()
+    for key, value in params.items():
+        if value is not None and key not in allowed:
+            plain = isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key)
+            raise _Refusal("unrecognised Codex request field" + (" " + key if plain else ""))
+    if method == "item/fileChange/requestApproval":
+        if request.get("file_changes_complete") is not True:
+            raise _Refusal("the complete file change scope is unavailable")
+        item = request["item"]
+        if (item["type"] != "fileChange" or item["id"] != params["itemId"]
+                or not isinstance(item["changes"], list) or not item["changes"]):
+            raise _Refusal("no exact file changes to review")
+        for change in item["changes"]:
+            kind = change["kind"]
+            if (not isinstance(kind, dict) or kind.get("type") not in {"add", "delete", "update"}
+                    or (kind.get("move_path") is not None and kind["type"] != "update")):
+                raise _Refusal("an unrecognised file change kind")
+            inside(change["path"])
+            if kind.get("move_path") is not None:
+                inside(kind["move_path"])
+        return
+    kind = params.get("kind", "command")
+    if kind == "writeStdin":
+        raise _Refusal("input to a running terminal")
+    if kind != "command" or "command" not in params:
+        raise _Refusal("not a disclosed command invocation")
+    network = params.get("networkApprovalContext")
+    if network is not None:
+        host = network.get("host") if isinstance(network, dict) else None
+        plain = isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9.:\[\]_-]{1,253}", host)
+        raise _Refusal("network access" + (" to " + host if plain else ""))
+    if params.get("proposedNetworkPolicyAmendments") not in (None, []):
+        raise _Refusal("a network policy amendment")
+    if params.get("environmentId") not in (None, "local"):
+        raise _Refusal("environment " + json.dumps(params["environmentId"], ensure_ascii=True)[:80]
+                       + ", not this machine")
+    amendment = params.get("proposedExecpolicyAmendment")
+    if amendment is not None and (not isinstance(amendment, list)
+                                  or not all(isinstance(part, str) for part in amendment)):
+        raise _Refusal("an unrecognised exec policy amendment")
+    decisions = params.get("availableDecisions")
+    if decisions is not None and (not isinstance(decisions, list) or "accept" not in decisions):
+        raise _Refusal("Codex offers no plain accept")
+    inside(params.get("cwd"))
+
+
 def _check_project_paths(payload):
     """Own-basis allows cover only known invocation kinds with explicit scope."""
-    refusal = "This kind of request is the owner's decision (--basis keeper)"
     try:
         request, cwd = payload["request"], payload["cwd"]
 
@@ -58,23 +127,24 @@ def _check_project_paths(payload):
             if (not isinstance(path, str) or len(path) > 4096
                     or not path.startswith('/') or path.endswith(' ')
                     or path != unicodedata.normalize('NFC', path)):
-                raise StoreError(refusal)
+                raise _Refusal("a path that is not plain, absolute and normalised")
             for char in path:
                 category = unicodedata.category(char)
                 if (category.startswith('C') or category in {'Zl', 'Zp'}
                         or (category == 'Zs' and char != ' ')):
-                    raise StoreError(refusal)
+                    raise _Refusal("a path that is not plain, absolute and normalised")
             if path != os.path.normpath(path):
-                raise StoreError(refusal)
+                raise _Refusal("a path that is not plain, absolute and normalised")
             root = os.path.realpath(cwd)
-            if (root != cwd
-                    or not (path == root or path.startswith(root.rstrip('/') + '/'))):
-                raise StoreError(refusal)
+            if root != cwd:
+                raise _Refusal("a session directory that is not its own real path")
+            if not (path == root or path.startswith(root.rstrip('/') + '/')):
+                raise _Refusal("outside the project")
             parts = path[len(root):].strip('/').split('/') if path != root else []
             if (any(part in PROTECTED_PROJECT_NAMES['components'] for part in parts)
                     or (parts and (parts[-1] in PROTECTED_PROJECT_NAMES['files']
                                    or parts[-1].startswith(PROTECTED_PROJECT_NAMES['prefixes'])))):
-                raise StoreError(refusal)
+                raise _Refusal("a protected path (.git, .claude, .codex, .asha, .mcp.json, .env, .netrc)")
             current = root
             for part in parts:
                 current = os.path.join(current, part)
@@ -83,55 +153,64 @@ def _check_project_paths(payload):
                 except FileNotFoundError:
                     break
                 if stat.S_ISLNK(mode):
-                    raise StoreError(refusal)
+                    raise _Refusal("a symlink in the path")
             if os.path.realpath(path) != path:
-                raise StoreError(refusal)
-
-        def parameters(params, allowed):
-            if any(value is not None and key not in allowed for key, value in params.items()):
-                raise StoreError(refusal)
+                raise _Refusal("a path that resolves elsewhere")
 
         if request.get("protocol") == "codex-app-server-v2":
-            method, params = request["method"], request["params"]
-            if method != "item/commandExecution/requestApproval":
-                raise StoreError(refusal)
-            parameters(params, CODEX_COMMAND_PARAMETERS)
-            if 'command' not in params or params.get('kind', 'command') != 'command':
-                raise StoreError(refusal)
-            inside(params.get("cwd"))
+            _check_codex(request, inside)
             return
         tool, values = request["tool_name"], request["input"]
         if not isinstance(tool, str) or not isinstance(values, dict):
-            raise StoreError(refusal)
+            raise _Refusal()
         if request.get('blocked_path') is not None:
             inside(request['blocked_path'])
         if tool == "Bash":
             sandbox = values.get('dangerouslyDisableSandbox')
             if sandbox is not None and sandbox is not False:
-                raise StoreError(refusal)
+                raise _Refusal()
             inside(cwd)
             return
         if tool == 'Glob':
             pattern = values.get('pattern')
             if (not isinstance(pattern, str) or pattern.startswith(('/', '~'))
                     or '..' in pattern.split('/')):
-                raise StoreError(refusal)
+                raise _Refusal()
         if tool in {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit"}:
             inside(values.get("notebook_path" if tool == "NotebookEdit" else "file_path"))
             if tool == 'Read' and re.fullmatch(r'.+[ \u202f](AM|PM)\.png',
                                                os.path.basename(values['file_path'])):
-                raise StoreError(refusal)
+                raise _Refusal()
         elif tool in {"Glob", "Grep", "LS"}:
             if "path" in values:
                 inside(values["path"])
         else:
-            raise StoreError(refusal)
+            raise _Refusal()
         for key in ("file_path", "notebook_path", "path"):
             if isinstance(values.get(key), str):
                 inside(values[key])
         inside(cwd)
+    except _Refusal:
+        raise
     except (KeyError, TypeError, AttributeError, ValueError, OSError, RecursionError, UnicodeError) as exc:
-        raise StoreError(refusal) from exc
+        raise _Refusal() from exc
+
+
+def own_basis_note(payload):
+    """The question's first line: whether ``--basis own`` may allow this, and the rule if not (#12).
+
+    Informative at open; ``decide`` reruns the same checks before any own-basis allow.
+    """
+    try:
+        _check_project_paths(payload)
+    except _Refusal as exc:
+        return ("Own basis: the owner's decision (" + (exc.rule or "not a kind the chair may allow")
+                + "); relay it with --basis keeper")
+    if payload["request"]["method"] == "item/fileChange/requestApproval":
+        return ("Own basis: the chair may decide these in-project file changes if they serve the assignment;"
+                " read the changes first")
+    return ("Own basis: the chair may decide this in-project command if it serves the assignment; read the"
+            " command first: network, secrets, installs and effects outside the project stay the owner's")
 
 
 # Request custody is authoritative even when display events have been pruned.
@@ -234,6 +313,13 @@ class NativeRequests:
             # Path resolution can touch a slow mount; never hold a database
             # writer while producing the informative scope notice.
             note = scope_note(payload, note_cwd)
+            subagent = payload.get("subagent_thread")
+            if subagent is not None:
+                note = "\n".join(filter(None, ("Requested by a Codex subagent (thread "
+                                                + json.dumps(subagent, ensure_ascii=True) + ") of this session", note)))
+            if kind == "native-permission":
+                # #12: say up front whether --basis own may allow it, and which rule if not.
+                note = own_basis_note({"cwd": note_cwd, "request": json.loads(body)}) + ("\n" + note if note else "")
         request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"asha-native:{sid}:{turn}:{provider_request_id}"))
         with self.store.db.transaction(write=True) as c:
             session = self._active(c, sid, generation, turn)
@@ -248,7 +334,10 @@ class NativeRequests:
                     raise StoreError("ACP native request belongs to another provider or session")
             if codex:
                 from .codex_protocol import request_key
-                if (session["harness"] != "codex" or payload["params"]["threadId"] != session["native_id"]
+                # A native subagent's request carries its thread (#6); describe() bound it to the request.
+                thread = payload.get("subagent_thread", session["native_id"])
+                if (session["harness"] != "codex" or payload["params"]["threadId"] != thread
+                        or ("subagent_thread" in payload and thread == session["native_id"])
                         or provider_request_id != request_key(payload["rpc_id"])):
                     raise StoreError("Codex native request belongs to another provider or thread")
                 if session["cwd"] != note_cwd:

@@ -1034,17 +1034,39 @@ An own-basis allow passes only these request and path checks:
   for `Write`; the general unusual-space rule still refuses U+202F paths.
 - A Claude frame's top-level `blocked_path`, when a string, passes the same
   path check. A non-string value other than null refuses the request.
-- Codex accepts only `item/commandExecution/requestApproval`, with a `command`
-  key, `kind` absent or equal to `command`, and a `cwd` passing the path check.
-  Non-null parameters are limited to `threadId`, `turnId`, `itemId`,
-  `approvalId`, `startedAtMs`, `command`, `commandActions`, `cwd`, `reason`
-  and `kind`. Network or permission amendments and other non-null parameters
-  are refused. File changes (`item/fileChange/requestApproval`) are always
-  the owner's decision: later patch notifications can change what runs without
-  updating the stored item. Permission-profile grants and other methods are
-  also refused on own basis. Native clarification uses `session answer-native`.
+- Codex command approvals (`item/commandExecution/requestApproval`) need a
+  `command` key, `kind` absent or equal to `command`, and a `cwd` passing the
+  path check. Non-null parameters are limited to `threadId`, `turnId`,
+  `itemId`, `approvalId`, `startedAtMs`, `command`, `commandActions`, `cwd`,
+  `reason`, `kind` and the five fields Codex 0.172.0 adds (#12), each with its
+  own rule: `environmentId` absent or `local`; `availableDecisions` absent or a
+  list that offers a plain `accept`; `proposedExecpolicyAmendment` absent or a
+  list of strings; `networkApprovalContext` absent; and
+  `proposedNetworkPolicyAmendments` absent or empty. Control replies with one
+  plain accept, never the offered amendment, so the proposed exec policy is
+  shown, not granted. Input to a running terminal (`kind: writeStdin`) is the
+  owner's.
+- Codex file changes (`item/fileChange/requestApproval`) require a retained full
+  file item for any approval. The chair may allow them when every
+  change is an `add`, `delete` or `update` whose `path`, and any update's
+  `move_path`, passes the path check. Non-null parameters are limited to
+  `threadId`, `turnId`, `itemId`, `startedAtMs` and `reason`; a `grantRoot`
+  is refused. The 0.172.0 schema leaves patch-update completeness unspecified.
+  A changed update before review invalidates the cached scope until a new full
+  item arrives.
+  A full item notification or patch update that differs from the open review
+  withdraws the pending approval and fails the turn ("Codex changed file
+  changes under review").
+- Permission-profile grants and other methods are refused on own basis.
+  Native clarification uses `session answer-native`.
 
-Malformed frames and path inspection errors produce the same refusal.
+A refusal names the rule that matched, for example `This kind of request is
+the owner's decision (--basis keeper): network access to example.invalid`.
+A Codex request's question opens with the same verdict, before any decision:
+`Own basis: the owner's decision (RULE); relay it with --basis keeper`, or
+`Own basis: the chair may decide ...; read the command first`. The verdict is
+informative; the decision reruns every check. Malformed frames and path
+inspection errors produce the plain refusal with no rule.
 A refused own-basis allow leaves the request pending. These path checks do not
 apply to keeper decisions, operator decisions or own-basis denials. On Claude,
 a denied request does not stop the job: it carries on without that call, and

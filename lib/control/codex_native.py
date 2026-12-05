@@ -9,7 +9,8 @@ from .store import StoreError
 def describe(payload):
     if (not isinstance(payload, dict) or payload.get("protocol") != "codex-app-server-v2"
             or payload.get("method") not in REQUEST_METHODS
-            or set(payload) - {"protocol", "rpc_id", "method", "params", "item"}):
+            or set(payload) - {"protocol", "rpc_id", "method", "params", "item", "subagent_thread",
+                               "file_changes_complete"}):
         raise StoreError("unsupported Codex native request")
     request_key(payload.get("rpc_id"))
     params = payload.get("params")
@@ -17,7 +18,13 @@ def describe(payload):
         raise StoreError("invalid Codex request parameters")
     for key in ("threadId", "turnId", "itemId"):
         _text(params.get(key), key)
+    # A native subagent's request (#6) names the subagent thread it came from.
+    if "subagent_thread" in payload and payload["subagent_thread"] != params["threadId"]:
+        raise StoreError("Codex subagent request names another thread")
     method = payload["method"]
+    if "file_changes_complete" in payload and (
+            method != "item/fileChange/requestApproval" or type(payload["file_changes_complete"]) is not bool):
+        raise StoreError("invalid Codex file review scope")
     if method == "item/tool/requestUserInput":
         if params.get("isBlocking") is not True:
             raise StoreError("nonblocking Codex native questions are not supported by the per-turn transport")
@@ -64,6 +71,8 @@ def describe(payload):
                 or item.get("type") != "fileChange" or item.get("id") != params["itemId"]
                 or not isinstance(item.get("changes"), list) or not item["changes"]):
             raise StoreError("Codex file approval requires exact changes without a session root grant")
+        if payload.get("file_changes_complete") is not True:
+            raise StoreError("Codex file approval requires complete retained changes")
         title = "Allow these exact Codex file changes?"
         for change in item["changes"]:
             if not isinstance(change, dict):

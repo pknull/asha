@@ -96,6 +96,9 @@ def rate_limit_status(params):
 
 # Distinct snapshot windows retained per turn; further buckets are ignored, never fatal.
 MAX_LIMIT_WINDOWS = 32
+# Native subagent threads one structured turn follows (#6); one more fails the turn by name.
+MAX_SUBAGENT_THREADS = 64
+SUBAGENT_ACTIVITY = frozenset({"started", "interacted", "interrupted", "completed"})
 
 
 class CodexProtocol:
@@ -125,6 +128,9 @@ class CodexProtocol:
         self.outbound = deque()
         self.bytes_queued = 0
         self.limit_windows = {}  # window -> last observation emitted this turn
+        self.subagents = set()  # native subagent threads of this session (native settings only)
+        self.child_turns = {}  # child thread -> (latest turn ID, active), bounded by subagents
+        self.reviewed = {}  # item key -> the file changes an opened approval showed
         self.call("initialize", {"clientInfo": {"name": "asha", "title": "Asha", "version": "1"},
                                  "capabilities": {"experimentalApi": actor is not None}})
 
@@ -222,6 +228,130 @@ class CodexProtocol:
         if turn and (self.turn_id is None or params.get("turnId") != self.turn_id):
             raise StoreError("Codex frame belongs to another turn")
 
+    def _subagent(self, params):
+        thread = params.get("threadId") if isinstance(params, dict) else None
+        return isinstance(thread, str) and thread in self.subagents
+
+    def _thread(self, params):
+        """This session's thread or one of its native subagents (#6); any other fails closed."""
+        if self._subagent(params):
+            return params["threadId"]
+        self._scope(params, turn=False)
+        return self.native_id
+
+    def _adopt(self, child, parent):
+        """Follow a subagent its own family started; a stranger's thread stays refused."""
+        if (not self.native_settings or self.native_id is None or not isinstance(child, str) or not child
+                or len(child.encode()) > 512 or child == self.native_id or child in self.subagents
+                or not isinstance(parent, str) or (parent != self.native_id and parent not in self.subagents)):
+            return False
+        if len(self.subagents) >= MAX_SUBAGENT_THREADS:
+            raise StoreError(f"Codex started more than {MAX_SUBAGENT_THREADS} subagent threads in one turn")
+        self.subagents.add(child)
+        return True
+
+    def _learn(self, thread, item):
+        """Adopt the threads a family member's own agent items name."""
+        if item.get("type") == "collabAgentToolCall" and item.get("senderThreadId") == thread:
+            receivers = item.get("receiverThreadIds")
+            for child in receivers if isinstance(receivers, list) else ():
+                self._adopt(child, thread)
+        elif item.get("type") == "subAgentActivity":
+            self._adopt(item.get("agentThreadId"), thread)
+
+    def _thread_started(self, params):
+        thread = params.get("thread")
+        if self.terminal or not isinstance(thread, dict):
+            return []
+        parent = thread.get("parentThreadId")
+        source = thread.get("source")
+        spawn = source.get("subAgent") if isinstance(source, dict) else None
+        spawn = spawn.get("thread_spawn") if isinstance(spawn, dict) else None
+        if parent is None and isinstance(spawn, dict):
+            parent = spawn.get("parent_thread_id")
+        if self._adopt(thread.get("id"), parent):
+            return [("progress", {"subtype": "subagent", "activity": "thread-started", "thread_id": thread["id"]})]
+        return []
+
+    def _subagent_frame(self, method, params):
+        """A subagent's frames are its own work: never this turn's answer, status or end."""
+        thread = params["threadId"]
+        if self.terminal:
+            return []  # its session's turn ended; the provider is being stopped
+        turn_id, active = self.child_turns.get(thread, (None, False))
+        in_turn = active and params.get("turnId") == turn_id
+        if method in {"item/started", "item/completed"} and isinstance(params.get("item"), dict):
+            self._learn(thread, params["item"])
+            if in_turn and params["item"].get("type") == "fileChange":
+                self._cache_file(thread, params["item"])
+        elif in_turn and method == "item/fileChange/patchUpdated":
+            self._patch(thread, params)
+        elif method in {"turn/started", "turn/completed"} and isinstance(params.get("turn"), dict):
+            turn = params["turn"]
+            observed = _text(turn.get("id"), "subagent turn ID")
+            status = turn.get("status")
+            event = {"subtype": "subagent", "activity": method.replace("/", "-"), "thread_id": thread}
+            if method == "turn/started":
+                if status == "inProgress" and observed != turn_id:
+                    if active:
+                        self._end_child_turn(thread, turn_id)
+                        raise StoreError("Codex subagent started a different turn before completing its active turn")
+                    self.child_turns[thread] = (observed, True)
+            else:
+                if turn_id is None or (active and observed == turn_id):
+                    self._end_child_turn(thread, observed)
+                event["status"] = status if status in {"completed", "failed", "interrupted"} else "unknown"
+            return [("progress", event)]
+        return []
+
+    def _item_key(self, thread, iid):
+        # A child file item is eligible for review only within its own turn.
+        return iid if thread == self.native_id else (thread, self.child_turns[thread][0], iid)
+
+    def _check_file_review(self, thread, iid, changes):
+        key = self._item_key(thread, iid)
+        if key in self.reviewed and changes != self.reviewed[key]:
+            for pending_key, request in list(self.requests.items()):
+                params = request["params"]
+                if (request["method"] == "item/fileChange/requestApproval"
+                        and params["threadId"] == thread and params["itemId"] == iid):
+                    self._withdraw(pending_key, allow_partial=True)
+            raise StoreError("Codex changed file changes under review; the decision covered only the reviewed changes")
+        return key
+
+    def _cache_file(self, thread, item):
+        key = self._check_file_review(thread, _text(item.get("id"), "item ID"), item.get("changes"))
+        size = len(json.dumps(item, ensure_ascii=True).encode())
+        self.items.pop(key, None)
+        self.item_bytes -= self.item_sizes.pop(key, 0)
+        if size <= MAX_REVIEW_BYTES:
+            while self.items and (len(self.items) >= 128 or self.item_bytes + size > MAX_ITEM_CACHE_BYTES):
+                old_id = next(iter(self.items))
+                self.items.pop(old_id)
+                self.item_bytes -= self.item_sizes.pop(old_id)
+            self.items[key] = item
+            self.item_sizes[key] = size
+            self.item_bytes += size
+        # Large ordinary patches still produce tool events. An exact
+        # approval requiring omitted/evicted bytes remains unavailable.
+
+    def _patch(self, thread, params):
+        """Invalidate the cached file item when a patch update changes it."""
+        iid = _text(params.get("itemId"), "item ID")
+        changes = params.get("changes")
+        if not isinstance(changes, list) or not all(
+                isinstance(change, dict) and isinstance(change.get("path"), str) for change in changes):
+            raise StoreError("invalid Codex patch update")
+        key = self._check_file_review(thread, iid, changes)
+        if key in self.reviewed:
+            return
+        cached = self.items.get(key)
+        # The schema does not say whether an update contains the whole patch.
+        # Only a new full item can restore approval scope after a change.
+        if cached is not None and changes != cached.get("changes"):
+            self.items.pop(key)
+            self.item_bytes -= self.item_sizes.pop(key)
+
     def _response(self, value):
         rid = value.get("id")
         request_key(rid)
@@ -301,27 +431,36 @@ class CodexProtocol:
         method, params = value["method"], value.get("params")
         if method == 'item/tool/call':
             return self._actor_request(value)
+        thread = self._thread(params) if method in REQUEST_METHODS else None
         if method not in REQUEST_METHODS or self.open_request is None:
             raise StoreError("unsupported Codex native request: " + str(method)[:100])
-        self._scope(params)
+        if thread == self.native_id:
+            self._scope(params)
+        elif self.child_turns.get(thread) != (params.get("turnId"), True):
+            raise StoreError("Codex request does not belong to an active Codex subagent turn")
         key = request_key(value.get("id"))
         if key in self.actor_seen:
             raise StoreError('Codex request ID changed type')
         _text(params.get("itemId"), "request item ID")
         payload = {"protocol": "codex-app-server-v2", "rpc_id": value["id"], "method": method, "params": params}
+        if thread != self.native_id:
+            # Reviewed and answered as this session's own; the request names its subagent (#6).
+            payload["subagent_thread"] = thread
         if method == "item/fileChange/requestApproval":
-            item = self.items.get(params["itemId"])
-            if item is None and key in self.seen:
-                item = json.loads(self.seen[key]).get("item")
+            item_key = self._item_key(thread, params["itemId"])
+            item = self.items.get(item_key)
+            retained = json.loads(self.seen[key]) if key in self.seen else {}
+            retained_item = retained.get("item")
+            if item is None:
+                item = retained_item
             if params.get("grantRoot") is not None or item is None or item.get("type") != "fileChange":
                 raise StoreError("unsupported Codex file approval: lacks exact retained changes or requests a session-wide root grant")
             payload["item"] = item
-            if key in self.seen:
-                retained = json.loads(self.seen[key]).get("item")
-                if retained and retained.get("changes") == item.get("changes"):
-                    # Completion changes item status, not the approved diff.
-                    # A retry retains the exact original review snapshot.
-                    payload["item"] = retained
+            payload["file_changes_complete"] = True
+            if retained_item and retained_item.get("changes") == item.get("changes"):
+                # A retry retains the original snapshot and scope evidence.
+                payload["item"] = retained_item
+                payload["file_changes_complete"] = retained["file_changes_complete"]
         from .codex_native import describe
         describe(payload)
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True, allow_nan=False)
@@ -339,6 +478,8 @@ class CodexProtocol:
         self.seen[key] = canonical
         self.seen_bytes += size
         self.requests[key] = payload
+        if method == "item/fileChange/requestApproval":
+            self.reviewed[self._item_key(thread, params["itemId"])] = payload["item"]["changes"]
         return []
 
     def _actor_request(self, value):
@@ -393,6 +534,17 @@ class CodexProtocol:
         self.outbound = deque(item for item in self.outbound if item["key"] != key)
         self.bytes_queued = sum(len(item["raw"]) - item["offset"] for item in self.outbound)
         self.requests.pop(key)
+        return partial
+
+    def _end_child_turn(self, thread, turn_id):
+        self.child_turns[thread] = (turn_id, False)
+        partial = False
+        for key, request in list(self.requests.items()):
+            if request.get("subagent_thread") == thread and request["params"]["turnId"] == turn_id:
+                partial |= self._withdraw(key, allow_partial=True)
+        if partial:
+            # A partial JSON line cannot be discarded while keeping stdin usable.
+            raise StoreError("Codex subagent turn ended during response transmission")
 
     def feed(self, value):
         if not isinstance(value, dict) or value.get("jsonrpc", "2.0") != "2.0":
@@ -404,10 +556,14 @@ class CodexProtocol:
             raise StoreError("invalid Codex notification")
         if "id" in value:
             if self.terminal:
+                if self._subagent(params):
+                    return []  # a subagent outliving its session's turn is never answered
                 raise StoreError("Codex requested work after the terminal event")
             return self._request(value)
         if method == "serverRequest/resolved":
-            self._scope(params, turn=False)
+            if self.terminal and self._subagent(params):
+                return []
+            self._thread(params)
             key = request_key(params.get("requestId"))
             if key in self.actor_seen:
                 if key in self.actor_requests:
@@ -419,6 +575,10 @@ class CodexProtocol:
                 return []
             self._withdraw(key)
             return []
+        if self._subagent(params):
+            return self._subagent_frame(method, params)
+        if method == "thread/started" and self.native_settings:
+            return self._thread_started(params)
         if method == "thread/goal/cleared":
             # Codex0.153.4 emits this on resume before turn/start responds.
             # It clears native thread metadata, not an Asha turn or goal.
@@ -459,8 +619,10 @@ class CodexProtocol:
                 if turn.get("status") != "inProgress":
                     raise StoreError("invalid Codex started turn status")
                 return [("progress", {"subtype": "turn-started"})]
+            # A subagent's request may outlive its session's turn; it is withdrawn below.
+            own = any("subagent_thread" not in request for request in self.requests.values())
             if (turn.get("status") not in {"completed", "failed", "interrupted"}
-                    or (self.requests or self.actor_requests) and turn["status"] == "completed"):
+                    or (own or self.actor_requests) and turn["status"] == "completed"):
                 raise StoreError("Codex terminal turn has pending requests or invalid status")
             success = turn["status"] == "completed"
             error = turn.get("error")
@@ -488,24 +650,25 @@ class CodexProtocol:
                 raise StoreError("invalid Codex item")
             iid = _text(item.get("id"), "item ID")
             kind = _text(item.get("type"), "item type")
-            if kind == "collabAgentToolCall":
+            if kind == "collabAgentToolCall" and not self.native_settings:
                 raise StoreError("native Codex agent delegation is unsupported; use tracked Asha workers")
+            if self.native_settings and kind in {"collabAgentToolCall", "subAgentActivity"}:
+                # Structured utilities keep the user's native subagents (#6).
+                self._learn(self.native_id, item)
+                if kind == "subAgentActivity":
+                    event = {"subtype": "subagent"}
+                    if item.get("kind") in SUBAGENT_ACTIVITY:
+                        event["activity"] = item["kind"]
+                    if self._subagent({"threadId": item.get("agentThreadId")}):
+                        event["thread_id"] = item["agentThreadId"]
+                    return [("progress", event)]
             if kind == "fileChange":
-                size = len(json.dumps(item, ensure_ascii=True).encode())
-                self.items.pop(iid, None)
-                self.item_bytes -= self.item_sizes.pop(iid, 0)
-                if size <= MAX_REVIEW_BYTES:
-                    while self.items and (len(self.items) >= 128 or self.item_bytes + size > MAX_ITEM_CACHE_BYTES):
-                        old_id = next(iter(self.items))
-                        self.items.pop(old_id)
-                        self.item_bytes -= self.item_sizes.pop(old_id)
-                    self.items[iid] = item
-                    self.item_sizes[iid] = size
-                    self.item_bytes += size
-                # Large ordinary patches still produce tool events. An exact
-                # approval requiring omitted/evicted bytes remains unavailable.
-            if kind in {"commandExecution", "fileChange", "mcpToolCall"}:
+                self._cache_file(self.native_id, item)
+            if kind in {"commandExecution", "fileChange", "mcpToolCall", "collabAgentToolCall"}:
                 detail = {"tool_id": iid, "name": kind}
+                tool = item.get("tool")
+                if kind == "collabAgentToolCall" and isinstance(tool, str) and 0 < len(tool.encode()) <= 128:
+                    detail["agent_tool"] = tool
                 detail['status'] = 'completed' if method == 'item/completed' else 'inProgress'
                 if item.get("status") is not None:
                     detail["status"] = _text(item["status"], "tool status", 128)
@@ -539,6 +702,8 @@ class CodexProtocol:
             if not params["willRetry"]:
                 events.append(("provider-status", {**error_status(params.get("error")), "source": "turn_error"}))
             return events
+        if method == "item/fileChange/patchUpdated":
+            self._patch(self.native_id, params)
         if method.startswith(("item/", "turn/")) and "request" not in method.lower():
             return [("progress", {"subtype": method[:200]})]
         raise StoreError("unsupported Codex notification: " + method[:100])

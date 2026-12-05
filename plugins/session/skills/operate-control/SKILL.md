@@ -362,9 +362,14 @@ Control refuses an own-basis allow it cannot confirm is in-project: a path
 that is outside the project, relative, not in plain normal form, reached
 through a symlink or written with unusual characters; the project's `.git`,
 `.claude`, `.codex` and `.asha` directories and its `.env`, `.netrc` and
-`.mcp.json` files; a tool other than the file tools and Bash; a Codex file
-change; a Codex request that carries network or permission changes. A refusal
-means the decision is the Keeper's, not that the request needs rewording.
+`.mcp.json` files; a tool other than the file tools and Bash; a Codex
+permission profile or input to a running Codex terminal; a Codex request that
+carries network access, a network policy change, another environment or a
+field Control does not know. A Codex file change inside the project is yours
+to decide; read its changes as you would a command. A refusal names the rule
+that matched, and a Codex request's question opens with the same verdict
+(`Own basis: ...`). A refusal means the decision is the Keeper's, not that the
+request needs rewording.
 Those protected names are checked on path arguments only: a `Grep` or `Glob`
 search, like a shell command, can still reach such files, so read the pattern
 as you would read a command. Control cannot

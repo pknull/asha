@@ -1047,6 +1047,25 @@ class SessionHubTests(unittest.TestCase):
         self.assertNotEqual(self.hub.show(sid)['activity'], 'finished')
         self.assertEqual(self.owner_start.call_count, 2)
 
+    def test_failed_structured_turn_names_its_reason_on_the_row(self):
+        # #6: a failed turn's row said only "failed"; the recorded reason sat in
+        # recovery, so the list showed an empty result and no cause.
+        from lib.control.session_store import SessionStore
+        row = self.launch(transport='structured')
+        sid = row['session_id']
+        with SessionStore(self.config) as sessions:
+            session = sessions.claim_owner(sid)
+            message = sessions.claim_turn(sid, session['generation'])
+            sessions.finish(sid, session['generation'], message['turn_id'], success=False,
+                            reason='Codex frame belongs to another thread')
+            with sessions.db.transaction(write=True) as c:
+                c.execute('UPDATE managed_sessions SET owner_pid=NULL,owner_identity=NULL WHERE session_id=?', (sid,))
+        failed = self.hub.show(sid)
+        self.assertEqual(failed['activity'], 'failed')
+        self.assertEqual(failed['reason'], 'Turn failed (transport): Codex frame belongs to another thread')
+        listed = self.hub.list()['rows']
+        self.assertEqual([item['reason'] for item in listed if item['session_id'] == sid], [failed['reason']])
+
     def test_failed_launch_can_resume_after_ownership_check(self):
         sid = str(uuid.uuid4())
         with mock.patch('lib.control.session_hub.open_room', side_effect=ValueError('missing harness')):
