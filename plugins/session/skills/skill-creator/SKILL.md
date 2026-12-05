@@ -52,6 +52,8 @@ skill-name/
 
 **Harness neutrality (asha addition):** Asha installs skills into Claude Code, Codex, Copilot CLI, OpenCode and Pi, so read "Claude" in this text as the running agent, and name a harness in a skill only where its behaviour differs, with the exact tested harness qualifier.
 
+**Conditional dependencies (asha addition):** When a workflow relies on another skill, name the dependency early and say what it owns and when to read it. Let the tool skill own its setup and the project own its local rules. Keep any authorization boundary that applies to the workflow visible in the workflow itself. A reference does not load a skill. If it is unavailable, explain which part is blocked and continue only where the requested work can still be verified.
+
 #### Bundled Resources (optional)
 
 ##### Scripts (`scripts/`)

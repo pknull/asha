@@ -1,6 +1,6 @@
 # Asha
 
-**Version**: 3.2.0
+**Version**: 3.3.0
 
 Asha is the optional identity layer for Claude Code, OpenAI Codex, GitHub
 Copilot CLI, and OpenCode. It keeps ordinary launches small: three compact hot
@@ -96,6 +96,10 @@ take effect through the link without lockfile or drift checks. The source root
 can be a Stow symlink. Install and doctor skip skills with mismatched names
 or links escaping the source root. Uninstall removes only the harness mounts.
 See [local skill setup](../../docs/find-skills.md#local-skills-you-author).
+
+Use `asha-skill-hygiene` to compare overlapping local and installed skills.
+It checks discovery scope, effective behavior, and callers, then reports
+which copies to keep or consider consolidating or retiring.
 
 ## Harness injection
 

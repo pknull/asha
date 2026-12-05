@@ -27,7 +27,7 @@ class DevopsMountTests(unittest.TestCase):
                 text=True, timeout=120)
             self.assertEqual(0, result.returncode, result.stdout)
             for harness in ('claude', 'codex'):
-                for name in ('inspect', 'unifi', 'change'):
+                for name in ('inspect', 'unifi', 'change', 'asdf'):
                     source = ROOT / 'plugins/devops/skills' / name
                     mount = home / ('.' + harness) / 'skills' / ('devops-' + name)
                     self.assertTrue(mount.is_symlink())

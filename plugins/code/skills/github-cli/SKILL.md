@@ -1,6 +1,6 @@
 ---
 name: code-github-cli
-description: "Portable GitHub CLI (gh) foundation: bounded repository, issue, pull-request, review-discussion, Actions and release reads, plus explicitly requested draft PRs, comments and review requests. Use when a task needs GitHub data or a GitHub write through gh rather than an MCP server; merge, approval and release publication need separate authorization."
+description: "Portable GitHub CLI (gh) guidance for bounded repository, issue, pull-request, review, Actions and release reads, explicit writes, and branch-push preflight. Use when a task needs GitHub data, a GitHub write through gh, or checks before an authorized branch push. Merge, approval and release publication need separate authorization."
 license: MIT
 compatibility: "Requires the GitHub CLI (gh). Documented commands, flags and JSON fields are checked against gh 2.45.0."
 ---
@@ -158,9 +158,39 @@ gh pr edit NUMBER --repo HOST/OWNER/REPO --add-reviewer LOGIN
 
 - Create pull requests as drafts. Push only the pull request's own feature branch,
   and only when the user asked for this pull request:
-  never the default or base branch, and never force-push.
+  never the default or base branch, and never force-push. Run the preflight below.
   Then pass `--head` so `gh` does not offer to push or fork.
 - A review request asks for review; it does not approve anything.
+
+## Preflight an authorized branch push
+
+1. From the intended checkout, confirm the source commit, the actual push
+   endpoint, and the full destination branch ref. A remote can fetch and
+   push to different endpoints. Verify which repository will receive the
+   push without displaying credentials embedded in configuration. Confirm
+   every destination if the remote has more than one push URL.
+2. Read the live destination tip. For a new branch, confirm that the
+   destination is absent and use the agreed base for review. Inspect every
+   outgoing commit and the resulting diff against that tip or base. Check
+   intermediate changes too, since a later revert still publishes their
+   history. Stop if the range contains unrelated work or cannot be reviewed
+   with the objects and access available.
+3. Check the repository's CI and release rules for this branch and the
+   changes being pushed. Follow referenced workflow or pipeline definitions
+   when they determine which jobs run. Routine checks need no extra gate
+   unless repository policy says otherwise. A push that triggers a deploy,
+   release, migration, or other consequential change needs authorization
+   covering that effect. If a material trigger cannot be determined, report
+   the missing evidence before publishing. Leave any manual approval gates
+   to their owners.
+4. Recheck the destination immediately before pushing. If it moved, review
+   the new range. Push the reviewed commit to the exact authorized ref
+   using normal repository hooks and a non-forced update. Check push
+   configuration for extra tags, submodule pushes, or mirroring. Limit
+   the push to the authorized update.
+5. Read the live destination ref after the push and report its observed
+   commit. If the remote state does not establish the result, report it as
+   unverified and diagnose before retrying.
 
 ## Separately authorized actions
 

@@ -1,17 +1,17 @@
 # DevOps Plugin
 
-**Version**: 0.1.1
+**Version**: 0.2.0
 
-Portable infrastructure procedures for Claude, Codex, Copilot and OpenCode.
-One canonical source per skill; the existing Asha installer mounts them as
-`devops-inspect`, `devops-unifi` and `devops-change`. These are skills, not
-colon-named slash commands. No harness-specific tool grants are bundled.
+Portable infrastructure and local tooling procedures. The Asha installer
+mounts each canonical skill as `devops-<name>` in the native skill surface.
+Each harness retains its own permissions.
 
 | Skill | Responsibility |
 |---|---|
 | inspect | Owned inventory, strict SSH identity gate, bounded Linux baselines, evidence gaps and targeted follow-up |
 | unifi | Read-only controller inventory/health with a filtered legacy API helper |
 | change | Explicitly authorized changes with preflight, recovery and verification |
+| asdf | Project version pins, executable and shim diagnostics, and authorized installation of missing pinned tools |
 
 Ask to inspect the owned systems, discover UniFi clients, or plan a named
 infrastructure change. The matching skill supplies its workflow. Scripts are

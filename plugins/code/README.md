@@ -1,6 +1,6 @@
 # Code Plugin
 
-**Version**: 1.10.1
+**Version**: 1.11.0
 
 Development workflows for implementation, debugging, review, refactoring,
 verification, game UX design review, PostgreSQL work, technical diagrams, and
@@ -20,6 +20,8 @@ guarded issue processing.
 | Read or act on GitHub with `gh` | Ask for the `github-cli` skill | Portable gh foundation: bounded reads, explicit writes, separately authorized merge and release |
 | Give a task, worker, or Room its own jj checkout | Ask for the `jj-workspace` skill | Creates a workspace inside the project and explains how to work in it |
 | Draw or render a technical diagram | Ask for the `plantuml` skill | Creates PlantUML from a description or code and renders or checks local sources |
+| Check a version bump or release candidate | Ask for the `release-check` skill | Checks the candidate against the release base and verifies that earlier results still apply |
+| Retire a Git worktree or jj workspace | Ask for the `workspace-cleanup` skill | Checks active ownership and recoverability before removing the checkout |
 
 Commands coordinate work. Agents perform one bounded role. Skills add domain
 instructions. Most users should start with a command rather than selecting a
@@ -154,9 +156,11 @@ read-only tool allowlist; the boundary is advisory on other harnesses.
 | Skill | Purpose | Example request |
 |---|---|---|
 | `postgres` (installed as `code-postgres`) | Query plans, schema design, RLS, migration safety, and database security | `Use code-postgres to review this migration and RLS policy.` |
-| `github-cli` (installed as `code-github-cli`) | Portable GitHub CLI foundation: discovery and authentication checks, bounded repository, issue, PR, review, Actions and release reads, explicit draft PRs, comments and review requests; merge, approval and release need separate authorization | `Use code-github-cli to summarise the failing checks on PR 42 in OWNER/REPO.` |
+| `github-cli` (installed as `code-github-cli`) | Portable GitHub CLI foundation for bounded reads, explicit writes, and checking outgoing commits and CI effects before an authorized push | `Use code-github-cli to summarise the failing checks on PR 42 in OWNER/REPO.` |
 | `jj-workspace` (installed as `code-jj-workspace`) | Create and use an in-project jj workspace for parallel, isolated, or unattended work | `Use code-jj-workspace to give this worker its own checkout from main.` |
 | `plantuml` (installed as `code-plantuml`) | Author, render, and validate local PlantUML diagrams, including Markdown fences and links | `Use code-plantuml to draw the request path and render it as SVG.` |
+| `release-check` (installed as `code-release-check`) | Base-relative version decisions and evidence checks for the candidate artifacts | `Check whether this branch already bumped the package version and whether the previous smoke test still applies.` |
+| `workspace-cleanup` (installed as `code-workspace-cleanup`) | Assess and retire Git worktrees and jj workspaces with verified retention of their work | `Check whether this workspace can be removed without losing work.` |
 
 `github-cli` needs no MCP server, persona, Memory or issue-loop configuration.
 Repository policy and workflow limits stay with their owners: `/code:issue-loop`

@@ -110,15 +110,40 @@ Required: `name` plus exactly one of `book_id` or `chapter_id`. Body is exactly 
 
 ## Recipe — update a page
 
-```bash
-PAGE_ID=42
-curl -sS -X PUT "$BOOKSTACK_BASE_URL/pages/$PAGE_ID" \
-  -H "Authorization: Token $BOOKSTACK_API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d "$(jq -n --arg md 'Updated body in markdown.' '{markdown: $md}')"
-```
+Update only the page and scope the user requested. Use the same
+`/pages/<id>` endpoint for the initial read, update, and verification.
 
-Only send the fields you want to change. To rename a page, send `{name: "..."}`. To move it to a different chapter, send `{chapter_id: <new_id>}`.
+1. Read the page. Confirm its ID and location and retain its current
+   `updated_at`, content, and relevant metadata. Use the page's Markdown
+   source when available. For an HTML-authored page, edit its HTML directly.
+   If the source format is unclear, resolve it before preparing the update.
+2. For a section edit, locate a unique heading, anchor, or structural block.
+   Change only the requested range in the source and preserve surrounding
+   content, links, and anchors. If the section is ambiguous, clarify the
+   target. A body update sends the complete revised body, with exactly one
+   of `markdown` or `html`. A rename or move sends only the relevant field
+   such as `name` or `chapter_id`. If the page already has the requested
+   content or field value, stop and report it as already current.
+3. Immediately before the `PUT`, reread the page and compare it with the
+   page read used for drafting. Compare the content and relevant metadata
+   as well as the timestamp. If the target section, page location, or
+   source format changed, stop and report the conflict. If changes are
+   outside the requested edit and can be preserved, reapply the same edit
+   to the fresh page once, verify the resulting diff, then repeat the
+   pre-write read. Stop on further drift. A whole-body replacement has no
+   unaffected section to rebase onto.
+4. Send the prepared JSON with `PUT` and check the HTTP response. Use the
+   server's documented write precondition against the final read if the
+   running API supports one for this endpoint. A client-side reread leaves
+   a window for a concurrent edit between the read and write. If the
+   request times out or the outcome is unclear, read the page before
+   deciding what happened. Never replay an uncertain write.
+5. Reread the page after the write. Confirm the ID, the requested change,
+   and preservation of the unaffected content and fields. Compare the
+   stored source with the prepared result, accounting for any verified
+   server normalization. Report success only when read-back establishes
+   the intended result. If verification fails, name the discrepancy or
+   missing evidence and stop further writes.
 
 ## Recipe — list pages in a book
 
@@ -171,9 +196,12 @@ For an external URL link instead of a file upload, swap `-F "file=@..."` for `-F
 
 ## Common patterns
 
-**Refresh a page from a markdown source file**: read the file with `Read`, then `PUT /pages/$PAGE_ID` with the markdown body. Round-trips cleanly.
+**Refresh from a Markdown source file.** Read the file and follow the update
+recipe. Treat the file as a whole-body replacement only when that is the
+requested scope.
 
-**Find-and-update**: search → grab a page ID from results → read full page → modify markdown → PUT update. Three calls; cleaner than trying to do it in one.
+**Find and update.** Search for the page, resolve its ID, then use the update
+recipe with that ID.
 
 **Cross-page link discovery**: BookStack's search returns hits across all entities. Use `?filter[book_id]=...` on `/pages` to scope when you know the book.
 

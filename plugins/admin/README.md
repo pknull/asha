@@ -1,6 +1,6 @@
 # Admin Plugin
 
-**Version**: 0.7.0
+**Version**: 0.8.0
 
 Skills for personal administration, grounded search, computation, and knowledge management.
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — admin 0.8.0, asha 3.3.0, code 1.11.0, devops 0.2.0, session 3.12.2
+
+- New skills: `code-release-check` (base-relative version and evidence checks
+  for a release candidate), `code-workspace-cleanup` (retire a Git worktree or
+  jj workspace only after its work is verified retained), `devops-asdf`
+  (version pins, shim diagnostics, authorized installs of missing pinned
+  tools) and `asha-skill-hygiene` (compare overlapping local and installed
+  skills).
+- `admin-bookstack` edits one page in the requested scope, rereads before
+  the write and stops on drift, and verifies by read-back. A client-side
+  reread still leaves a window before the write; the skill says so.
+- `code-github-cli` checks outgoing commits and CI effects before an
+  authorized push.
+- `session-skill-creator` asks a skill to name the skills it depends on,
+  what each owns and when to read it.
+
 ## Unreleased — pre-push gate
 
 - The pre-push hook runs the Python suite (scrubbed, stopping at the first
