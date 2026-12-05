@@ -110,6 +110,8 @@ it. Do not load the entire archive at every conversation start.
   and being retained, preserve speaker attribution and link the source or
   local private copy. An archive link is not a transcript import. Do not sweep
   unrelated harness histories into the chat bundle.
+- `walkthroughs/<topic>.md`: per-topic notes of the `personal-walkthrough`
+  skill (`type: walkthrough-topic`), which owns their format.
 - `threads.md` and `observations.md` are short reading guides, not growing logs.
   `.history/` preserves original migration evidence, excluded from live concepts.
 

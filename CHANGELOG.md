@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — personal 0.3.0: walkthrough skill
+
+- New skill `personal-walkthrough`, for one system or one question the Keeper
+  owns. It reads the live system, asks how the Keeper thinks it works, fills one
+  missing piece per message with its evidence, and ends with the picture in
+  their words and one "what would break if" question.
+- It starts only on the Keeper's word; it may be offered in one line after a
+  deploy or large change. Instructions only: no tool, hook or permission
+  changes, and nothing enforces the offer or the start rule.
+- Notes on what is solid and shaky are kept per topic in the private
+  `personal-chat` bundle, under `chat/walkthroughs/`, with that skill's storage
+  rules and the OKF writer.
+- Reinstall each target for the skill to appear.
+
 ## Unreleased — image 2.3.0: headshots from a reference photo
 
 - New `image-headshot` skill (`plugins/image/skills/headshot/`): professional
