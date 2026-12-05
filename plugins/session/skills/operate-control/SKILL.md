@@ -221,9 +221,9 @@ applies 100 when it is omitted). A Copilot worker is one prompt-mode run
   on: a path outside the folder other than the system temporary directory,
   whether given to a file tool or named in a shell command; a URL; an MCP
   tool (the built-in GitHub servers are off). So the brief has it create its jj
-  workspace under the system temporary directory (`jj workspace add
-  /tmp/NAME`), never beside the project; review and land from there before a
-  reboot clears it.
+  workspace inside the project (`mkdir -p .workspaces && jj workspace add
+  .workspaces/NAME`, globally ignored), never beside it, and use jj only
+  there: git in a nested workspace acts on the main checkout.
 - Asha's deny guards hold: a denied command is refused although the shell is
   approved, also among eight parallel calls. Copilot treats a guard that
   outlasts its 15-second timeout as no objection (upstream copilot-cli#2893),
