@@ -75,7 +75,9 @@ your dotfiles repo.
 
 `install.sh` is idempotent. Re-running skips already-correct state and
 refuses mismatched symlinks unless `--force`. `uninstall.sh` is also
-idempotent. Plugins listed in `namespaces.json` under `_optional` are excluded
+idempotent. In a harness directory it removes a broken symlink only when the
+link's stored target lies in this checkout or the imported-skill store; any
+other broken link stays, whatever its name. Plugins listed in `namespaces.json` under `_optional` are excluded
 from default installs; `--with-canary` includes them, while `--only test`
 selects the test plugin directly.
 
@@ -282,6 +284,14 @@ So `/panel-system:panel` (Claude) and the prompt `panel-system-panel.md`
 | Scope | wrapper only | wrapper only | wrapper only | wrapper only |
 | Delivery | launch-time identity file; operation via SessionStart | launch-time combined render as `developer_instructions` | launch-time instruction directory with separate files | launch-time combined file |
 | Orchestrator stance | combined chair file (default on) | combined chair file (default on) | chair instructions file (default on) | combined chair file (default on) |
+
+A wrapped launch that cannot render or deliver its identity exits 1 with the
+reason instead of starting the plain harness: a missing `soul.md`, `voice.md`
+or `keeper.md` (the installer creates them), a merge over its byte budget, a
+Codex render longer than one launch argument, or an unwritable Copilot
+instructions directory. Run the harness command itself for a session without
+Asha. Workers (`ASHA_SESSION_PROFILE=worker` or `ASHA_PERSONA=0`) and native
+management subcommands render no identity and launch as before.
 
 Every wrapped no-argument launch — bare `asha` or an explicit `asha
 claude`/`asha codex`/`asha copilot`/`asha opencode` — opens the seat: the

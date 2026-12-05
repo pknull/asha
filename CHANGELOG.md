@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — launcher identity refusal and uninstall ownership (#9, #10)
+
+- `asha claude`, `asha codex`, `asha copilot` and `asha opencode` no longer
+  start the plain harness when the identity cannot be rendered (a missing
+  `soul.md`, `voice.md` or `keeper.md`, an over-budget merge, a missing merge
+  script) or delivered (a Codex render over the 120,000-byte launch argument,
+  an unwritable Copilot instructions directory). They exit 1 and name the
+  reason; `asha pi` already did. Workers, `ASHA_PERSONA=0` and native
+  management subcommands render no identity and are unchanged, and a
+  successful launch still execs the harness, so its exit status and signals
+  reach the caller (#9; `tests/test-launch-identity.sh`). The `asha doctor`
+  Codex daemon probe now gives its scratch home placeholder identity files,
+  so it still exercises the wrapped launch rather than reporting a false
+  failure.
+- Uninstall no longer treats a broken link in a harness directory as Asha's
+  because its target is spelled `asha` or `asha-*`. That rule served the
+  relative bin shims, which left this sweep in 8ac87033; it deleted unrelated
+  broken links. A broken link is removed only when its stored target lies in
+  the checkout or the imported-skill store (#10; `tests/test-uninstall.sh`
+  test 10, all five harnesses).
+
 ## Unreleased — personal 0.3.0: walkthrough skill
 
 - New skill `personal-walkthrough`, for one system or one question the Keeper

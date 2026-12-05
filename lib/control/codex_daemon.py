@@ -90,7 +90,9 @@ def _wrapper_problems(asha_root: Path) -> list[str]:
 
     Nothing touches the live home: HOME and ASHA_HOME are temporary, the stub
     stands in for Codex, and an install manifest satisfies the launcher's
-    freshness gate without installing anything.
+    freshness gate without installing anything. Placeholder identity files
+    stand in for the ones every install bootstraps: a wrapped launch without
+    an identity refuses rather than starting Codex (#9).
     """
     root = os.path.realpath(asha_root)
     launcher = Path(root) / "bin" / "asha"
@@ -102,6 +104,8 @@ def _wrapper_problems(asha_root: Path) -> list[str]:
         manifests = home / ".asha" / "install-manifests"
         manifests.mkdir(parents=True)
         (manifests / "codex.json").write_text(json.dumps({"artifacts": [{"source": root + "/plugins/doctor"}]}))
+        for name in ("soul.md", "voice.md", "keeper.md"):
+            (home / ".asha" / name).write_text(f"# Doctor probe placeholder {name}\n")
         stub = Path(scratch) / "codex"
         stub.write_text(_STUB)
         stub.chmod(0o700)

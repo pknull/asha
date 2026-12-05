@@ -274,6 +274,57 @@ fi
   && ok "legacy generated file preserved until explicit adoption" \
   || fail "legacy generated file preserved until explicit adoption"
 
+# ---------------------------------------------------------------------------
+# Test 10 (#10): a broken link is Asha's only when its stored target lies in
+# this checkout or the imported-skill store. Harness directories never hold
+# Asha's relative bin shims, so a broken relative link spelled `asha` or
+# `asha-*` there belongs to someone else and survives every harness sweep.
+# ---------------------------------------------------------------------------
+echo "--- test 10: broken links: only Asha-sourced ones are removed ---"
+build_sandbox
+rm -rf "$SANDBOX/.config" "$SANDBOX/.pi"
+mkdir -p "$SANDBOX/.codex/prompts" \
+         "$SANDBOX/.config/opencode/skills" "$SANDBOX/.pi/agent/skills"
+SWEPT_DIRS=(
+  "$SANDBOX/.claude/skills" "$SANDBOX/.claude/agents" "$SANDBOX/.claude/commands"
+  "$SANDBOX/claude-styles-target"
+  "$SANDBOX/.codex/skills" "$SANDBOX/.codex/agents" "$SANDBOX/.codex/prompts"
+  "$SANDBOX/.copilot/skills" "$SANDBOX/.copilot/agents"
+  "$SANDBOX/.config/opencode/skills" "$SANDBOX/.pi/agent/skills"
+)
+for dir in "${SWEPT_DIRS[@]}"; do
+  ln -s asha "$dir/foreign-bare"
+  ln -s asha-notes "$dir/foreign-dash"
+  ln -s "$REPO_ROOT/plugins/retired-plugin/skills/gone" "$dir/owned-retired"
+  ln -s "$SANDBOX/.asha/skills/gone-import" "$dir/owned-imported"
+done
+before_foreign=""
+for dir in "${SWEPT_DIRS[@]}"; do
+  before_foreign+="$(readlink "$dir/foreign-bare")|$(readlink "$dir/foreign-dash");"
+done
+run_uninstall --dry-run >/dev/null 2>"$SANDBOX/dry-run.err" || true
+if grep -q 'foreign-bare\|foreign-dash' "$SANDBOX/dry-run.err"; then
+  fail "dry-run plans no removal of foreign broken links"
+else
+  ok "dry-run plans no removal of foreign broken links"
+fi
+if out="$(run_uninstall 2>&1)"; then
+  ok "uninstall with broken links exits 0"
+else
+  fail "uninstall with broken links exits 0 (output: $(tail -3 <<<"$out"))"
+fi
+after_foreign="" owned_left=0
+for dir in "${SWEPT_DIRS[@]}"; do
+  after_foreign+="$(readlink "$dir/foreign-bare" 2>/dev/null || echo removed)|$(readlink "$dir/foreign-dash" 2>/dev/null || echo removed);"
+  for name in owned-retired owned-imported; do
+    if [[ -L "$dir/$name" ]]; then owned_left=$((owned_left + 1)); fi
+  done
+done
+assert_eq "foreign broken asha/asha-* links survive in every harness directory" \
+  "$before_foreign" "$after_foreign"
+assert_eq "broken links into the checkout or imported store are removed everywhere" \
+  "0" "$owned_left"
+
 echo ""
 # U8 parent outcomes: real uninstall engines never sweep foreign bin links or
 # remove a failed adapter's shim simply because --target all was requested.

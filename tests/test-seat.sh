@@ -326,6 +326,10 @@ else
 fi
 mkdir -m 700 "$WORK/failed-seat"
 printf 'not a directory\n' >"$WORK/failed-seat/chair"
+# Only the seat fails here: the identity is present, since a wrapped launch
+# without one now refuses (#9) rather than running plain.
+cp "$HOME_DIR/.asha/soul.md" "$HOME_DIR/.asha/voice.md" "$HOME_DIR/.asha/keeper.md" \
+  "$WORK/failed-seat/"
 run_asha "$SCRATCH" "ASHA_HOME=$WORK/failed-seat" ASHA_SEAT=1 codex
 if [[ $LAST_STATUS -eq 0 && "$(env_value PWD)" == "$SCRATCH" ]] \
    && no_startup_prompt && ! env_has ASHA_SEAT; then

@@ -141,6 +141,24 @@ maybe_configure() {
     || die "configuration failed for $h"
 }
 
+# A wrapped launch exists to carry Asha's identity. When the identity cannot be
+# rendered or delivered, refuse with a non-zero exit instead of starting the
+# plain harness under the wrapper's name (#9); running the harness command
+# directly stays the deliberate persona-free launch. Worker profiles,
+# ASHA_PERSONA=0 and native management subcommands never render identity, so
+# they never reach this.
+asha_identity_unavailable() {
+  local plain="$1" reason="${2:-}"
+  if [[ -z "$reason" ]]; then
+    if [[ -x "$MERGE_SCRIPT" ]]; then
+      reason="identity render failed (see the error above)"
+    else
+      reason="identity merge script missing or not executable: $MERGE_SCRIPT"
+    fi
+  fi
+  die "$reason; not launching $plain without Asha's identity. Run $plain directly for a session without it"
+}
+
 # ---- per-harness launch (lifted verbatim from the retired wrappers) ----
 exec_copilot() {
   local instr cmd
@@ -168,13 +186,8 @@ exec_copilot() {
   fi
   export ASHA_PERSONA=1
 
-  if [[ ! -x "$MERGE_SCRIPT" ]]; then
-    info "warn: identity-merge.sh missing; launching plain $cmd (no persona)"
-    exec "$cmd" "$@"
-  fi
-  if ! "$MERGE_SCRIPT" "$instr"; then
-    info "warn: identity merge failed; launching plain $cmd"
-    exec "$cmd" "$@"
+  if [[ ! -x "$MERGE_SCRIPT" ]] || ! "$MERGE_SCRIPT" "$instr"; then
+    asha_identity_unavailable "$cmd"
   fi
 
   # Persona injection — per-launch scoped, mirroring claude's
@@ -189,8 +202,10 @@ exec_copilot() {
   local instr_dir instr_file
   instr_dir="${ASHA_COPILOT_INSTR_DIR:-$ASHA_HOME/cache/copilot-instr}"
   instr_file="$instr_dir/.github/instructions/asha.instructions.md"
-  mkdir -p "$(dirname "$instr_file")"
-  { printf -- '---\napplyTo: "**"\n---\n'; cat "$instr"; } > "$instr_file"
+  if ! mkdir -p "$(dirname "$instr_file")" \
+      || ! { printf -- '---\napplyTo: "**"\n---\n'; cat "$instr"; } > "$instr_file"; then
+    asha_identity_unavailable "$cmd" "Copilot identity instructions could not be written to $instr_file"
+  fi
 
   # Operational layer (operation.md + active learnings) — file-based, so it
   # rides the same custom-instructions dir as a second *.instructions.md. On
@@ -357,8 +372,7 @@ launch() {
         fi
         exec "$executable" --append-system-prompt-file "$id" "$@"
       fi
-      info "warn: identity merge failed; launching plain Claude"
-      exec "$executable" "$@"
+      asha_identity_unavailable "$executable"
       ;;
     codex)
       local base instr instr_arg op_merge op_tmp brief trust_root escaped_root
@@ -390,11 +404,11 @@ launch() {
       codex_instructions_arg() {
         local value
         value="$(jq -n --rawfile instructions "$1" '$instructions' 2>/dev/null)" || {
-          info "warn: Codex instructions could not be encoded; launching without them"
+          info "warn: Codex instructions could not be encoded"
           return 1
         }
         if (( $(printf '%s' "$value" | wc -c) > 120000 )); then
-          info "warn: Codex instructions exceed one launch argument; launching without them"
+          info "warn: Codex instructions exceed one launch argument (120000 bytes)"
           return 1
         fi
         printf 'developer_instructions=%s' "$value"
@@ -403,8 +417,11 @@ launch() {
         # Control-managed worker: operational layer only (Codex has no reliable
         # SessionStart injection), trust override kept, no identity render.
         instr="$ASHA_HOME/cache/instructions-codex-operational.md"
-        if asha_render_operational_layer "$instr" && instr_arg="$(codex_instructions_arg "$instr")"; then
-          exec "$executable" -c "$instr_arg" "${trust_args[@]}" "$@"
+        if asha_render_operational_layer "$instr"; then
+          if instr_arg="$(codex_instructions_arg "$instr")"; then
+            exec "$executable" -c "$instr_arg" "${trust_args[@]}" "$@"
+          fi
+          info "warn: launching without the operational layer"
         fi
         exec "$executable" "${trust_args[@]}" "$@"
       fi
@@ -465,10 +482,9 @@ launch() {
           fi
           exec "$executable" -c "$instr_arg" "${trust_args[@]}" "$@"
         fi
-        exec "$executable" "${trust_args[@]}" "$@"
+        asha_identity_unavailable "$executable" "Codex instructions could not be passed as developer_instructions"
       fi
-      info "warn: identity merge failed; launching plain codex"
-      exec "$executable" "${trust_args[@]}" "$@"
+      asha_identity_unavailable "$executable"
       ;;
     copilot)
       exec_copilot "$@"
@@ -574,8 +590,7 @@ launch() {
         export OPENCODE_CONFIG_CONTENT="$cfg"
         exec "$executable" "$@"
       fi
-      info "warn: identity merge failed; launching plain opencode"
-      exec "$executable" "$@"
+      asha_identity_unavailable "$executable"
       ;;
     *) die "unknown harness: $h" ;;
   esac

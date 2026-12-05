@@ -342,6 +342,17 @@ else
 fi
 echo ""
 
+# Test Suite 24b: Wrapped Launches Refuse Without Identity (#9)
+echo -e "${BLUE}--- Test Suite 24b: Launch Identity Refusal ---${NC}"
+if "$SCRIPT_DIR/test-launch-identity.sh"; then
+    echo -e "${GREEN}✓ Launch identity refusal tests passed${NC}"
+    TOTAL_PASSED=$((TOTAL_PASSED + 1))
+else
+    echo -e "${RED}✗ Launch identity refusal tests failed${NC}"
+    TOTAL_FAILED=$((TOTAL_FAILED + 1))
+fi
+echo ""
+
 # Test Suite 25: Session Hub Hook Contract
 echo -e "${BLUE}--- Test Suite 25: Session Hub Hooks ---${NC}"
 if "$SCRIPT_DIR/test-session-hub-hooks.sh"; then
