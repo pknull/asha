@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — code 1.9.0: jj workspace skill
+
+- New skill `code-jj-workspace` for creating and using an in-project jj
+  workspace for isolated work. It covers choosing a base, keeping tools
+  on the intended checkout, refreshing a stale working copy, and finishing
+  the workspace.
+
 ## Unreleased — session 3.9.0: structured Codex keeps native subagents (#6), the chair decides in-project Codex requests (#12)
 
 - A structured Codex utility no longer fails when its native subagents work.

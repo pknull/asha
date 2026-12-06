@@ -1,6 +1,6 @@
 # Code Plugin
 
-**Version**: 1.8.0
+**Version**: 1.9.0
 
 Development workflows for implementation, debugging, review, refactoring,
 verification, game UX design review, PostgreSQL work, and guarded issue
@@ -18,6 +18,7 @@ processing.
 | Design or critique a game's menus and input flow | Ask for the `game-ux-designer` agent | Read-only recommendation checked against the project's own rule documents |
 | Review or design PostgreSQL work | Ask for the `postgres` skill | Loads database-specific guidance without starting an orchestration |
 | Read or act on GitHub with `gh` | Ask for the `github-cli` skill | Portable gh foundation: bounded reads, explicit writes, separately authorized merge and release |
+| Give a task, worker, or Room its own jj checkout | Ask for the `jj-workspace` skill | Creates a workspace inside the project and explains how to work in it |
 
 Commands coordinate work. Agents perform one bounded role. Skills add domain
 instructions. Most users should start with a command rather than selecting a
@@ -153,6 +154,7 @@ read-only tool allowlist; the boundary is advisory on other harnesses.
 |---|---|---|
 | `postgres` (installed as `code-postgres`) | Query plans, schema design, RLS, migration safety, and database security | `Use code-postgres to review this migration and RLS policy.` |
 | `github-cli` (installed as `code-github-cli`) | Portable GitHub CLI foundation: discovery and authentication checks, bounded repository, issue, PR, review, Actions and release reads, explicit draft PRs, comments and review requests; merge, approval and release need separate authorization | `Use code-github-cli to summarise the failing checks on PR 42 in OWNER/REPO.` |
+| `jj-workspace` (installed as `code-jj-workspace`) | Create and use an in-project jj workspace for parallel, isolated, or unattended work | `Use code-jj-workspace to give this worker its own checkout from main.` |
 
 `github-cli` needs no MCP server, persona, Memory or issue-loop configuration.
 Repository policy and workflow limits stay with their owners: `/code:issue-loop`
