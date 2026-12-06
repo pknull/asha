@@ -554,6 +554,12 @@ else
   nope "write plugin has incomplete bundled helpers"
 fi
 
+if check_rp_helpers; then
+  pass "RP gate and scene migration helpers are present"
+else
+  nope "rp plugin has incomplete bundled helpers"
+fi
+
 declare_pass_tool="$ASHA/plugins/session/tools/declare-pass.sh"
 verify_pass_handler="$ASHA/plugins/session/hooks/handlers/verify-pass-complete.sh"
 verify_pass_fragment="$ASHA/plugins/session/hooks/nudges/fragments/verify-pass-complete.md"

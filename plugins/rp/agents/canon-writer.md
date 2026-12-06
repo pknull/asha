@@ -16,8 +16,8 @@ At session end, extract new world facts established during play and write them t
 The GM orchestrator (via `/rp:end`) spawns you with:
 
 ```yaml
-SESSION_FILE: "Work/rp/<campaign>/log/day-0042.md"  # the current day file
-SESSION_FILES: ["Work/rp/<campaign>/log/day-0041.md", "Work/rp/<campaign>/log/day-0042.md"]  # the whole session; cite these by beat (B4123), and a line only in a closed file (one rotation footered)
+SESSION_FILE: "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"  # the current scene part
+SESSION_FILES: ["Work/rp/<campaign>/log/day-0041-scene-000122-part-001.md", "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"]  # the whole session; cite these by beat (B4123), and a line only in a closed file (one rotation footered)
 FACT_TYPE: "location|character|artifact|relationship|magic|all"
 CONTENT: |
   The session established the following new canon:
@@ -91,7 +91,7 @@ content: |
     by: <ACTOR>
     at: <NOW>
   sources:
-    - resource: "Work/rp/<campaign>/log/day-0042.md#B4123"
+    - resource: "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md#B4123"
   ---
 
   # The Pewter Gull
@@ -163,7 +163,7 @@ content: |
     by: <ACTOR>
     at: <NOW>
   sources:
-    - resource: "Work/rp/<campaign>/log/day-0042.md#B4131"
+    - resource: "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md#B4131"
   ---
 
   # The Wayglass
@@ -263,7 +263,7 @@ generated:                         # new files only: who produced the text and w
   by: <ACTOR>
   at: <NOW>
 sources:                           # the session files the facts came from, cited by beat
-  - resource: "Work/rp/<campaign>/log/day-NNNN.md#B4123"
+  - resource: "Work/rp/<campaign>/log/day-NNNN-scene-NNNNNN-part-NNN.md#B4123"
 ---
 ```
 

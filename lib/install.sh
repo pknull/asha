@@ -69,6 +69,17 @@ check_write_helpers() {
   return "$missing"
 }
 
+# RP commands on all harnesses call this runtime through ASHA_ROOT.
+check_rp_helpers() {
+  local helper
+  for helper in mode_manifest.py rp_gate.py rp_scene.py migrate_scene_logs.py; do
+    if [[ ! -f "$PLUGINS_DIR/rp/tools/$helper" || ! -r "$PLUGINS_DIR/rp/tools/$helper" ]]; then
+      info "RP helper unavailable: $helper"
+      return 1
+    fi
+  done
+}
+
 ensure_dir() {
   local d="$1"
   if [[ ${DRY_RUN:-0} -eq 1 ]]; then
@@ -611,6 +622,8 @@ asha_install_main() {
   while IFS= read -r plugin; do
     if [[ "$plugin" == write ]]; then
       check_write_helpers || die "write plugin has incomplete bundled helpers"
+    elif [[ "$plugin" == rp ]]; then
+      check_rp_helpers || die "rp plugin has incomplete bundled helpers"
     fi
   done < <(selected_plugins)
 

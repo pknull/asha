@@ -1,6 +1,6 @@
 # RP Plugin
 
-**Version**: 0.7.0
+**Version**: 0.8.0
 
 Live-interactive roleplay: session lifecycle, per-turn continuity gating, canon ratification, and world/history lookup. The *verbs* of running a game live here; the *nouns* — canon, character registers, rulesets, the invariants projection — stay in the consuming project.
 
@@ -78,7 +78,8 @@ Path conventions, matching the `write` plugin's posture (plugin content addresse
 | Path | Role |
 |---|---|
 | `Work/markers/rp-active` | session marker; records `session_file:` and `session_opened:`; `/rp:start` also appends a `<!-- rp-session-opened: <date> -->` line where the session opens, which `session` reports as `session_opened_line`; also gates the session plugin's per-turn routing nudge |
-| `Work/rp/<campaign>/log/day-NNNN.md` | session record, one file per fiction day (see **Day files**); the marker, not the clock, says which is live |
+| `<log_dir>/day-NNNN-scene-NNNNNN-part-NNN.md` | scene parts, ordered by fiction day and scene ID. The marker identifies the open part. |
+| `<log_dir>/campaign-state.md` | current campaign header, separate from beat prose |
 | `Work/rp/rp_session_YYYY-MM-DD.md` | legacy session record, one per session, named by the day it starts; a campaign with no fiction day keeps it |
 | `Work/rp/_validator_log.jsonl` | one line per gate step: `lint`, `skipped`, `review`, `adjudicate`, `turn`, `rotate`, `strike`, `ship`, `settle` |
 | `modes/rp.yaml` | the rp mode manifest: optional `turnGate` and `sessionLog` blocks (below); the project may keep it elsewhere (see **Mode manifest**) |
@@ -142,13 +143,15 @@ disabled with `Work/markers/rp-priced-stakes-off` (the historical
 
 | Subcommand | Use |
 |---|---|
-| `session` | prints the live session file (the marker's `session_file:`, else with a warning the newest open session: the head of a day-file chain, or the newest legacy `Work/rp/rp_session_*.md` unless `/rp:end` closed it or it moved to day files; an older legacy log is never offered, so another campaign opens with `/rp:start load <session>`; when nothing is open but `/rp:end` closed a legacy log that can still rotate, the warning names it to `load` with the opening day), the gate settings, where current state is (`live_state`), the continuity read (`continuity`: the last `previousBeats` beats, and the day's `plans`), the files this session wrote (`session_files`) and any warnings |
+| `session` | prints the live session file (the marker's `session_file:`, else with a warning the newest open session: the head of a scene or legacy day-file chain, or the newest legacy `Work/rp/rp_session_*.md` unless `/rp:end` closed it or it moved to day files; an older legacy log is never offered, so another campaign opens with `/rp:start load <session>`; when nothing is open but `/rp:end` closed a legacy log that can still rotate, the warning names it to `load` with the opening day), the gate settings, where current state is (`live_state`), the continuity read (`continuity`: the last `previousBeats` beats, and the day's `plans`), the files this session wrote (`session_files`) and any warnings |
 | `turn` | writes the gate's turn file from the GM's final message (`/rp:turn` 3b): the five headed blocks, in order, each once, KEEPER_INPUT from the input file Step 2 wrote; a message may open with the draft itself, a header is the block's name with a colon or alone on its line, and a sentence before the first header is dropped; it refuses a message with no GM block (a status note included), a block twice or blocks out of order and writes nothing; `--format claude-jsonl` (Claude Code only) reads a task's JSONL output for the GM's handback, the last message (text or a tool call's `message`) carrying its blocks |
 | `check` | lints one GM turn and routes it (ship, fix or review; a rewrite is always reviewed); appends `lint` (and `skipped`) lines |
 | `rotate` | before a beat ships: names the file it goes to, rotating to the next fiction day's file when the day moved (see **Day files**), then writes the turn's struck drafts into it (see **Struck drafts**); `--start` records the session's opening in the marker; `--repair` only closes a file an interrupted rotation left open and writes struck drafts still waiting |
 | `strike` | keeps a draft the gate rejected: stashes the turn file's DRAFT for `rotate` to write |
 | `log` | appends a `review`, `adjudicate` or `turn` line |
 | `invariants` | reports live state in `Memory/invariants.md` and its age against the run's state; `--strict` exits 1 on live state (the `/rp:extract-invariants` check) |
+| `close` | write END and clear the RP marker together, checking the scene session token |
+| `plan` | write a Day Plan to the active scene log using its session token |
 | `split` | read-only: plans how existing logs would cut into day files, every step-back, and (`--cite`) where each `rp_session_<date>.md:N` or `<MM-DD>:N` citation would land and whether the remap is exact |
 | `ship` | after `rotate`: appends the shipped text (the new day's Day Plan, then the beat) and applies the gated delta to the frontmatter in one write; never a closed file; a retry ships once (see **Run state**); `--provisional` ships a first draft before its review (see **Background review**) |
 | `settle` | applies a background review's verdict to the provisional beat it reviewed: clean or soft drops its marks (soft carries the findings to the next draft), struck replaces it with a struck callout and restores the frontmatter; a key no longer pending is `stale` |
@@ -435,7 +438,7 @@ in chat"). When the chair is not running, the Room continues as before:
 nothing in the Room closes or relaunches itself. The procedure, for the chair:
 
 1. **When.** Between turns, after a beat that rotated the day has shipped (its
-   new day file opens with the GM's Day Plan) and the after-steps are done. In
+   new day opens with the GM's Day Plan) and the after-steps are done. In
    the project, `rp_gate.py session --project-dir .` must say `resume.ready`:
    true. Its `reasons` name what a closing Room would still hold: `pending` (a
    provisional beat whose review has not settled), `queued_input` (the Keeper's
@@ -465,7 +468,7 @@ nothing in the Room closes or relaunches itself. The procedure, for the chair:
    `beats.carried` as the old Room would have (it is built from disk alone).
 
 What a fresh Room has, all on disk: the marker (`session_file`,
-`session_opened`); the day file (frontmatter, header, Day Plans, beats, struck
+`session_opened`); the campaign header and scene parts (Day Plans, beats, struck
 drafts); the run state file; `Work/rp/.gate/` (pending reviews, carried
 findings, queued input, the struck stash); the validator log; the mode file,
 the invariants and the keyed table. What it does not have: anything said only
@@ -473,7 +476,30 @@ in chat. A Keeper steer that should outlive the Room is written into the log
 (the logs' convention: the next PRE-COMMIT, or the Day Plan) before the Room
 closes. The "tell the Keeper once per session" notices repeat once.
 
+## Scene files
+
+New campaigns start from `<log_dir>/campaign-state.md`. The marker points to the open part, and `rp_gate.py session` identifies both the part and the current header. The header holds current facts only. `run.body` and `scene.power_method` values are one-line replacements capped at 512 UTF-8 bytes. Each ends in a single `(B42)`-style pointer to its last change. The entire header is capped at 16,384 bytes. Ship also puts those applied changes below the beat, so the pointer can recover them even when a mechanical change does not appear in the prose.
+
+Each shipped beat closes with `Scene: Day N, ~HH:MM | Place: Place, Room | Location: description | Present: names`. Keep the two Place labels stable within the room. The gate normalizes case and whitespace before comparing them. When the room changes or the fiction clock jumps ahead at least 30 minutes, ship starts a new scene. An unavailable clock supplies no jump within a day. A later fiction day with no comparable clocks starts a scene. A same-room midnight crossing below 30 minutes opens a part for the new day while retaining the scene ID. Undated campaigns use `day-none` in the filename.
+
+Scene parts use `day-NNNN-scene-NNNNNN-part-NNN.md`. A part approaches its 96 KiB cap before ship opens another part of the same scene. A beat and its attached records must fit one part. Each closed part links to the next part and exposes stable line references. Cite beats by number across all parts. `summary` returns `beat_ranges` across the parts of a closed fiction day. A scene change within the day leaves its summary open.
+
+`rotate` previews the fiction day for turn preparation. `ship` chooses the destination from the accepted anchor and final byte size. A pending provisional review must settle before a new append, rotation or close. A background reviewer sees the frozen header and the scene text it was drafted against. The publication journal repairs an interrupted write before another gate command reads or writes campaign state.
+
+### Convert a day-log campaign
+
+Run between sessions, after settling any pending review. Keep the original campaign and its local backup under your control:
+
+```bash
+python3 "$ASHA_ROOT/plugins/rp/tools/migrate_scene_logs.py" --project-dir . --log-dir Work/rp/example/log
+python3 "$ASHA_ROOT/plugins/rp/tools/migrate_scene_logs.py" --project-dir . --log-dir Work/rp/example/log --apply
+```
+
+The dry run writes nothing. Apply verifies each beat's text and unique number, writes scene parts, and moves the original files to the adjacent `log-day-archive/`. It keeps the original body and power values in `campaign-state.md`. Review `campaign-state.proposed.md` beside `log/`, resolve any `REVIEW REQUIRED` entries, and replace the active header with the approved text before play. The gate refuses to ship with an oversized or invalid header. The archive preserves old line references for manual lookup. Older anchors have no Place field. Migration uses the first two Location labels as its best estimate and preserves the original anchor text.
+
 ## Day files
+
+This section describes campaigns still on the legacy day layout.
 
 A campaign that counts fiction days (`currentDate: "Day 196 (Monday)"`) and
 names a `log_dir` in its session frontmatter keeps one log file per fiction
@@ -635,7 +661,7 @@ and `session`, never a finding.
 records `shipped: "<beat>@<digest>"`: no state lands without its beat or the
 reverse, a retry after a crash ships once, a closed file is refused, and a
 concurrent hand edit is kept (`ship` starts again from the fresh file).
-Rotation copies the block into each day file, so each closed day file's
+For legacy day files, rotation copies the block into each day file so each closed file's
 frontmatter holds the state at the end of its day.
 
 After a rotation, `state --refresh` copies the block into the run state file

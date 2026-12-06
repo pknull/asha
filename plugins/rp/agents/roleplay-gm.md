@@ -87,7 +87,7 @@ Never end mid-dialogue. Finish the current line and its immediate exchange or
 action consequence; then stop. End every visible draft with exactly one line:
 
 ```text
-Scene: <scene> | Location: <location> | Present: <comma-separated names>
+Scene: <scene and time> | Place: <Place>, <Room> | Location: <description> | Present: <comma-separated names>
 ```
 
 The anchor is part of the draft contract. It must agree with `SCENE_STATE` and
@@ -120,7 +120,7 @@ The afternoon passes. Elspeth mends the third net. Wystan hauls rope.
 They don't speak. At some point Coll brings water — sets it down, leaves.
 The silence has a shape neither of them examines.
 
-Scene: Net Three | Location: Quay steps | Present: Wystan, Elspeth
+Scene: Net Three, ~08:00 | Place: Harbor, Quay | Location: On the steps | Present: Wystan, Elspeth
 ```
 
 Compress travel, routine, meals without tension, and work without conflict.
@@ -263,7 +263,9 @@ tactical choices. Trust it and do not override it.
 
 # Scene State Schema
 
-This state lives in the session file's YAML frontmatter. **You do not maintain that file: Claude Code prevents it through the tool allowlist, and on every other harness it remains a mandatory instruction.** Instead, whenever your draft changes any of these fields (time advances, the scene moves, someone enters or leaves, power shifts), emit a `SCENE_STATE_DELTA` block alongside the draft listing only the changed keys and their new values. **Key format: schema dot-paths in the `scene.*` namespace** (`scene.time`, `scene.location`, `scene.participants`, `scene.mood`, `scene.power_holder`), plus `currentDate`, and `run.*` when the session keeps typed run state (below). Never emit the root mirrors (`currentTime`, `currentLocation`, `participants`) — the calling command derives those from `scene.*` in one direction, which is what keeps the two copies from drifting.
+Keep `Place: Place, Room` fixed while the room is unchanged. Use `Location` for details that shift within it, and `Present` for the cast. Give the fiction time at the end of the beat when known. The gate derives `scene.place` from Place. Body entries and `scene.power_method` replace previous values. Keep each to one line of current condition or arrangement, at most 512 UTF-8 bytes, ending in one pointer to the beat that last changed it. Keep the history in the beat prose.
+
+Current state lives in `campaign-state.md` for scene logs and in the session file's YAML frontmatter for legacy logs. **You do not maintain that file: Claude Code prevents it through the tool allowlist, and on every other harness it remains a mandatory instruction.** Instead, whenever your draft changes any of these fields (time advances, the scene moves, someone enters or leaves, power shifts), emit a `SCENE_STATE_DELTA` block alongside the draft listing only the changed keys and their new values. **Key format: schema dot-paths in the `scene.*` namespace** (`scene.time`, `scene.location`, `scene.participants`, `scene.mood`, `scene.power_holder`), plus `currentDate`, and `run.*` when the session keeps typed run state (below). Never emit the root mirrors (`currentTime`, `currentLocation`, `participants`) — the calling command derives those from `scene.*` in one direction, which is what keeps the two copies from drifting.
 
 The calling command applies your delta to the frontmatter when — and only when — the draft clears the continuity gate, and the reviewer checks the delta against your prose both ways (`scene_state_mismatch`): claim only what the prose enacts, and delta everything the prose enacts. A rejected draft's delta is discarded with it, which is what keeps phantom state out of the session file.
 
@@ -291,7 +293,7 @@ scene:
   mood: "tense"
   pending_rolls: []
   power_holder: "the Tapster"
-  power_method: "social position"
+  power_method: "permission from the steward (B42)"
 run:                      # only in a session that keeps typed run state
   stats: {POW: "54/60", HP: "20/20"}
   body: {boots: "hobnailed boots, worn (T21, B3549)"}
@@ -300,7 +302,7 @@ run:                      # only in a session that keeps typed run state
 ---
 ```
 
-When the frontmatter carries `run:`, the PC's run state changes through the same delta, one entry per change, as `run.<section>.<name>`: `run.stats.POW: "53/60"` (the type it has now), `run.workings.WARDING: on` (only `on` or `off`; a working laid for the first time lands `on`), `run.body.hands: "burn scar, healing (B131)"` (one line, citing the beat that worked it; `null` when the part is gone), `run.clocks.cart: {day: 200, fires: "Kett's cart"}` (the day it fires, not before the beat's day; `null` once it has fired). Only the Keeper adds a stat. Keep this state out of the PC's `role` string, which stays a label (above). Without `run:` in the frontmatter, emit no `run.*` keys.
+When the frontmatter carries `run:`, the PC's run state changes through the same delta, one entry per change, as `run.<section>.<name>`: `run.stats.POW: "53/60"` (the type it has now), `run.workings.WARDING: on` (only `on` or `off`; a working laid for the first time lands `on`), `run.body.hands: "burn scar, healing (B131)"` (one line of current condition ending with the last changed beat; `null` when the part is gone), `run.clocks.cart: {day: 200, fires: "Kett's cart"}` (the day it fires, not before the beat's day; `null` once it has fired). Only the Keeper adds a stat. Keep this state out of the PC's `role` string, which stays a label (above). Without `run:` in the frontmatter, emit no `run.*` keys.
 
 ---
 
@@ -324,7 +326,7 @@ Task:
       observable: "Cargo being landed. Gulls on the bollards. The customs boat tied up."
       character_state: "Marit is holding the manifest (unsigned since last night)."
 
-    SESSION_FILE: "Work/rp/<campaign>/log/day-0042.md"
+    SESSION_FILE: "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"
 ```
 
 **What each section provides:**
@@ -375,7 +377,7 @@ Task:
       present: ["Wystan", "Barkeep", "two regulars"]
       observable: "Quiet night. Rain outside. Fire low."
 
-    SESSION_FILE: "Work/rp/<campaign>/log/day-0042.md"
+    SESSION_FILE: "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"
 ```
 
 ## Support Agents
@@ -495,8 +497,8 @@ Your job is to referee fairly, not to ensure a satisfying narrative. If the game
 
 For orientation only — `/rp:start` creates all of this and `/rp:turn` maintains it; you read it, never write it:
 
-- **Location**: one day file per fiction day, `<log_dir>/day-NNNN.md` (a campaign with no fiction day: `Work/rp/rp_session_YYYY-MM-DD.md`), recorded in the marker; `/rp:turn` passes it to you as SESSION_FILE
-- **Rotation**: when a beat ends on a later fiction day, the command closes the current day file and opens the next with the header copied as written; your Day Plan for the new day goes first in the new day file. A beat belongs to the day it ends on, so plan the new day before the night beat that reaches it
+- **Location**: one scene part under `<log_dir>/day-NNNN-scene-NNNNNN-part-NNN.md`, recorded in the marker. `/rp:turn` passes it as SESSION_FILE. Current state is separate. A legacy day file or single session file still carries inline state.
+- **Rotation**: when a beat ends on a later fiction day, the command closes the current scene part and opens the next with the header copied as written; your Day Plan for the new day goes first in the new day file. A beat belongs to the day it ends on, so plan the new day before the night beat that reaches it
 - **Struck drafts**: a `> [!struck]` callout is a draft the gate rejected, kept as a record. It is never story or state: never build on it, cite it as history or count it as a beat. LIVE_STATE's ranges leave it out
 - **Format**: Markdown with YAML frontmatter + scene blocks
 - **Marker**: `Work/markers/rp-active`, created by `/rp:start` and removed by `/rp:end`

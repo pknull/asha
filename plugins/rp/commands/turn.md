@@ -23,7 +23,7 @@ This command uses the conventional RP layout. A project adopting it supplies:
 |---|---|
 | `Work/markers/rp-active` | session marker; `/rp:start` records the live session file in it |
 | `Memory/invariants.md` | the compiled invariants projection the gate validates against: static canon only |
-| `Work/rp/<campaign>/log/day-NNNN.md` | the live session record, one file per fiction day (resolved through the marker, never the date); its frontmatter and header carry current state. A legacy `Work/rp/rp_session_*.md` log works too, and rotates into day files once its frontmatter names a `log_dir` |
+| `<log_dir>/day-NNNN-scene-NNNNNN-part-NNN.md` | live scene part, resolved through the marker. `live_state.state_file` names `campaign-state.md`, which holds current state. The legacy day and session layouts keep their inline state. |
 | the run's state file | named by the session: `run_state: "<path>#<section>"` in its frontmatter, else a ``State: `<path>` § <section>`` line in its header |
 | `Work/rp/_validator_log.jsonl` | per-turn telemetry: one line per gate step |
 | `Work/rp/.gate/gm.md` | scratch: the GM's final message, written whole where the harness leaves no task output file (on Claude Code `turn` reads the task's JSONL instead); `turn` writes the turn file from it |
@@ -189,7 +189,7 @@ LOOP:
       turn. Never stop mid-dialogue: finish the immediate exchange or action
       that gives the beat its consequence, then stop before beginning a second
       beat. End the visible draft with exactly one anchor line:
-      Scene: <scene> | Location: <location> | Present: <comma-separated names>
+      Scene: <scene> | Place: <Place>, <Room> | Location: <description> | Present: <comma-separated names>
 
       Respect the protocol (Day Plan, character agents for profiled NPCs,
       GM_DIRECTIVE on spawns, register-stack persistence, no softening,
@@ -201,7 +201,8 @@ LOOP:
       run.* when the session keeps a run: block) with the draft, each
       block's keys at column 0 under its heading (an indented delta loses
       its nested keys). You cannot write files; the delta is how state
-      changes reach the session file.
+      changes reach the campaign state. Current body and power values replace
+      earlier ones. Ship accepts compact replacements with a last-change beat pointer.
 
       Each SOURCE_LOG sourced entry gives the file's path and a verbatim
       quote, and no line numbers: the gate finds the quote and reports
@@ -294,7 +295,7 @@ LOOP:
       DRAFT: <DRAFT>
       KEEPER_INPUT: <the Keeper's input; read only to bound pc_authored>
       INVARIANTS_FILE: "Memory/invariants.md"
-      SESSION_FILE: <SESSION_FILE>  (read its frontmatter, header and current Day Plan, and the LIVE_STATE day and earlier ranges, never the whole day)
+      SESSION_FILE: <SESSION_FILE>  (read the campaign_state or legacy header and the Day Plan and beat ranges named by LIVE_STATE)
       BRIEF: Work/rp/.gate/brief.md  # the brief the GM drafted from: its current state, Day Plan and beats
       BRIEF_READS: <the brief report's reads>  # read BRIEF in one message: one Read per part (offset, limit)
       LIVE_STATE: <the brief report's live_state>  # current state; never from the invariants
@@ -358,16 +359,18 @@ LOOP:
     otherwise (hard_fail, or no rewrites left) → 3f.
 
   # 3e. Ship
-  ROTATE first: the beat's fiction day picks its file (one file per day).
+  ROTATE first to preview a scene log's fiction day, or to rotate a legacy day log.
   Work/rp/.gate/turn.md holds the turn as it ships (after any edit pass).
   Run (add --beat <label> when the session numbers its beats):
     ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" rotate --project-dir . --session-file "<SESSION_FILE>" --turn-file Work/rp/.gate/turn.md
   It prints {"action", "path", "previous", "day", "flag", "struck",
   "warnings"}. From here on SESSION_FILE is `path`, for the append, the delta
-  and the turn line. `struck` names the struck drafts now in `path` (this
-  turn's and any a crash left waiting), in place before the beat.
+  and the turn line. In the scene layout, `ship` chooses the destination
+  and writes stashed drafts ahead of the beat. In the old layout `rotate`
+  writes those drafts before the beat ships.
   The beat heading you write carries `day` (Day <day>).
-    rotated   → the day moved on: `previous` now ends with a footer pointing
+    planned_day → scene layout: put the new Day Plan before the beat in beat.md.
+    rotated   → legacy day layout: the day moved on: `previous` now ends with a footer pointing
                 to `path`, which opens with the header copied as written.
                 Never edit `previous` again. The GM's Day Plan for the new
                 day goes first in the shipped text, then the beat.
@@ -381,23 +384,29 @@ LOOP:
                 than 7 days (a typo would split the log past every day
                 between, for good): stop and show the Keeper the warning. Only
                 on the Keeper's word that the jump is real, run rotate again
-                with --allow-jump.
+                with --allow-jump. For scene logs also pass --allow-jump to ship.
   The day comes from the gated delta, never from a heading. A failed rotate
   is safe to run again as is.
   SHIP: write Work/rp/.gate/beat.md with the text the log gets (the new
-  day's Day Plan first when rotate said rotated, then the beat heading, then
-  DRAFT), and run (add --beat <label> when the session numbers its beats;
+  day's Day Plan first when rotate said planned_day or rotated, then a numbered
+  heading `### B<number> — Day N` (omit Day N for an undated campaign), then
+  DRAFT unchanged including the anchor), and run (add --beat <label> when the session numbers its beats;
   add --provisional --attempt 1 --max-rewrites <MAX_REWRITES> when 3b sent
   the beat here on route.background; add --reviewed when a review ran on
   this beat, so it consumes the findings carried into its draft):
     ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" ship --project-dir . --session-file "<SESSION_FILE>" --turn-file Work/rp/.gate/turn.md --append-file Work/rp/.gate/beat.md
-  ship appends the text and applies SCENE_STATE_DELTA to the frontmatter in
-  one write, so neither lands without the other, and it refuses a closed
-  file. State rides the same gate as prose: a delta is applied only once
-  its draft clears the gate, so rejected drafts leave no phantom state;
-  their text is kept only as struck drafts. A provisional beat's delta is
-  applied when it is shown; its review then settles it: a strike undoes it
-  exactly, and a soft verdict corrects the state it names.
+  Use the printed `path` for SESSION_FILE after ship. Scene ship publishes its
+  part, the current-state delta, and any head change together. A room change or
+  a forward jump of at least 30 fiction minutes starts a new scene. A size
+  split continues the scene in the next part. `day_changed` tells the caller
+  to run the daily follow-up. Legacy ship still updates the inline state.
+  Use one stable `Place: Place, Room` label across beats in the room. The gate
+  derives `scene.place` from this field. Keep incidental details in Location
+  and the cast in Present. Supply the scene clock at the end of the beat when
+  known. Body and power-method entries are replacements, each at most 512
+  UTF-8 bytes, with exactly one last-change pointer such as `(B42)`. The
+  whole campaign state header is capped at 16,384 bytes. A rejected draft
+  leaves state alone. A strike of a provisional beat restores its prior state.
   Merge semantics: scene.* is the canonical namespace, and ship syncs the
   root mirrors from it (currentTime := scene.time, currentLocation :=
   scene.location, participants := scene.participants names); run.* changes
@@ -406,8 +415,9 @@ LOOP:
   the turn line. A ship re-run after a crash ships once. On this path never
   append the beat or edit the frontmatter by hand. ship refuses while the
   file holds a provisional beat: collect it (Step 1b) first.
-  A provisional ship refuses a rewrite and a beat that moves the fiction
-  day; it prints `key`, `review_session`, `review_brief`, `review_brief_reads`
+  A provisional ship refuses a rewrite and a beat that opens a scene part.
+  If its final text tips it over the part size limit, run its review before
+  shipping that same attempt. A provisional ship prints `key`, `review_session`, `review_brief`, `review_brief_reads`
   and `pending`. The beat goes into
   the log between rp-provisional marks and its delta is applied, so play
   goes on from it; the pending review keeps a byte copy of the file from
@@ -422,7 +432,7 @@ LOOP:
   REVIEW_KEY: <key>. The Keeper waits on none of it; Step 1b collects the
   verdict. If the spawn fails, run the review now, as 3c (the beat is shown
   already: apply the verdict with settle, as Step 1b does).
-  Only when rotate said rotated, after the output (the Keeper waits on
+  Only when `ship.day_changed` is true or legacy rotate said rotated, after the output (the Keeper waits on
   neither):
     1. Refresh the state block (no model call):
        ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" state --refresh --project-dir .
@@ -434,8 +444,8 @@ LOOP:
        `rp_gate.py summary --project-dir .`; take each `days` entry that does
        not `exist` (rotate's `previous`, and any earlier day still due). Spawn
        timeline-search (model haiku; in the background on Claude Code, the
-       one harness asha documents background agents for) with QUERY "DAY SUMMARY: Day <day>" and the entry's `beats`
-       and `plans` ranges, each as its `parts` when it has them (the lines
+       one harness asha documents background agents for) with QUERY "DAY SUMMARY: Day <day>" and the entry's
+       `beat_ranges` (`beats` in the legacy layout) and `plans`, each as its `parts` when it has them (the lines
        between are struck drafts). Write the text it returns to
        Work/rp/.gate/day-summary.md, then run
        `rp_gate.py summary --project-dir . --day <day> --publish Work/rp/.gate/day-summary.md`.
@@ -449,9 +459,8 @@ LOOP:
   STRIKE the final draft: the gate rejected it, so it is kept as a record,
   never as story (drop --beat only when the session numbers no beats):
     ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" strike --project-dir . --session-file "<SESSION_FILE>" --turn-file Work/rp/.gate/turn.md --attempt <ATTEMPT_NUMBER> --beat <label> --reason "surrendered: <categories>"
-  Nothing is appended to SESSION_FILE now: the next rotate (3e of the beat
-  that ships, or /rp:end) writes the turn's struck drafts into the file that
-  beat goes to.
+  The next successful scene ship or close writes the stashed draft. Legacy
+  logs drain the stash during rotate.
   Log the turn (Step 4) with verdict surrendered.
   OUTPUT DRAFT to Keeper plus violations report plus prompt:
     "Validator surrendered after <ATTEMPT_NUMBER> attempts. Draft above with violations.
@@ -462,13 +471,12 @@ LOOP:
   keeper_edited or keeper_retry; a retry then starts a new turn).
   On (1) accept-anyway: the Keeper's acceptance IS the gate decision for
   this draft. Ship it through 3e as it stands, "KEEPER: accepted after
-  surrender" in its beat heading: rotate, write Work/rp/.gate/beat.md as 3e
-  does (the new day's Day Plan first when rotate said rotated, then the beat
-  heading, then the draft), and ship it, which appends it and applies its
-  SCENE_STATE_DELTA in one write (skipping the delta reintroduces the
-  stale-frontmatter bug through the surrender door); then 3e's refresh and
-  summary if rotate said rotated. The struck copy stays as the record of
-  what the gate rejected; only the shipped beat is story.
+  surrender" in its beat heading. Build `beat.md` with Step 3e's Day Plan
+  and DRAFT, and apply the `SCENE_STATE_DELTA` through ship. The Keeper's
+  acceptance settles the fiction. The scene file
+  still needs its fixed Place, numbered heading and bounded state. Fix
+  any rejected structural field before retrying ship. Keep the struck copy
+  for the record and use the shipped beat as the source for story.
   On (2): the new turn's rejected drafts are struck in turn, and all of them
   reach the file its beat goes to.
   On (3): put the Keeper's edit in Work/rp/.gate/turn.md, revising the
@@ -499,7 +507,7 @@ The `Work/markers/rp-active` marker MUST persist through all subagent spawns and
 ## Output to Keeper
 
 On a clean pass (most turns): the GM-drafted prose for one complete beat followed
-by its single `Scene: ... | Location: ... | Present: ...` anchor line, as if
+by its single `Scene: ... | Place: Place, Room | Location: ... | Present: ...` anchor line, as if
 straight from the orchestrator.
 
 On surrender: the draft + the violations report + the three options above.
@@ -543,7 +551,7 @@ ARGUMENTS: {command_args}
 
 - This command does NOT replace `/rp:start`. `/rp:start` initializes a session; `/rp:turn` runs each turn within an active session.
 - The Keeper can mix `/rp:turn` and ungated input: anything sent without `/rp:turn` goes straight to the GM unvalidated and leaves no gate line, and never rotates the log.
-- One log file per fiction day. A beat belongs to the day it ends on, so a night beat that wakes on the next morning opens the next day's file, after that day's Day Plan. The beat's day is the delta's `currentDate` (the lint holds it to the anchor's `Scene: Day N`), else the frontmatter's; a campaign whose frontmatter carries no `Day N`, or names no `log_dir`, keeps one file as before. `sessionLog.rotation: off` in the mode file turns rotation off.
+- A beat belongs to its ending fiction day. A jump across midnight below 30 minutes stays in the same scene when the room is unchanged, with a new part for the new day. Legacy day logs still honor `sessionLog.rotation: off`.
 - A beat is **consequential** when the check reports a trigger: `priced_stake` (SOURCE_LOG, where the GM declares it only when the beat decides, applies, tests or changes a price, not when one merely stays in force, or is mentioned or remembered; or the priced-stakes phrases in the Keeper's input), `canon_proposed`, `pc_change` (SOURCE_LOG `pc_changed`, or a new PC role in the delta while the scene's PC role is a label of at most 200 characters; a longer role narrates the scene and is rewritten every beat, so only a stat it carries that moves counts, and the check notes a `pc_role_narrative` event), `arrival_departure` (the Present list changed, or someone arrives on the page), `fight_or_capture`, `validate_tag`, or a project `consequentialPatterns` match. Anything else is **routine**. On a routine beat, a price the draft states rests on the GM's own call and its citation, which the lint checks only when it is given: a project that wants its own priced words in the draft to send a beat to review lists them in `consequentialPatterns`.
 - Model calls per beat, excluding the character agents the GM spawns:
 

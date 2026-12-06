@@ -13,9 +13,9 @@ Initiates an interactive roleplay session by deploying the multi-agent `roleplay
 
 1. **Marks RP mode active** via `rp-active` for RP routing and safeguards, and records the session file in it
 2. **Retrieves session continuity** via timeline-search subagent
-3. **Builds initial scene state** in session file
+3. **Builds initial scene state** in the campaign state file
 4. **Deploys roleplay-gm orchestrator** with subagent coordination
-5. **Sessions logged to**: one file per fiction day, `<log_dir>/day-NNNN.md` (default `log_dir`: `Work/rp/<campaign>/log`), the day zero-padded to four digits. A session may span several day files; `/rp:turn` closes each day's file and opens the next as the fiction day moves on. A campaign with no fiction day (`Day N`) keeps one `Work/rp/rp_session_YYYY-MM-DD.md` per session, named by the real day it starts
+5. **Logs scenes** under `Work/rp/<campaign>/log/`, with separate campaign state. Existing day and session logs can still be opened in their old layout.
 
 ## Project conventions
 
@@ -45,10 +45,10 @@ In a fresh session that continues a session still open (a Room relaunched at a D
   ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" session --project-dir .
   ```
 
-  With no marker it prints the newest open session as `path` (`source: latest`): the head of the campaign's day files (a day file stays open after `/rp:end`; only rotation closes it), or the newest legacy `Work/rp/rp_session_*.md` when it is not closed and has not moved to day files. An older legacy log is never offered (none was ever closed), so a vault with several campaigns opens the other one with `load <session>`. A day-file campaign continues the file printed. Read its last scene state for continuity (from its last beat: a `> [!struck]` block is a rejected draft, never scene state). When it prints `source: new` and the warning names a closed legacy log that can still rotate (`/rp:end` closed it before its day rotated), continue that run from it: `load` the file it names and pass the opening day to Step 2. A later day closes it and opens the day file; on its own day it reopens the log, and play goes on there until the day moves. Never write that run's first day file by hand: rotation copies the header, sets `continues:` and footers the old log, and the continuity read needs all three.
-- A legacy campaign moving to day files: add `log_dir` to its frontmatter (one line, between turns), keep playing in the legacy log, and let rotation open the first day file: Step 2's `rotate --start --day N` with a later opening day, or the first beat whose day moves on. Never write that first day file by hand: rotation copies the header, sets `continues:`, footers the legacy log, and the continuity read needs all three.
-- A new campaign: the first day file is `<log_dir>/day-NNNN.md` for the opening fiction day, and its frontmatter names `log_dir` (Step 5). If that file already exists, stop: it belongs to another run (a run reset moves the old run out of `Work/rp/` first), and writing it would overwrite that run's log.
-- A campaign with no fiction day: today's `Work/rp/rp_session_YYYY-MM-DD.md`. A new session that continues a closed one starts today's file and names the old one in its header. If today's file already exists, never write over it: `load` it (a closed log reopens) or ask the Keeper.
+  With no marker, `source: latest` names the newest open scene, day file, or legacy session. Read the last settled beat and `live_state.state_file` before continuing. A `> [!struck]` block is a rejected draft. To choose a different campaign, use `load <session>` with its current scene part or `campaign-state.md`.
+- A new campaign starts from `<log_dir>/campaign-state.md` (Step 5). If it already exists, stop before creating any file and identify the existing campaign. Give a new run its own `log_dir`.
+- A campaign still on the day layout can continue there or use the migration in the plugin README between sessions. To continue a legacy run that already names a day-file directory, keep using its legacy file until rotation has created the first day file. To opt a legacy run into the day layout, add `log_dir` to its frontmatter between turns.
+- If `source: new` names a closed legacy log that can rotate, `load` it with the opening fiction day. A later day opens a new day file. If play resumes on its own day it reopens the legacy file. If today's file already exists, never write over it.
 
 ### Step 2: Mark RP Mode Active and record the session file
 
@@ -60,7 +60,7 @@ ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}
 
 The file must exist: for a brand-new session file, do Step 5 first, then run this step, then go on from Step 3.
 
-`rotate --start` writes the RP routing/safeguard marker (`session_file:` and `session_opened:`) and appends a `<!-- rp-session-opened: <date> -->` line to the file the session opens in, which `/rp:end` reads through `session` (`session_opened_line`). An opening day more than 7 days after the file's is refused like a turn's: ask the Keeper, and only on the Keeper's word run it again with `--allow-jump`. When the opening day is later than the file's, it first closes that file with a footer and opens the next day's file with the header copied as written, and the marker names the new file (`action: rotated`, `path`). Use the printed `path` as the session file from here on. A rotation here closes a day, as one in `/rp:turn` does: refresh the state block and summarise the closed day as `/rp:turn` Step 3e describes (`summary` lists it among its `days`, though the session opens after it). On `refused` (exit 1: a day file of that name belongs to another run or is closed) no marker is written: halt and show the Keeper the warning. Any other error is printed as is; fix what it names rather than repeating the command. `/rp:turn` and `/rp:end` read the session file from the marker (`rp_gate.py session`), because one session can run across several real and fiction days. Mechanical recovery remains independent.
+`rotate --start` records `session_file:`, `session_opened:`, and, for scene logs, `session_token:` in the marker. It appends the opening line used by `/rp:end`. The first scene part is created from the new campaign state. Later starts reuse the current part, or open a part for a later fiction day. Use the returned `path` for the session file. A day closed here still gets its day summary. `--allow-jump` needs the Keeper's word for jumps greater than seven days. On `refused`, show the warning and halt. `/rp:start resume` uses the existing marker and leaves its opening information in place.
 
 ### Step 3: Retrieve Session Context
 
@@ -86,7 +86,7 @@ This provides:
 
 Before building the scene state, write a **Day Plan** for the fiction day. This drives the session. Without it, NPCs default to reactive observation.
 
-The Day Plan goes in the session file, before the first scene:
+For scene logs, write the Day Plan to `Work/rp/.gate/day-plan.md`. Read `path` and `session_token` from `rp_gate.py session`, then record it with `rp_gate.py plan --project-dir . --session-file "<path>" --session-token "<session_token>" --append-file Work/rp/.gate/day-plan.md`. Use the returned path. For legacy logs, write the Day Plan in the session file before play.
 
 ```markdown
 ## Day Plan: Day [N]
@@ -121,14 +121,13 @@ The Day Plan goes in the session file, before the first scene:
 
 ### Step 5: Build Initial Scene State
 
-Create or update session file with scene state schema:
+For a new campaign, create `<log_dir>/campaign-state.md` with this schema. Use `currentDate: null` if the fiction has no numbered days. When continuing, carry state from `live_state.state_file` and let each accepted beat supply changes through its delta.
 
 ```yaml
 ---
 campaign: "<campaign-name>"
 run_state: "<the run's state file>#<section>"   # e.g. Work/rp/<run>/<pc>.md#Run state; omit if none
-log_dir: "Work/rp/<campaign>/log"   # the day files; omit for a campaign with no fiction day
-log_day: <N>                        # a day file's fiction day; rotation writes it on every later file
+log_dir: "Work/rp/<campaign>/log"   # scene parts and campaign state
 currentDate: "Day <N> (<weekday>)"  # "Day N" is the fiction day the log rotates on
 startDate: "<in-fiction date>"
 currentLocation: "<location>"
@@ -137,6 +136,7 @@ participants: ["<PC>", "<NPC>"]
 scene:
   time: "00:00"
   location: "<location>"
+  place: "<Place>, <Room>"
   participants:
     - name: "<PC>"
       role: "PC"
@@ -151,7 +151,7 @@ run:                                # optional: typed run state; omit to keep ru
   stats:                            # an integer, or "current/max"
     POW: "54/60"
   body:                             # one line of text per part, citing the beat that worked it
-    boots: "hobnailed boots, worn (T21, B3549)"
+    boots: "dry after repair (B42)"
   workings:                         # on or off
     STEADY: on
   clocks:                           # the fiction day it fires, and what fires
@@ -159,11 +159,11 @@ run:                                # optional: typed run state; omit to keep ru
 ---
 ```
 
-`run:` is optional. With it, the PC's stats, body facts, standing workings and clocks are typed: `/rp:turn` lints every `run.*` change in a delta and applies it with the beat, and rotation carries the block into each day file. Without it, run state stays free text in the run state file and the header, as before. A continuing session carries the block forward (rotation does it for day files); a new session file copies it from the YAML inside the run state file's generated block. Only the Keeper adds a stat. Deltas change stats, add or change body facts and clocks and clear them, and turn workings on or off; a working is never removed by a delta, and one the Keeper strikes comes out by hand.
+`run:` is optional. With it, the PC's stats, body facts, standing workings and clocks are typed: `/rp:turn` lints every `run.*` change in a delta and applies it with the beat, and keeps the block in the campaign state file. Without it, run state stays free text in the run state file and the header, as before. A new campaign may start with an empty `body` mapping and copy established stats from its run state. Record a body condition and power arrangement when a shipped beat establishes it. Only the Keeper adds a stat. Deltas change stats, add or change body facts and clocks and clear them, and turn workings on or off; a working is never removed by a delta, and one the Keeper strikes comes out by hand.
 
 `run_state:` names where the run's current state lives (PC stats, workings, standing facts), taken from the `run_state` register in `Memory/canon-layout.md` (a project with several campaigns may name it in each campaign's own table instead). `/rp:turn` reads current state from it and from this file's frontmatter and header, never from `Memory/invariants.md`, which holds static canon. A continuing session carries the previous session's `run_state:` forward. Without the key, the gate falls back to a ``State: `<path>` § <section>`` line in the session header.
 
-`log_dir:` names the campaign's day-file directory, under `Work/rp/` (the campaign's run directory plus `log`, e.g. `Work/rp/wystan/log`). Each day file is `<log_dir>/day-NNNN.md`; rotation copies this frontmatter forward, adding `log_day`, `continues` (the file before) and `opened` (the real date it opened). The header between the frontmatter and the first Day Plan (tier, register, GM line, standing facts, live workings and the trigger table, open threads) is copied into each new day file as written, so keep it current there. Without `log_dir`, or without a `Day N` in `currentDate`, the log stays one file per session.
+The campaign state contains the YAML above and compact standing facts, including the GM line, standing workings and open threads. The gate owns `active_scene`, which points to its current part. Keep the full header at or below 16,384 UTF-8 bytes. Each `run.body` value and `scene.power_method` has one line of current state with one final `(B<number>)` pointer and a 512-byte limit. Put events and changes in the beat log.
 
 ### Step 6: Enforce Scene Pressure Protocol
 
@@ -180,7 +180,7 @@ run:                                # optional: typed run state; omit to keep ru
 5. **One complete beat.** Give each Keeper turn exactly one dramatic beat,
    including the immediate response needed to make its consequence legible.
    Never stop mid-dialogue, and stop before beginning a second beat. Close the
-   visible draft with the one-line `Scene: ... | Location: ... | Present: ...`
+   visible draft with the one-line `Scene: ... | Place: Place, Room | Location: ... | Present: ...`
    anchor required by `/rp:turn` and the roleplay-gm contract.
 
 6. **Every significant NPC interaction costs something visible.** Track what's taken or changed. Show it in subsequent scenes, not in the moment itself.
@@ -251,10 +251,9 @@ Synthesized Narrative
 
 When user sends bracketed end instruction (e.g., `[rp end]`, `[end session]`):
 
-1. Run `/rp:end` command for canon synthesis
-2. Remove marker: `rm -f Work/markers/rp-active`
-3. Save session file
-4. Confirm: "RP session closed."
+1. Run `/rp:end` to record END and remove the marker together.
+2. Complete session summary and canon ratification.
+3. Confirm: "RP session closed."
 
 Or invoke `/rp:end` directly for full canon promotion workflow.
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — rp 0.8.0
+
+- Store the campaign's current state in one bounded header. Body and power-method changes replace their prior values and carry a beat pointer.
+- Log each scene in bounded parts. A fixed room-level Place or a 30-minute fiction-time jump determines when a scene changes. Per-day summaries gather all parts that belong to that day.
+- Recover interrupted scene writes and background settlement from a journal. Provide an offline day-log migration with byte verification, original-file archiving and an editable state proposal.
+
 ## Unreleased — code 1.10.0
 
 - Add `code-plantuml` for diagram authoring from descriptions and code, with

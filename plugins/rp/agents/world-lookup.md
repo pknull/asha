@@ -21,8 +21,8 @@ CONTEXT: |
   PC mentioned wanting to visit "The Pewter Gull" to meet a contact.
   Scene is set in the campaign setting.
 TYPE_HINT: "location|character|artifact|faction|magic|any"
-SESSION_FILE: "Work/rp/<campaign>/log/day-0042.md"  # Current day file, for pending canon
-SESSION_FILES: ["Work/rp/<campaign>/log/day-0041.md", "Work/rp/<campaign>/log/day-0042.md"]  # optional: the whole session
+SESSION_FILE: "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"  # Current scene part, for pending canon
+SESSION_FILES: ["Work/rp/<campaign>/log/day-0041-scene-000122-part-001.md", "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"]  # optional: the whole session
 ```
 
 ## Search Protocol
@@ -124,7 +124,7 @@ query: "The Pewter Gull"
 searched:
   - "Canon/Places/index.md (and the child indexes its description fit: none)"
   - "Canon/Places/**/*.md"
-  - "Work/rp/<campaign>/log/day-0042.md"
+  - "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"
 suggestions:
   - "May be a new location - GM should establish details"
   - "Similar: 'The Pewter Lantern' in the Saltmere section"

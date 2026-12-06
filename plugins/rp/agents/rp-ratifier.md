@@ -23,7 +23,7 @@ You are spawned by the modified `/rp-end` flow, between session-summary generati
 ## Invocation Format
 
 ```yaml
-SESSION_FILE: "Work/rp/<campaign>/log/day-NNNN.md"  # the current day file (a legacy log: Work/rp/rp_session_YYYY-MM-DD.md)
+SESSION_FILE: "Work/rp/<campaign>/log/day-NNNN-scene-NNNNNN-part-NNN.md"  # the current scene part (a legacy log: Work/rp/rp_session_YYYY-MM-DD.md)
 SESSION_FILES: ["<day file>", "..."]  # every file the session wrote, oldest first; absent means SESSION_FILE alone
 INVARIANTS_FILE: "Memory/invariants.md"
 SUMMARY_FILE: "Work/rp/summaries/YYYY-MM-DD.md"  # If already generated: the stitched session summary, holding each closed day's summary
@@ -168,7 +168,7 @@ defer_reason: "<short reason>"
 
 ## Source
 
-- Session: Beat N and its day file (e.g. B4123, `Work/rp/wystan/log/day-0196.md`); add `:<line>` for a line only in a closed file (one that ends with a rotation footer), since an open file's lines move with every delta
+- Session: Beat N and its scene part (e.g. B4123, `Work/rp/wystan/log/day-0196-scene-000123-part-001.md`); add `:<line>` for a line only in a closed file (one that ends with a rotation footer), since an open file's lines move with every delta
 - Passages:
   - "<source excerpt>"
 

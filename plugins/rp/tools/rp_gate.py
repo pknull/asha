@@ -8,7 +8,7 @@ draft; it decides whether a model reviewer is worth spending on the beat.
               its live state is, the day's continuity read, and any warnings
   turn        write the gate's turn file from the GM's final message: its five blocks, in order, each once
   check       lint one GM turn, route it, append the lint (and skipped) lines
-  rotate      before a beat ships: move to the next fiction day's log file, then write the turn's struck drafts
+  rotate      preview a scene beat's day; rotate legacy day logs; open or repair an RP session
   strike      keep a draft the gate rejected, for rotate to write as a STRUCK block
   ship        append the beat and apply its gated delta, in one write; --provisional ships it before
               its review, which runs in the background on a frozen copy of what it was drafted against
@@ -27,12 +27,12 @@ SCENE_STATE_DELTA keys and their agreement with the anchor, and the form of
 each typed run state change. Everything that needs judgement belongs to the
 continuity reviewer.
 
-Current state is never read from the invariants: it lives in the session's
-frontmatter and header and in the run's state file, which the session names.
+Current state lives in the campaign header (inline for legacy logs) and in
+the run's state file it names. Invariants contain static canon.
 
-One log file per fiction day: when a beat's day is later than its file's, the
-file closes with a footer and the next day's file opens with the header copied
-as written. A closed file is never edited again, so file:line citations hold.
+Scene ship compares room and fiction time, splitting large scenes into
+bounded parts. A closed part holds stable file:line citations. Legacy day
+files still rotate with their inline header.
 
 A draft the gate rejects is kept, never as story: strike stashes it, and rotate
 writes it into the file its beat goes to as a STRUCK callout that every reader
@@ -61,14 +61,17 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.parse
+import uuid
 from pathlib import Path
 
 if str(Path(__file__).resolve().parent) not in sys.path:  # the sibling module, however this file was loaded
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mode_manifest  # noqa: E402
+import rp_scene  # noqa: E402
 
 try:
     import fcntl
@@ -113,6 +116,7 @@ DELTA_KEYS = {
     "currentDate",
     "scene.time",
     "scene.location",
+    "scene.place",
     "scene.participants",
     "scene.mood",
     "scene.pending_rolls",
@@ -324,6 +328,19 @@ def read_frontmatter(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _scene_part(path: Path, data: dict) -> bool:
+    return path.match(rp_scene.SCENE_GLOB) and isinstance(data.get("scene_id"), int)
+
+
+def _campaign_state(path: Path) -> Path:
+    data = read_frontmatter(path)
+    return path.with_name(rp_scene.STATE_NAME) if _scene_part(path, data) else path
+
+
+def _current_data(path: Path) -> dict:
+    return read_frontmatter(_campaign_state(path))
+
+
 # Writing the same subset back: strings as JSON (a double-quoted YAML scalar
 # the parser above reads exactly), on and off bare, mappings and lists as blocks.
 BARE_KEY_RE = re.compile(r"[A-Za-z0-9_][\w .()/+-]*")
@@ -472,7 +489,7 @@ def _closed_but_rotatable(project: Path, config=None):
     if config["log"]["rotation"] == "off" or _file_day(data, _read_lines(newest)) is None:
         return None
     rel = _relative(project, newest)
-    continued = any(_continues_target(project, read_frontmatter(p)) == rel for p in root.glob("**/" + DAY_FILE_GLOB)
+    continued = any(_continues_target(project, read_frontmatter(p)) == rel for p in _campaign_logs(root)
                     if _in_its_log_dir(project, p))  # a backup copy elsewhere continues nothing
     return None if continued else rel
 
@@ -485,7 +502,7 @@ def _newest_open(project: Path):
     a head, even unfooted (a rotation interrupted before its footer).
     """
     root = project / SESSION_DIR
-    every_day = [p for p in sorted(root.glob("**/" + DAY_FILE_GLOB))
+    every_day = [p for p in _campaign_logs(root)
                  if p.is_file() and _in_its_log_dir(project, p)]  # a copy outside its log_dir (a backup) is not one
     continued = {_continues_target(project, read_frontmatter(p)) for p in every_day}
     days = [p for p in every_day if not rotation_footer(p)]
@@ -504,7 +521,11 @@ def _newest_open(project: Path):
 def _in_its_log_dir(project: Path, path: Path) -> bool:
     data = read_frontmatter(path)
     log_dir, _warning = _log_dir(project, data)
-    return data.get("log_day") is not None and log_dir == _relative(project, path.parent)
+    return (data.get("log_day") is not None or _scene_part(path, data)) and log_dir == _relative(project, path.parent)
+
+
+def _campaign_logs(root: Path):
+    return sorted(itertools.chain(root.glob("**/" + DAY_FILE_GLOB), root.glob("**/" + rp_scene.SCENE_GLOB)))
 
 
 # -------------------------------------------------------------- live state
@@ -691,8 +712,9 @@ def live_state(project, session_file, today: str | None = None) -> dict:
     today = today or datetime.date.today().isoformat()
     path = Path(session_file)
     path = path if path.is_absolute() else project / path
-    layout = _session_layout(path)
-    data = read_frontmatter(path)
+    state_path = _campaign_state(path)
+    layout = _session_layout(state_path)
+    data = read_frontmatter(state_path)
     scene = data.get("scene") if isinstance(data.get("scene"), dict) else {}
     warnings, run_state = [], None
     pointer, warning = _state_pointer(data, layout["text"])
@@ -719,7 +741,7 @@ def live_state(project, session_file, today: str | None = None) -> dict:
     # day changes nothing static, so its start date stands in only without one.
     dates = [d for d in (run_state["current"]["dates"] if run_state and run_state["current"] else []) if d <= today]
     started = SESSION_DATE_RE.search(path.name)
-    started = _iso(started.group(1)) if started else _iso(data.get("opened"))  # a day file: the day it opened
+    started = _iso(started.group(1)) if started else _iso(read_frontmatter(path).get("opened"))
     if dates:
         state_date, source = max(dates), "run_state"
     elif started and started <= today:
@@ -728,6 +750,7 @@ def live_state(project, session_file, today: str | None = None) -> dict:
         state_date, source = None, None
     return {
         "session_file": str(session_file),
+        "state_file": _relative(project, state_path),
         "frontmatter": layout["frontmatter"],
         "header": layout["header"],
         "as_of": {"day": int(day.group(1)) if day else None,
@@ -944,7 +967,10 @@ def load_scene(project, session_file) -> dict:
     """Scene state at the start of the turn, from the session frontmatter."""
     project = Path(project)
     path = Path(session_file)
-    data = read_frontmatter(path if path.is_absolute() else project / path)
+    path = project / path
+    record = read_frontmatter(path)
+    state_path = _campaign_state(path)
+    data = read_frontmatter(state_path) if state_path != path else record
     scene = data.get("scene") if isinstance(data.get("scene"), dict) else {}
     raw = scene.get("participants") or data.get("participants") or []
     raw = raw if isinstance(raw, list) else []
@@ -967,7 +993,8 @@ def load_scene(project, session_file) -> dict:
         "narrative_roles": narrative,
         "time": scene.get("time", data.get("currentTime")),
         "day": fiction_day(data.get("currentDate")),
-        "log_day": _log_day(data),
+        "log_day": _log_day(record),
+        "state_path": state_path if state_path != path else None,
         "run": data.get("run") if "run" in data else None,  # absent: run state is free text
         "session_dir": str((path if path.is_absolute() else project / path).parent),
         "warning": warning,
@@ -1508,6 +1535,20 @@ def lint(turn: dict, scene: dict, config: dict, project, brief=None) -> dict:
     run_findings, run_events = run_delta_findings(delta, scene.get("run"), beat_day)
     findings += run_findings
     events += run_events
+    if scene.get("state_path"):
+        if fields and (rp_scene.place_key(fields.get("place")) is None or _place_fields(draft) != 1):
+            findings.append({"check": "anchor_place", "fix": "edit",
+                             "detail": "Use one fixed Place: Place, Room field in the closing anchor."})
+        problems = _state_entry_problems(delta)
+        findings.extend(problems)
+        # Account for the place and the real shipped mark in the projected bytes.
+        candidate_delta = dict(delta)
+        if fields and rp_scene.place_key(fields.get("place")):
+            candidate_delta["scene.place"] = fields["place"]
+        state_path = scene["state_path"]
+        head = _decoded(state_path.read_bytes())
+        candidate, _, _ = _ship_text(head, candidate_delta, None, "lint-preview@0123456789ab", config, beat_day)
+        findings.extend(f for f in _state_header_problems(candidate or head) if f not in problems)
     role, before = _pc_delta_role(scene, delta), str(scene.get("pc_role") or "")
     if role is not None and max(len(role), len(before)) > ROLE_LABEL_MAX:
         events.append({"kind": "pc_role_narrative", "chars": len(role), "before_chars": len(before)})
@@ -2241,8 +2282,9 @@ def build_brief(project, session_file, keeper_input: str, *, config=None, budget
     lines = _read_lines(project / rel)
     if lines is None:
         raise ValueError(f"{rel} cannot be read")
-    data = read_frontmatter(project / rel)
+    data = _current_data(project / rel)
     state = live_state(project, rel)
+    state_rel = state["state_file"]
     cont = continuity(project, rel, config["log"]["previousBeats"])
     cache, warnings = {rel: lines}, []
     report = {"path": BRIEF_FILE, "session": rel, "budget": budget, "keeper_input": keeper_digest(keeper_input),
@@ -2260,7 +2302,7 @@ def build_brief(project, session_file, keeper_input: str, *, config=None, budget
         return "\n".join(body[n - 1] for n in _ranges_lines(entry) if 0 < n <= len(body)).strip("\n")
 
     day = (cont or {}).get("day")
-    plans = _day_span(project, rel, day)["plans"] if day is not None else []
+    plans = _summary_span(project, rel, day)["plans"] if day is not None else []
     skip = {(e["path"], n) for e in plans for n in _ranges_lines(e)}
     beats = _brief_beats(project, cont, skip, cache)
     numbers = [n for b in beats if (n := _beat_number(b["beat"])) is not None]
@@ -2279,15 +2321,23 @@ def build_brief(project, session_file, keeper_input: str, *, config=None, budget
     report["live_state"] = head[-1]
     must = ["\n".join(head)]
     current = ["=== Current state ==="]
-    if state.get("frontmatter"):
+    if state_rel not in cache:
+        cache[state_rel] = _read_lines(project / state_rel) or []
+    header_lines = cache[state_rel]
+    state_too_large = (state_rel != rel and (project / state_rel).stat().st_size > rp_scene.STATE_BYTES)
+    if state_too_large:
+        warnings.append(f"{state_rel} exceeds {rp_scene.STATE_BYTES} bytes. Review its current-state proposal "
+                        "before shipping; see the header at its source.")
+        current += ["", f"Current state exceeds its cap. Read {state_rel} at its source."]
+    if state.get("frontmatter") and not state_too_large:
         fm = state["frontmatter"]
-        current += ["", f"== Frontmatter ({rel} lines {fm['start']}-{fm['end']}) ==",
-                    text_of({"path": rel, **fm})]
+        current += ["", f"== Frontmatter ({state_rel} lines {fm['start']}-{fm['end']}) ==",
+                    text_of({"path": state_rel, **fm})]
     report["header_history"] = []
-    if state.get("header"):
-        numbers = [n for n in _ranges_lines(state["header"]) if 0 < n <= len(lines)]
-        header, report["header_history"] = _header_text(lines, numbers)
-        current += ["", f"== Header ({rel} lines {_ranges_text(state['header'])}) ==", header]
+    if state.get("header") and not state_too_large:
+        numbers = [n for n in _ranges_lines(state["header"]) if 0 < n <= len(header_lines)]
+        header, report["header_history"] = _header_text(header_lines, numbers)
+        current += ["", f"== Header ({state_rel} lines {_ranges_text(state['header'])}) ==", header]
     run_state = state.get("run_state")
     if run_state and run_state.get("current") and not run_state.get("generated"):
         cur = run_state["current"]
@@ -2740,7 +2790,7 @@ def _csv(value):
 
 
 # ------------------------------------------------------- fiction-day files
-# One log file per fiction day, under the session's log_dir: day-0196.md. A beat
+# Legacy layout: one file per fiction day under the session's log_dir. A beat
 # belongs to the day it ends on (the logs write the next day's Day Plan before
 # the night beat that reaches it). Rotation runs before a beat ships, in this
 # order: publish the new file whole, swap the marker atomically, then footer the
@@ -2781,6 +2831,8 @@ def parse_beat_heading(line: str):
         if not rest.startswith(BEAT_SEPARATORS):
             return {"beat": m.group(1), "day": None}
     elif not rest.startswith(BEAT_SEPARATORS):
+        if not rest and line[m.start(1) - 1:m.start(1)] == "B":
+            return {"beat": m.group(1), "day": None}
         return None
     return {"beat": m.group(1), "day": fiction_day(rest[1:].split("(", 1)[0])}
 
@@ -3067,6 +3119,8 @@ def continuity(project, session_file, beats: int = LOG_DEFAULTS["previousBeats"]
     rel = _relative(project, project / session_file)
     lines = _read_lines(project / rel)
     data = read_frontmatter(project / rel)
+    if data.get("scene_id") is not None:
+        return _scene_continuity(project, rel, data, beats)
     file_day, state_day = _days(data, lines)
     day = file_day if data.get("log_day") is not None else state_day
     if lines is None or day is None:
@@ -3136,6 +3190,26 @@ def continuity(project, session_file, beats: int = LOG_DEFAULTS["previousBeats"]
     return result
 
 
+def _scene_continuity(project, rel, data, beats):
+    day = _log_day(data)
+    current = _last_beats(project, rel, beats)
+    previous, remaining = [], beats - (current or {}).get("beats", 0)
+    if current:
+        current["whole_day"] = False
+    links = itertools.islice(_back_chain(project, rel, MAX_READ_HOPS), 1, None) if remaining > 0 else ()
+    for back in links:
+        span = _last_beats(project, back, remaining)
+        if span:
+            previous.append(span)
+            remaining -= span["beats"]
+            if remaining <= 0:
+                break
+    plans = _scene_day_span(project, rel, day)["plans"] if day is not None else []
+    for span in [current, *previous]:
+        plans = _outside(plans, span)
+    return {"day": day, "beats": beats, "current": current, "previous": previous[::-1], "plans": plans}
+
+
 def _ranges_text(entry: dict) -> str:
     return ", ".join(f"{a}-{b}" for a, b in entry.get("parts") or [[entry["start"], entry["end"]]])
 
@@ -3145,17 +3219,18 @@ def live_state_block(state: dict, cont, session: str) -> str:
     reader finds current state, as line ranges; struck drafts left out (a range in parts)."""
     out = ["LIVE_STATE:"]
     fm, header = state.get("frontmatter"), state.get("header")
+    state_file = state.get("state_file", session)
     if fm and header and not header.get("parts") and header["start"] <= fm["end"] + 1:
-        line = f"  session: {session} lines {fm['start']}-{header['end']}"
+        line = f"  session: {state_file} lines {fm['start']}-{header['end']}"
     elif fm and header:
-        line = f"  session: {session} lines {fm['start']}-{fm['end']}, {_ranges_text(header)}"
+        line = f"  session: {state_file} lines {fm['start']}-{fm['end']}, {_ranges_text(header)}"
     elif fm or header:
-        line = f"  session: {session} lines {_ranges_text(fm or header)}"
+        line = f"  session: {state_file} lines {_ranges_text(fm or header)}"
     else:
         line = f"  session: {session}"
     if header and header.get("truncated"):
         line += "  (header cut at 250 lines)"
-    out.append(line)
+    out.append(line if state_file == session else line.replace("  session:", "  campaign_state:", 1))
     run_state = state.get("run_state")
     if run_state and not run_state.get("generated"):  # a generated entry copies the frontmatter's run: block
         current = run_state.get("current")
@@ -3184,10 +3259,13 @@ def session_files(project, current: str, opened) -> list[str]:
     project = Path(project)
     if not isinstance(opened, str) or not opened.strip():
         chain = [current]
-        while read_frontmatter(project / chain[-1]).get("log_day") is not None and len(chain) < 10000:
-            previous = _continues_target(project, read_frontmatter(project / chain[-1]))
+        while len(chain) < 10000:
+            data = read_frontmatter(project / chain[-1])
+            if data.get("log_day") is None and data.get("scene_id") is None:
+                break
+            previous = _continues_target(project, data)
             if previous is None or previous in chain:
-                return [current]
+                return list(reversed(chain)) if data.get("scene_id") is not None else [current]
             chain.append(previous)
         return list(reversed(chain))
     opened = _relative(project, project / opened)
@@ -3390,6 +3468,11 @@ def _publish(target: Path, text: str, replace: bool = False) -> None:
 def _swap_marker(project: Path, fields: dict) -> None:
     """Replace the marker atomically: it never goes missing, and its other lines are kept."""
     path = project / MARKER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, _marker_text(path, fields))
+
+
+def _marker_text(path: Path, fields: dict) -> bytes:
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -3404,17 +3487,18 @@ def _swap_marker(project: Path, fields: dict) -> None:
         elif line.strip():
             out.append(line)
     out += [f"{key}: {value}" for key, value in fields.items() if key not in seen]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    return ("\n".join(out) + "\n").encode()
+
+
+def _footer_text(target: str, day, today: str, beat=None) -> str:
+    note = f"Day {day}, rotated {today}" + (f" at Beat {str(beat)[:40]}" if beat else "")
+    return (f"\n---\n\n<!-- rp-rotated-to: {target} -->\n"
+            f"**Continued in `{target}`** ({note}). This file is closed and is never edited again.\n")
 
 
 def _append_footer(path: Path, target: str, day, today: str, beat=None) -> bool:
     """Close a log with one write: the footer naming the file it continues in. Never twice."""
-    note = f"Day {day}, rotated {today}" + (f" at Beat {str(beat)[:40]}" if beat else "")  # the tail read is 8 KB
-    footer = (f"\n---\n\n<!-- rp-rotated-to: {target} -->\n"
-              f"**Continued in `{target}`** ({note}). This file is closed and is never edited again.\n")
+    footer = _footer_text(target, day, today, beat)
     with open(path, "ab") as fh:
         if fcntl:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
@@ -3472,6 +3556,12 @@ def rotate(project, session_file, *, day=None, turn_text=None, heading=None, bea
     named = _inside_sessions(project, str(session_file))
     if named is None or not named.is_file():
         raise ValueError(f"{session_file} is not a session file under {SESSION_DIR}/.")
+    if named.name == rp_scene.STATE_NAME or _scene_part(named, read_frontmatter(named)):
+        return _rotate_scene(project, named, day=day, turn_text=turn_text, start=start,
+                             repair_only=repair_only, allow_jump=allow_jump, today=today)
+    active = _marker_session(project) if start else None
+    if active and _scene_part(project / active, read_frontmatter(project / active)):
+        raise ValueError("an RP scene session is already open; use resume or close it first")
     path, hops = _follow_rotation(project, named)
     rel = _relative(project, path)
     lost = rotation_footer(path)
@@ -3707,17 +3797,21 @@ def _head_lines(path: Path, limit: int = HEADER_COPY_LIMIT + 2000) -> list[str]:
         return []
 
 
-def _walk_back(project: Path, target_rel: str) -> list[str]:
-    """target_rel, then the files it continues, newest first: up to MAX_CHAIN_BACK, stopping at a loop."""
-    back = [target_rel]
-    for _hop in range(MAX_CHAIN_BACK):
-        data = read_frontmatter(project / back[-1])
-        lines = _head_lines(project / back[-1]) if data.get("log_day") is None else []  # a legacy header
-        before = _previous_file(project, data, lines)
-        if before is None or before in back:
+def _walk_back(project: Path, target_rel: str, limit=MAX_CHAIN_BACK) -> list[str]:
+    return list(_back_chain(project, target_rel, limit))
+
+
+def _back_chain(project: Path, here: str, limit: int):
+    """Yield the current file and its predecessors, stopping at a loop or hop limit."""
+    seen = set()
+    for _hop in range(limit + 1):
+        if here is None or here in seen:
             break
-        back.append(before)
-    return back
+        seen.add(here)
+        yield here
+        data = read_frontmatter(project / here)
+        lines = _head_lines(project / here) if data.get("log_day") is None and data.get("scene_id") is None else []
+        here = _previous_file(project, data, lines)
 
 
 def _chain_to(project: Path, session_rel: str, target_rel: str, walk: dict | None = None):
@@ -4014,8 +4108,349 @@ def _ship_inputs(turn_text: str, append_text, beat):
     return turn, delta, beat_day, label, digest, f"{label}@{digest}"
 
 
+SCENE_METADATA = ("log_dir", "log_day", "scene_id", "scene_part", "continues", "opened")
+STATE_BEAT_RE = re.compile(r"\(B(\d+[A-Za-z]?)\)\s*$", re.I)
+
+
+def _encode(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
+
+
+def _split_log(text: str):
+    lines = _lines(text)
+    end = _frontmatter_end([line.rstrip("\r\n") for line in lines])
+    if end is None:
+        raise ValueError("the campaign state or scene part has no YAML frontmatter")
+    return lines[:end + 1], "".join(lines[end + 1:])
+
+
+def _append_text(body: str, text: str) -> str:
+    if body.strip():
+        body += "" if body.endswith("\n\n") else "\n" if body.endswith("\n") else "\n\n"
+    return body + _with_newline(text)
+
+
+def _state_entry_problems(entries: dict, beat=None) -> list[dict]:
+    problems = []
+    for key, value in entries.items():
+        if value is None or not (key.startswith("run.body.") or key == "scene.power_method"):
+            continue
+        match = STATE_BEAT_RE.search(value) if isinstance(value, str) else None
+        if isinstance(value, str) and len(value.encode()) > rp_scene.ENTRY_BYTES:
+            check, detail = "state_entry_size", f"{key} exceeds {rp_scene.ENTRY_BYTES} UTF-8 bytes."
+        elif (not match or not value[:match.start()].strip() or any(ch in value for ch in LINE_BREAKS)
+              or re.search(r"\bB\d+[A-Za-z]?\b", value[:match.start()], re.I)
+              or (beat is not None and match[1].casefold() != str(beat).casefold())):
+            check = "state_beat_pointer"
+            detail = f"{key} needs one line of current state ending in the last changed beat, for example (B{beat or '42'})."
+        else:
+            continue
+        problems.append({"check": check, "fix": "edit", "detail": detail})
+    return problems
+
+
+def _state_header_problems(text: str) -> list[dict]:
+    if len(_encode(text)) > rp_scene.STATE_BYTES:
+        return [{"check": "state_header_size", "fix": "edit",
+                 "detail": f"The campaign state header exceeds {rp_scene.STATE_BYTES} UTF-8 bytes."}]
+    head, _ = _split_log(text)
+    data = parse_yaml("".join(head[1:-1])) or {}
+    run = data.get("run")
+    body = run.get("body") if isinstance(run, dict) else None
+    entries = {f"run.body.{key}": value for key, value in body.items()} if isinstance(body, dict) else {}
+    scene = data.get("scene")
+    if isinstance(scene, dict):
+        entries["scene.power_method"] = scene.get("power_method")
+    return _state_entry_problems(entries)
+
+
+def _require_current_state(text: str, delta=None, beat=None):
+    problems = _state_entry_problems(delta or {}, beat) + _state_header_problems(text)
+    if problems:
+        raise ValueError(problems[0]["detail"])
+
+
+def _beat_state_record(delta, applied, *, correction=False):
+    lines = [line for key in applied if key.startswith("run.body.") or key == "scene.power_method"
+             for line in emit_yaml(key, delta[key])]
+    if not lines:
+        return ""
+    name = "State corrected after review" if correction else "State changes"
+    return f"\n{name}\n\n```yaml\n" + "".join(lines) + "```\n"
+
+
+def _scene_fields(draft: str):
+    issues = []
+    fields = _anchor(draft, issues)
+    if issues or rp_scene.place_key((fields or {}).get("place")) is None:
+        raise ValueError("the draft needs one closing Scene | Place: Place, Room | Location | Present anchor")
+    if _place_fields(draft) != 1:
+        raise ValueError("the draft needs exactly one Place field")
+    return fields
+
+
+def _place_fields(draft: str) -> int:
+    return len(re.findall(r"(?i)\|\s*place\s*:", draft.rstrip().splitlines()[-1]))
+
+
+def _scene_anchor(lines: list[str], unit: dict):
+    """Read the anchor on a logged beat, accepting records from before Place."""
+    region = lines[unit["heading"] - 1:unit["end"]]
+    fenced = _fenced(region)
+    struck = {i for start, end in struck_spans(region) for i in range(start, end)}
+    for i in range(len(region) - 1, -1, -1):
+        if i not in fenced and i not in struck and ANCHOR_LINE_RE.search(region[i]):
+            return _anchor(region[i], []) or {}
+    return {}
+
+
+def _scene_units(path: Path):
+    lines = _read_lines(path) or []
+    return lines, _beat_units(lines, _body_start(lines), _footer_start(lines))
+
+
+def _last_scene_beat(project: Path, path: Path):
+    for rel in _back_chain(project, _relative(project, path), MAX_READ_HOPS):
+        lines, units = _scene_units(project / rel)
+        if units:
+            fields = _scene_anchor(lines, units[-1])
+            data = read_frontmatter(project / rel)
+            stamp = (_turn_day({}, fields.get("scene"), _log_day(data)), rp_scene.logged_place(fields),
+                     rp_scene.clock_minutes(fields.get("scene")))
+            return units[-1]["beat"], data.get("scene_id"), stamp
+    return None, None, (None, None, None)
+
+
+def _scene_document(data: dict, body="") -> str:
+    return "---\n" + "".join(line for key, value in data.items() for line in emit_yaml(key, value)) + "---\n" + body
+
+
+def _scene_destination(path: Path, day, scene_id, part, log_dir, previous, today):
+    target = path.with_name(rp_scene.scene_name(day, scene_id, part))
+    if target.exists():
+        raise ValueError(f"{target.name} already exists; no scene file was overwritten")
+    data = {"log_dir": log_dir, "log_day": day, "scene_id": scene_id, "scene_part": part,
+            "continues": previous, "opened": today}
+    return target, _scene_document(data)
+
+
+def _scene_publish(project: Path, writes, *, moves=()):
+    rp_scene.publish(project, project / SESSION_DIR, writes, _write_atomic, moves=moves)
+
+
+def _scene_open_head(project: Path, state: Path, data: dict):
+    named = data.get("active_scene")
+    if named is None:
+        return None
+    path = _inside_sessions(project, named) if isinstance(named, str) else None
+    if (path is None or path.parent != state.parent or not _scene_part(path, read_frontmatter(path))
+            or rotation_footer(path)):
+        raise ValueError(f"{state.name} names an invalid active_scene; ask the Keeper")
+    return path
+
+
+def _rotate_scene(project: Path, named: Path, *, day, turn_text, start, repair_only, allow_jump, today):
+    state = named.with_name(rp_scene.STATE_NAME)
+    data = read_frontmatter(state)
+    log_dir = _relative(project, state.parent)
+    if _log_dir(project, data)[0] != log_dir:
+        raise ValueError("campaign-state.md must name its own log_dir")
+    path = _scene_open_head(project, state, data)
+    rel = _relative(project, path or state)
+    record = read_frontmatter(path) if path else {}
+    file_day = _log_day(record)
+    beat_day, _ = _beat_day(day, turn_text, fiction_day(data.get("currentDate")), None)
+    result = {"action": "none", "path": rel, "previous": None, "day": beat_day, "file_day": file_day,
+              "repaired": None, "set_aside": [], "flag": None, "reason": None, "struck": [], "warnings": [],
+              "layout": "scenes"}
+    if path and (blocked := _pending_block(project, rel)):
+        return dict(result, action="refused", warnings=[blocked])
+    if file_day is not None and beat_day is not None:
+        if beat_day < file_day:
+            result.update(action="step_back", flag=f"(STEP-BACK: D{beat_day} in D{file_day})")
+        elif beat_day - file_day > MAX_DAY_JUMP and not allow_jump:
+            return dict(result, action="refused", warnings=["Fiction day jumps by more than 7 days. Ask the Keeper."])
+    forward = file_day is not None and beat_day is not None and beat_day > file_day
+    if not start:
+        if path is None or path != named:
+            raise ValueError("the scene file is stale. Resolve the session again")
+        if not repair_only and forward:
+            result["action"] = "planned_day"
+        return result
+    marker = project / MARKER
+    if marker.exists():
+        fields = _marker_fields(project)
+        if path is not None and fields.get("session_file") == rel and (not forward):
+            return result
+        raise ValueError("an RP session is already open; use resume or close it first")
+    writes = {}
+    if path is None or forward:
+        scene_id, part = (record["scene_id"], record["scene_part"] + 1) if path else (1, 1)
+        target, text = _scene_destination(state, beat_day, scene_id, part, log_dir,
+                                          rel if path else None, today)
+        new = _relative(project, target)
+        if path:
+            writes[path] = _encode(_append_text(_decoded(path.read_bytes()), _footer_text(new, beat_day, today)))
+            result.update(action="rotated", previous=rel)
+        head, tail = _split_log(_decoded(state.read_bytes()))
+        updates = {"active_scene": new}
+        if beat_day is not None and (forward or fiction_day(data.get("currentDate")) != beat_day):
+            updates["currentDate"] = f"Day {beat_day}"
+        writes[state] = _encode("".join(_upsert_frontmatter(head, updates)) + tail)
+    else:
+        target, text, new = path, _decoded(path.read_bytes()), rel
+    writes[target] = _encode(_append_text(text, f"{OPENED_MARK} {today} -->"))
+    writes[marker] = _marker_text(marker, {"session_file": new, "session_opened": new,
+                                          "session_token": f"rp-{uuid.uuid4().hex}"})
+    _scene_publish(project, writes)
+    return dict(result, path=new, file_day=beat_day if target != path else file_day)
+
+
+def _scene_virtual(state: Path, path: Path) -> str:
+    """A review can use the existing single-file settle logic on a frozen preimage."""
+    head, standing = _split_log(_decoded(state.read_bytes()))
+    _, body = _split_log(_decoded(path.read_bytes()))
+    record = read_frontmatter(path)
+    head = _upsert_frontmatter(head, {key: record[key] for key in SCENE_METADATA if key in record}, drop_none=False)
+    # Copy standing prose into the snapshot, separately from the scene bytes.
+    # The live replacement uses the same boundary so no prose moves to a scene.
+    return "".join(head) + standing + SCENE_BODY_MARK + body
+
+
+SCENE_BODY_MARK = "\n<!-- rp-scene-body -->\n"
+
+
+def _scene_unvirtual(text: str, path: Path):
+    head, remainder = _split_log(text)
+    standing, boundary, body = remainder.partition(SCENE_BODY_MARK)
+    if not boundary:
+        raise ValueError("scene review snapshot lost its body marker")
+    head = _upsert_frontmatter(head, {key: None for key in SCENE_METADATA if key != "log_dir"})
+    part_head, _ = _split_log(_decoded(path.read_bytes()))
+    return _encode("".join(head) + standing), _encode("".join(part_head) + body)
+
+
+def _scene_stash(project: Path, rel: str):
+    stash = project / STRIKE_DIR
+    kept, walk = [], {}
+    for path in stash.glob("*.json"):
+        item = _stash_entry(path)
+        if item and (chain := _chain_to(project, item["session"], rel, walk)):
+            closing = STRUCK_CLOSE.format(item["key"])
+            block = "" if any(closing in (_read_lines(project / link) or []) for link in chain) else item["block"]
+            kept.append((item["created"], path, block))
+    return [(path, block) for _, path, block in sorted(kept)]
+
+
+def _scene_ship(project, path, *, turn_text, append_text, beat, today, config, provisional, attempt,
+                max_rewrites, reviewed, log, allow_jump):
+    rel = _relative(project, path)
+    state = path.with_name(rp_scene.STATE_NAME)
+    data = read_frontmatter(state)
+    head = _scene_open_head(project, state, data)
+    turn, delta, _, label, digest, mark = _ship_inputs(turn_text, append_text, beat)
+    marked = str(data.get("shipped") or "") in (mark, mark + SOFT_MARK)
+    if marked:
+        result = {"action": "already_shipped", "path": _relative(project, head), "shipped": mark,
+                  "beat": label or None, "applied": [], "dropped": []}
+        if provisional:
+            match = next((item for item in pending_reviews(project) if item["key"] == digest), None)
+            if match:
+                result.update(key=digest, review_session=match["review_session"], review_brief=match["brief"],
+                              review_brief_reads=match["brief_reads"],
+                              pending=f"{PENDING_DIR}/{digest}")
+        return result
+    if head != path or _marker_session(project) != rel:
+        raise ValueError("scene ship requires the current open session file; resolve it again")
+    if blocked := _pending_block(project, rel, exclude=digest):
+        raise ValueError(blocked)
+    if not append_text:
+        raise ValueError("a scene ship needs --append-file with exactly one beat")
+    fields = _scene_fields(turn["DRAFT"])
+    lines = append_text.splitlines()
+    units = _beat_units(lines)
+    if len(units) != 1 or _scene_anchor(lines, units[0]) != fields:
+        raise ValueError("the appended file must contain exactly one beat with the gated draft's anchor")
+    number = units[0]["beat"]
+    if label and label.removeprefix("B").casefold() != number.casefold():
+        raise ValueError("--beat disagrees with the appended beat heading")
+    previous_beat, previous_scene, anchor = _last_scene_beat(project, path)
+    if previous_beat and (_beat_number(number), number.casefold()) <= (_beat_number(previous_beat), previous_beat.casefold()):
+        raise ValueError("the appended beat number must follow the last shipped beat")
+    record = read_frontmatter(path)
+    file_day = _log_day(record)
+    day, _ = _beat_day(None, turn_text, fiction_day(data.get("currentDate")), None)
+    stated = _turn_day({}, fields.get("scene"), None)
+    if stated != day or (units[0]["day"] is not None and units[0]["day"] != day):
+        raise ValueError("the beat's anchor, delta and heading disagree on the fiction day")
+    if file_day is not None and day is not None and day - file_day > MAX_DAY_JUMP and not allow_jump:
+        raise ValueError("fiction day jumps by more than 7 days. Ask the Keeper before using --allow-jump")
+    next_day = max(file_day, day) if file_day is not None and day is not None else day or file_day
+    current = (day, rp_scene.place_key(fields["place"]), rp_scene.clock_minutes(fields["scene"]))
+    fresh = previous_scene == record["scene_id"] and rp_scene.new_scene(anchor, current)
+    day_changed = next_day != file_day
+    problems = _state_entry_problems(delta, number)
+    if problems:
+        raise ValueError(problems[0]["detail"])
+    delta["scene.place"] = fields["place"]
+    current_state = _decoded(state.read_bytes())
+    updated, applied, dropped = _ship_text(current_state, delta, None, mark, config, day)
+    state_record = _beat_state_record(delta, applied)
+    review_text = append_text
+    append_text = _with_newline(append_text) + state_record
+    if provisional:
+        _provisional_preflight(project, path, turn_text, review_text, attempt, max_rewrites)
+        append_text = f"{_provisional_open(digest)}\n{append_text}{_provisional_close(digest)}\n"
+    text = _decoded(path.read_bytes())
+    stash = _scene_stash(project, rel)
+    incoming = "\n".join([block for _, block in stash if block] + [append_text])
+    estimate = len(_encode(_append_text(text, incoming)))
+    transition = "scene" if fresh else "part" if day_changed or estimate > rp_scene.PART_BYTES - 1024 else "same"
+    target, writes = path, {}
+    if transition != "same":
+        if provisional:
+            raise ValueError("a beat opening a scene part must be reviewed before it ships")
+        scene_id = record["scene_id"] + int(fresh)
+        part = 1 if fresh else record["scene_part"] + 1
+        target, text = _scene_destination(path, next_day, scene_id, part, record["log_dir"], rel, today)
+        new_rel = _relative(project, target)
+        writes[path] = _encode(_append_text(_decoded(path.read_bytes()), _footer_text(new_rel, next_day, today, number)))
+        writes[project / MARKER] = _marker_text(project / MARKER, {"session_file": new_rel})
+    new_rel = _relative(project, target)
+    state_head, standing = _split_log(updated)
+    state_text = "".join(_upsert_frontmatter(state_head, {"active_scene": new_rel})) + standing
+    _require_current_state(state_text)
+    result = {"action": "shipped", "path": new_rel, "transition": transition, "day_changed": day_changed,
+              "previous": rel if target != path else None, "beat": number, "shipped": mark, "applied": applied,
+              "dropped": dropped, "struck": [p.stem for p, _ in stash]}
+    scene_bytes = _encode(_append_text(text, incoming))
+    if len(scene_bytes) > rp_scene.PART_BYTES - 1024:
+        raise ValueError(f"a beat and its attached records must fit a {rp_scene.PART_BYTES}-byte scene part")
+    if provisional:
+        possible_strike = struck_block(review_text, "0" * 16, label, attempt, "x" * 320, today)
+        if len(scene_bytes) - len(_encode(append_text)) + len(_encode(possible_strike)) > rp_scene.PART_BYTES - 1024:
+            raise ValueError("this scene part cannot fit a possible strike; review the beat before it ships")
+        snapshot, _ = _write_pending(project, path, rel, turn, turn_text, review_text,
+                                     digest, mark, label, attempt, max_rewrites, today, config,
+                                     raw=_encode(_scene_virtual(state, path)), state_record=state_record)
+        result.update(key=digest, review_session=_relative(project, snapshot), pending=_relative(project, snapshot.parent),
+                      review_brief=_relative(project, snapshot.parent / "brief.md")
+                      if (snapshot.parent / "brief.md").is_file() else None,
+                      review_brief_reads=_kept_reads(snapshot.parent))
+    writes[target] = scene_bytes
+    writes[state] = _encode(state_text)
+    writes.update({p: None for p, _ in stash})
+    _scene_publish(project, writes)
+    if reviewed and not provisional:
+        _clear_carried(project, rel)
+    if log:
+        append_log(project, {"session": new_rel, "path": "ship", "beat": number, "transition": transition,
+                             "provisional": provisional or None, "key": digest if provisional else None})
+    return result
+
+
 def ship(project, session_file, *, turn_text: str, append_text=None, beat=None, today=None, config=None,
-         log=True, provisional=False, attempt=1, max_rewrites=None, reviewed=False) -> dict:
+         log=True, provisional=False, attempt=1, max_rewrites=None, reviewed=False, allow_jump=False) -> dict:
     """Ship a gated beat: append its text (the new day's Day Plan first, if any) and apply its delta to the
     open file's frontmatter, in one replace. Never a closed file; a retry after success changes nothing.
 
@@ -4028,6 +4463,10 @@ def ship(project, session_file, *, turn_text: str, append_text=None, beat=None, 
     path = _inside_sessions(project, str(session_file))
     if path is None or not path.is_file():
         raise ValueError(f"{session_file} is not a session file under {SESSION_DIR}/")
+    if _scene_part(path, read_frontmatter(path)):
+        return _scene_ship(project, path, turn_text=turn_text, append_text=append_text, beat=beat,
+                           today=today or datetime.date.today().isoformat(), config=config, provisional=provisional,
+                           attempt=attempt, max_rewrites=max_rewrites, reviewed=reviewed, log=log, allow_jump=allow_jump)
     rel = _relative(project, path)
     if rotation_footer(path):
         raise ValueError(f"{rel} is closed: rotation footered it, and it is never written again. Ship to the "
@@ -4113,7 +4552,7 @@ def _pending_block(project: Path, rel: str, exclude=None):
     lines = _read_lines(project / rel)
     keys = [k for k in provisional_keys(lines) if k != exclude]
     if not keys and lines:
-        shipped = _shipped_of("\n".join(lines[:2001]))
+        shipped = str(_current_data(project / rel).get("shipped") or "")
         keys = [e["key"] for e in _pending_metas(project, rel) if e["key"] != exclude
                 and shipped in (e["mark"], e["mark"] + SOFT_MARK) and not _settled(project, e["key"])]
     if not keys:
@@ -4140,7 +4579,10 @@ def _settled(project: Path, key: str):
 def _day_change(project: Path, path: Path, turn_text: str):
     """(beat day, file day) when the turn's beat would land on another fiction day than its file's, else None."""
     data = read_frontmatter(path)
-    file_day, state_day = _days(data, None if data.get("log_day") is not None else _read_lines(path))
+    if _scene_part(path, data):
+        file_day, state_day = _log_day(data), fiction_day(_current_data(path).get("currentDate"))
+    else:
+        file_day, state_day = _days(data, None if data.get("log_day") is not None else _read_lines(path))
     beat_day, _source = _beat_day(None, turn_text, state_day, None)
     if beat_day is not None and file_day is not None and beat_day != file_day:
         return beat_day, file_day
@@ -4163,12 +4605,18 @@ def _provisional_preflight(project: Path, path: Path, turn_text: str, append_tex
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.tmp-", delete=False) as fh:
+        tmp = Path(fh.name)
+        try:
+            if path.exists():
+                os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+            fh.close()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _decoded(raw: bytes) -> str:
@@ -4177,12 +4625,13 @@ def _decoded(raw: bytes) -> str:
 
 
 def _write_pending(project, path, rel, turn, turn_text, append_text, digest, mark, label, attempt, max_rewrites,
-                   today, config=None):
+                   today, config=None, *, raw=None, state_record=""):
     """The pending review, written before the beat: a byte copy of the file as it is (what the beat was drafted
     against), the turn, the beat's text, then meta.json, which makes it whole. (snapshot path, its text)."""
     folder = project / PENDING_DIR / digest
-    snapshot = folder / path.name
-    raw = path.read_bytes()
+    scene_storage = raw is not None
+    snapshot = folder / ("before.md" if scene_storage else path.name)
+    raw = path.read_bytes() if raw is None else raw
     meta_path, current = folder / "meta.json", _decoded(raw)
     if _pending_meta(meta_path) is None and _shipped_of(current) in (mark, mark + SOFT_MARK):
         return None, None  # shipped and settled already (a retry): there is nothing left to review
@@ -4207,6 +4656,9 @@ def _write_pending(project, path, rel, turn, turn_text, append_text, digest, mar
             "max_rewrites": max_rewrites, "created": time.time_ns(),
             "date": today or datetime.date.today().isoformat(),
             "keeper_input": (turn.get("KEEPER_INPUT") or "").strip(), "snapshot": snapshot.name}
+    if scene_storage:
+        meta["scene_storage"] = True
+        meta["state_record"] = state_record
     _copy_brief(project, folder, snapshot, path, turn, config, label)
     _write_atomic(meta_path, json.dumps(meta, ensure_ascii=False).encode("utf-8"))
     return snapshot, _decoded(raw)
@@ -4267,7 +4719,8 @@ def pending_reviews(project, session=None, detail=False, beats=LOG_DEFAULTS["pre
             continue
         lines = _read_lines(project / meta["session"]) or []
         marked = meta["key"] in provisional_keys(lines)
-        in_file = marked or _shipped_of("\n".join(lines[:2001])) in (meta["mark"], meta["mark"] + SOFT_MARK)
+        in_file = marked or str(_current_data(project / meta["session"]).get("shipped") or "") in (
+            meta["mark"], meta["mark"] + SOFT_MARK)
         found.append({"key": meta["key"], "session": meta["session"], "beat": meta.get("beat"),
                       "attempt": meta.get("attempt"), "max_rewrites": meta.get("max_rewrites"),
                       "created": meta.get("created"), "date": meta.get("date"),
@@ -4336,6 +4789,9 @@ def _expected_after_ship(folder: Path, meta: dict, config: dict):
     beat_text = (folder / "beat.md").read_text(encoding="utf-8")
     snapshot_text = _decoded((folder / meta["snapshot"]).read_bytes())
     _turn, delta, beat_day, _label, _digest, mark = _ship_inputs(turn_text, beat_text, meta.get("beat"))
+    if meta.get("scene_storage"):
+        delta["scene.place"] = _scene_fields(_turn["DRAFT"])["place"]
+        beat_text = _with_newline(beat_text) + meta.get("state_record", "")
     wrapped = f"{_provisional_open(meta['key'])}\n{_with_newline(beat_text)}{_provisional_close(meta['key'])}\n"
     expected, _applied, _dropped = _ship_text(snapshot_text, delta, wrapped, mark, config, beat_day)
     if expected is None or mark != meta["mark"]:
@@ -4344,12 +4800,15 @@ def _expected_after_ship(folder: Path, meta: dict, config: dict):
     return turn_text, beat_text, snapshot_text, want[:_frontmatter_end(want) + 1], beat_day
 
 
-def _check_shipped(have: list[str], want_head: list[str], key: str, beat_text: str):
+def _check_shipped(have: list[str], want_head: list[str], key: str, beat_text: str, scene_storage=False):
     """(start, end) of the provisional beat in have, after checking the frontmatter and the beat's text are
     exactly what its ship wrote; _Refused otherwise."""
     plain = [x.rstrip("\r\n") for x in have]
     fm_end = _frontmatter_end(plain)
-    if fm_end is None or plain[:fm_end + 1] != want_head:
+    expected = plain[:fm_end + 1] == want_head if fm_end is not None else False
+    if not expected and scene_storage and fm_end is not None:
+        expected = parse_yaml("\n".join(plain[1:fm_end])) == parse_yaml("\n".join(want_head[1:-1]))
+    if not expected:
         raise _Refused("the frontmatter changed since the provisional ship (a hand edit?)")
     found = _region(have, key)
     if found is None:
@@ -4395,6 +4854,8 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
     if path is None or not path.is_file():
         raise ValueError(f"{meta['session']} is not a session file under {SESSION_DIR}/; the pending review stays")
     rel = _relative(project, path)
+    state = _campaign_state(path) if meta.get("scene_storage") else path
+    scene_storage = state != path
     result.update(session=rel, beat=meta.get("beat"), attempt=meta.get("attempt"),
                   max_rewrites=meta.get("max_rewrites"), keeper_input=meta.get("keeper_input") or "")
     attempt = meta.get("attempt") if isinstance(meta.get("attempt"), int) else 1
@@ -4427,7 +4888,7 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
                                           f"this {verdict} verdict is not applied.")
             return finish(done["verdict"], {k: v for k, v in done.items() if k != "verdict"})
         snapshot_shipped = _shipped_of(_decoded((folder / meta["snapshot"]).read_bytes()))
-        if _shipped_of("\n".join(lines[:2001])) != snapshot_shipped:
+        if str(_current_data(path).get("shipped") or "") != snapshot_shipped:
             result["action"] = "refused"
             result["warnings"].append(f"Beat {meta.get('beat') or key}'s rp-provisional marks are gone from {rel}, "
                                       "but the file holds the beat or has moved on (marks removed by hand?). Nothing "
@@ -4452,8 +4913,13 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
     if rotation_footer(path):
         raise ValueError(f"{rel} is closed by rotation; it is never written again, and its provisional beat stays "
                          "pending. Ask the Keeper")
+    if scene_storage:
+        if _scene_open_head(project, state, read_frontmatter(state)) != path or _marker_session(project) != rel:
+            raise ValueError("the review's scene is no longer the current open session; nothing was written")
+        if "scene.place" in correction:
+            raise ValueError("a review correction cannot change the accepted anchor's place")
     if verdict == "struck" or correction:
-        _turn_text, _beat, snapshot_text, want_head, beat_day = _expected_after_ship(folder, meta, config)
+        _turn_text, logged_beat, snapshot_text, want_head, beat_day = _expected_after_ship(folder, meta, config)
     if verdict == "struck":
         block = struck_block(beat_text, struck_key, meta.get("beat"), attempt,
                              _one_line("shown, then struck: " + (reason or ", ".join(violations) or "hard"), 300),
@@ -4462,7 +4928,7 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
         def make(old):
             have = _lines(old)
             nl = _newline(have)
-            start, end = _check_shipped(have, want_head, key, beat_text)
+            start, end = _check_shipped(have, want_head, key, logged_beat, scene_storage)
             before_lines = _lines(snapshot_text)
             snap_end = _frontmatter_end([x.rstrip("\r\n") for x in before_lines])
             fm_end = _frontmatter_end([x.rstrip("\r\n") for x in have])
@@ -4473,7 +4939,7 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
         def make(old):
             have = _lines(old)
             if correction:
-                start, end = _check_shipped(have, want_head, key, beat_text)
+                start, end = _check_shipped(have, want_head, key, logged_beat, scene_storage)
             else:
                 found = _region(have, key)
                 if found is None:
@@ -4484,10 +4950,27 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
                 new, applied, dropped = _ship_text(text, correction, None, meta["mark"] + SOFT_MARK, config, beat_day)
                 result.update(corrected=applied, dropped=dropped)
                 text = new if new is not None else text
+                if scene_storage and (record := _beat_state_record(correction, applied, correction=True)):
+                    tail = "".join(have[end + 1:])
+                    text = text[:-len(tail)] + record + tail if tail else text + record
             return text
 
     try:
-        _replace_text(path, make)
+        if scene_storage:
+            before = _scene_virtual(state, path)
+            after = make(before)
+            if after is None:
+                raise _Refused("its marks are gone")
+            state_bytes, scene_bytes = _scene_unvirtual(after, path)
+            if len(scene_bytes) > rp_scene.PART_BYTES - 1024:
+                raise _Refused("the settlement would exceed the scene part size limit")
+            if correction:
+                _, units = _scene_units(path)
+                _require_current_state(_decoded(state_bytes), correction, units[-1]["beat"])
+            _scene_publish(project, {path: scene_bytes, state: state_bytes, folder / "settled.json": json.dumps(
+                {"verdict": verdict, **carried}).encode()})
+        else:
+            _replace_text(path, make)
     except _Refused as exc:
         result["action"] = "refused"
         what = "struck" if verdict == "struck" else "corrected"
@@ -4531,6 +5014,17 @@ def background_route(decision: dict, triggers: list[str], result: dict, config: 
     if path is not None and path.is_file():
         if _day_change(project, path, turn_text):
             reasons.append("day_change")
+        if _scene_part(path, read_frontmatter(path)):
+            fields = _anchor(parse_turn(turn_text).get("DRAFT", ""), []) or {}
+            stamp = (_turn_day({}, fields.get("scene"), None), rp_scene.place_key(fields.get("place")),
+                     rp_scene.clock_minutes(fields.get("scene")))
+            if rp_scene.new_scene(_last_scene_beat(project, path)[2], stamp):
+                reasons.append("scene_change")
+            # The real append includes the heading, possible plan and struck drafts.
+            # Route synchronously when the draft is already near the part boundary.
+            draft_bytes = len(_encode(parse_turn(turn_text).get("DRAFT", "")))
+            if path.stat().st_size + draft_bytes + 4096 > rp_scene.PART_BYTES:
+                reasons.append("part_size")
         if _pending_block(project, _relative(project, path)):
             reasons.append("pending")
     return {"eligible": not reasons, "reasons": reasons}
@@ -4538,7 +5032,8 @@ def background_route(decision: dict, triggers: list[str], result: dict, config: 
 
 def _is_log(path: Path) -> bool:
     """A session log or day file: code never writes a state block into one."""
-    if path.match(SESSION_GLOB) or path.match(DAY_FILE_GLOB):
+    if path.match(SESSION_GLOB) or path.match(DAY_FILE_GLOB) or path.match(rp_scene.SCENE_GLOB) \
+            or path.name == rp_scene.STATE_NAME:
         return True
     data = read_frontmatter(path)
     return "scene" in data or data.get("log_day") is not None
@@ -4546,7 +5041,7 @@ def _is_log(path: Path) -> bool:
 
 def _state_target(project: Path, session_path: Path, data: dict):
     """(target, section, warning): the run state file and section the session names, if code may write it."""
-    pointer, warning = _state_pointer(data, _session_layout(session_path)["text"])
+    pointer, warning = _state_pointer(data, _session_layout(_campaign_state(session_path))["text"])
     if pointer is None:
         return None, None, warning
     target = _inside_project(project, pointer["raw"])
@@ -4618,7 +5113,7 @@ def refresh_state(project, session_file, today=None) -> dict:
     today = today or datetime.date.today().isoformat()
     path = Path(session_file)
     path = path if path.is_absolute() else project / path
-    data = read_frontmatter(path)
+    data = _current_data(path)
     result = {"action": "none", "path": None, "warnings": []}
     blocked = _pending_block(project, _relative(project, path)) if path.is_file() else None
     if blocked:  # the frontmatter holds an unreviewed beat's delta
@@ -4633,7 +5128,7 @@ def refresh_state(project, session_file, today=None) -> dict:
         return result
     result["path"] = _relative(project, target)
     try:
-        block = _state_block(_relative(project, path), data, today)
+        block = _state_block(_relative(project, _campaign_state(path)), data, today)
         changed = _replace_text(target, lambda old: _state_text(old, section, block))
     except (ValueError, UnicodeDecodeError) as exc:
         result.update(action="refused", warnings=[str(exc)])
@@ -4703,7 +5198,7 @@ def _day_span(project: Path, rel: str, day: int) -> dict:
     body, stop = _body_start(lines), _footer_start(lines)
     units = _beat_units(lines, body, stop)
     k, start = 0, body
-    if data.get("log_day") is None:
+    if data.get("log_day") is None and data.get("scene_id") is None:
         top, k = None, len(units)
         for n, unit in enumerate(units):
             top = unit["day"] if top is None else max(top, unit["day"] or top)
@@ -4731,16 +5226,47 @@ def _day_span(project: Path, rel: str, day: int) -> dict:
     return {"beats": beats, "plans": plans}
 
 
+def _scene_day_span(project: Path, rel: str, day: int) -> dict:
+    spans, plans, seen = [], [], set()
+    here = rel
+    while here and here not in seen:
+        seen.add(here)
+        data = read_frontmatter(project / here)
+        if _log_day(data) != day:
+            break
+        spans.append(_day_span(project, here, day))
+        here = _continues_target(project, data)
+    ranges = [span["beats"] for span in reversed(spans) if span["beats"]]
+    for span in reversed(spans):
+        for plan in span["plans"]:
+            if plan not in plans:
+                plans.append(plan)
+    aggregate = None
+    if ranges:
+        aggregate = {"beats": sum(r["beats"] for r in ranges), "first_beat": ranges[0]["first_beat"],
+                     "last_beat": ranges[-1]["last_beat"], "top_beat": max(r["top_beat"] for r in ranges)}
+    return {"beats": aggregate, "beat_ranges": ranges, "plans": plans}
+
+
+def _summary_span(project, rel, day):
+    if read_frontmatter(project / rel).get("scene_id") is not None:
+        return _scene_day_span(project, rel, day)
+    return _day_span(project, rel, day)
+
+
 def _closed_days(project: Path, files: list[str]) -> list[dict]:
     """The days rotation closed among files: each closed file's day and where its summary goes."""
     days = []
     for rel in files:
-        if not rotation_footer(project / rel):
+        target = rotation_footer(project / rel)
+        if not target:
             continue
         day, data = _day_of(project, rel)
         folder = summary_dir(project, data)
         if day is None or folder is None:
             continue
+        if data.get("scene_id") is not None and _log_day(read_frontmatter(project / target)) == day:
+            continue  # a scene/part ended, the fiction day did not
         path = f"{folder}/{DAY_FILE_NAME.format(day)}"
         days.append({"day": day, "source": rel, "closed": True, "path": path, "exists": (project / path).is_file()})
     return days
@@ -4795,9 +5321,9 @@ def summary_plan(project, session_file, opened=None) -> dict:
     project = Path(project)
     rel = _relative(project, project / session_file)
     files = _session_files_for(project, rel, opened)
-    days = [dict(d, **_day_span(project, d["source"], d["day"])) for d in _days_due_or_closed(project, files)]
+    days = [dict(d, **_summary_span(project, d["source"], d["day"])) for d in _days_due_or_closed(project, files)]
     day, data = _day_of(project, rel)
-    span = _day_span(project, rel, day) if day is not None else {"beats": None, "plans": []}
+    span = _summary_span(project, rel, day) if day is not None else {"beats": None, "plans": []}
     return {"dir": summary_dir(project, data), "days": days,
             "open": {"day": day, "source": rel, "closed": False, **span}}
 
@@ -4811,7 +5337,7 @@ def _closed_day_entry(project: Path, rel: str, day: int):
             return None  # before the run's day files: a legacy log /rp:end closed
         found = _closed_days(project, [here])
         if found and found[0]["day"] == day:
-            return dict(found[0], **_day_span(project, here, day))
+            return dict(found[0], **_summary_span(project, here, day))
         if found and found[0]["day"] < day:
             return None  # walked past it
         data = read_frontmatter(project / here)
@@ -4897,7 +5423,7 @@ def publish_summary(project, session_file, day: int, text_path, today=None) -> d
     problems = _citation_problems(project, entry, body)
     if problems:
         raise ValueError("; ".join(problems))
-    data, beats = read_frontmatter(project / entry["source"]), entry.get("beats") or {}
+    data, beats = _current_data(project / entry["source"]), entry.get("beats") or {}
     span = f"B{beats['first_beat']} to B{beats['last_beat']}" if beats.get("first_beat") else None
     head = ["---\n"]
     for key, value in (("campaign", data.get("campaign")), ("fiction_day", int(day)), ("source", entry["source"]),
@@ -4981,7 +5507,7 @@ def stitch_summary(project, session_file, out, extra_path=None, today=None, open
                 raise ValueError(f"Day {day} already has its day summary ({SUMMARY_DIR}/...); the extra text "
                                  "covers only the open day and days no day summary holds")
             sections[day] = text
-    data = read_frontmatter(project / rel)
+    data = _current_data(project / rel)
     days = sorted(sections)
     span = (f"Day {days[0]}" + (f" to Day {days[-1]}" if days[-1] != days[0] else "")) if days else None
     head = ["---\n"] + emit_yaml("session_files", files)
@@ -4992,7 +5518,8 @@ def stitch_summary(project, session_file, out, extra_path=None, today=None, open
     parts = [title] + pre + [sections[d] for d in days] + post
     state = ["\n\n".join(state)] if state else []  # the GM's: place, gear, what the run: block does not hold
     if isinstance(data.get("run"), dict):
-        copy_of = (f"The run: block of `{rel}` as stitched (it governs; this is a copy):\n\n```yaml\n"
+        state_rel = _relative(project, _campaign_state(project / rel))
+        copy_of = (f"The run: block of `{state_rel}` as stitched (it governs; this is a copy):\n\n```yaml\n"
                    + "".join(emit_yaml("run", data["run"])) + "```")
         state = [state[0] + "\n\n### Run state\n\n" + copy_of] if state else ["## State at close\n\n" + copy_of]
     parts += state
@@ -5162,6 +5689,108 @@ def _session_for(project: Path, given, config=None):
     return resolved["path"], resolved["warning"]
 
 
+def _scene_record(project, path, data, text):
+    """Prepare a Day Plan or END record, moving it to another part if necessary."""
+    old = _decoded(path.read_bytes())
+    body = _encode(_append_text(old, text))
+    if len(body) <= rp_scene.PART_BYTES - 1024:
+        return path, {path: body}
+    day = _log_day(data)
+    today = datetime.date.today().isoformat()
+    target, part = _scene_destination(path, day, data["scene_id"], data["scene_part"] + 1,
+                                      data["log_dir"], _relative(project, path), today)
+    rel = _relative(project, target)
+    body = _encode(_append_text(part, text))
+    if len(body) > rp_scene.PART_BYTES - 1024:
+        raise ValueError("the record exceeds the scene part size limit")
+    state = _campaign_state(path)
+    head, standing = _split_log(_decoded(state.read_bytes()))
+    return target, {target: body, path: _encode(_append_text(old, _footer_text(rel, day, today))),
+                    state: _encode("".join(_upsert_frontmatter(head, {"active_scene": rel})) + standing)}
+
+
+def _require_live_record(project, session_file, token):
+    marker = project / MARKER
+    path = _inside_sessions(project, session_file)
+    if not marker.is_file() or path is None or not path.is_file():
+        raise ValueError("writing a session record requires the current RP marker and session file")
+    rel = _relative(project, path)
+    if _marker_fields(project).get("session_token") != token:
+        raise ValueError("the RP session token changed; resolve it again")
+    if resolve_session_file(project)["path"] != rel or rotation_footer(path):
+        raise ValueError("the session file changed; resolve it again before writing")
+    if blocked := _pending_block(project, rel):
+        raise ValueError(blocked)
+    return path
+
+
+def close_session(project: Path, session_file: str, end: str, token=None):
+    marker = project / MARKER
+    receipt = project / SESSION_DIR / ".last-scene-close.json"
+    request = {"token": token, "session": session_file, "end": hashlib.sha256(_encode(end)).hexdigest()}
+    if token and not marker.exists() and receipt.is_file():
+        saved = json.loads(receipt.read_bytes())
+        if saved["request"] == request:
+            return {"action": "already_closed", "path": saved["path"]}
+    path = _require_live_record(project, session_file, token)
+    rel = _relative(project, path)
+    if not end.strip():
+        raise ValueError("the END block is empty")
+    if _beat_units(end.splitlines()):
+        raise ValueError("the END block cannot add a beat")
+    data = read_frontmatter(path)
+    old = _decoded(path.read_bytes())
+    if path.match(SESSION_GLOB):
+        head, body = _split_log(old)
+        old = "".join(_upsert_frontmatter(head, {"status": "closed"})) + body
+    writes = {path: _encode(_append_text(old, end)), marker: None}
+    if _scene_part(path, data):
+        stash = _scene_stash(project, rel)
+        text = "\n".join([block for _, block in stash if block] + [end])
+        target, writes = _scene_record(project, path, data, text)
+        rel = _relative(project, target)
+        writes.update({p: None for p, _ in stash})
+        writes[receipt] = json.dumps({"request": request, "path": rel}).encode()
+        writes[marker] = None
+    elif fcntl is None:
+        _write_atomic(path, writes[path])
+        marker.unlink()
+        return {"action": "closed", "path": rel}
+    _scene_publish(project, writes)
+    return {"action": "closed", "path": rel}
+
+
+def cmd_close(args) -> int:
+    result = close_session(Path(args.project_dir), args.session_file, _read_arg_file(args.append_file), args.session_token)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_plan(args) -> int:
+    project = Path(args.project_dir)
+    path = _require_live_record(project, args.session_file, args.session_token)
+    data = read_frontmatter(path)
+    if not _scene_part(path, data):
+        raise ValueError("plan is for a scene log; legacy plans still go in the session log")
+    text = _read_arg_file(args.append_file).strip("\n")
+    if not DAY_PLAN_RE.match(text) or _beat_units(text.splitlines()):
+        raise ValueError("the plan must start with a Day Plan heading and carry no beat")
+    day = _log_day(data)
+    rel = _relative(project, path)
+    plans = (_scene_day_span(project, rel, day) if day is not None else _day_span(project, rel, day))["plans"]
+    if any(text == "\n".join((_read_lines(project / plan["path"]) or [])[plan["start"] - 1:plan["end"]])
+           for plan in plans):
+        print(json.dumps({"action": "already_written", "path": _relative(project, path)}))
+        return 0
+    target, writes = _scene_record(project, path, data, text)
+    if target != path:
+        marker = project / MARKER
+        writes[marker] = _marker_text(marker, {"session_file": _relative(project, target)})
+    _scene_publish(project, writes)
+    print(json.dumps({"action": "written", "path": _relative(project, target)}))
+    return 0
+
+
 def _state_reports(project: Path, session: str, exists: bool = True):
     """The live state and the invariants report for one session file."""
     state = live_state(project, session) if exists else None
@@ -5186,10 +5815,11 @@ def cmd_session(args) -> int:
     resolved["live_state"], resolved["invariants"] = _state_reports(project, resolved["path"], exists)
     _warn_all(resolved["live_state"], resolved["invariants"])
     fields = _marker_fields(project) if resolved["source"] == "marker" else {}
+    resolved["session_token"] = fields.get("session_token")
     resolved["session_files"] = session_files(project, resolved["path"], fields.get("session_opened")) if exists else []
     resolved["session_opened_line"] = _opening_line(project, fields)
     resolved["continuity"] = continuity(project, resolved["path"], config["log"]["previousBeats"]) if exists else None
-    data = read_frontmatter(project / resolved["path"]) if exists else {}
+    data = _current_data(project / resolved["path"]) if exists else {}
     resolved["run"] = run_report(data, resolved["live_state"])
     resolved["state_block"] = state_block_status(project, project / resolved["path"], data) if exists else None
     resolved["summaries_due"] = [d["day"] for d in _days_due_or_closed(project, resolved["session_files"], deep=False)
@@ -5230,9 +5860,13 @@ def resume_status(project: Path, resolved: dict) -> dict:
     if resolved.get("rotation_warning"):
         reasons.append("rotation")
     day = (resolved.get("continuity") or {}).get("day")
-    span = _day_span(project, rel, day) if day is not None else {"beats": None, "plans": []}
+    span = _summary_span(project, rel, day) if day is not None else {"beats": None, "plans": []}
+    latest = span["beats"] or (resolved.get("continuity") or {}).get("current") or {}
+    if not latest:
+        earlier = (resolved.get("continuity") or {}).get("previous") or []
+        latest = earlier[-1] if earlier else {}
     return {"ready": not reasons, "reasons": reasons, "day": day,
-            "beats_today": (span["beats"] or {}).get("beats", 0), "last_beat": (span["beats"] or {}).get("last_beat"),
+            "beats_today": (span["beats"] or {}).get("beats", 0), "last_beat": latest.get("last_beat"),
             "day_plan": bool(span["plans"])}
 
 
@@ -5314,7 +5948,8 @@ def cmd_ship(args) -> int:
         append = Path(args.append_file).read_text(encoding="utf-8") if args.append_file else None
         result = ship(project, session, turn_text=text, append_text=append, beat=args.beat,
                       config=config, log=not args.no_log, provisional=args.provisional,
-                      attempt=args.attempt, max_rewrites=args.max_rewrites, reviewed=args.reviewed)
+                      attempt=args.attempt, max_rewrites=args.max_rewrites, reviewed=args.reviewed,
+                      allow_jump=args.allow_jump)
     except (ValueError, UnicodeDecodeError) as exc:
         print(f"ERROR: {exc}.", file=sys.stderr)
         return 2
@@ -5371,18 +6006,24 @@ def cmd_settle(args) -> int:
 
 def cmd_pending(args) -> int:
     project = Path(args.project_dir)
-    session, warning = _session_for(project, args.session_file) if args.session_file else (None, None)
-    if warning:
-        print(f"WARNING: {warning}", file=sys.stderr)
-    found = pending_reviews(project, session)
+    session = args.session_file
     started = time.monotonic()
-    deadline, keys = started + max(0, min(args.wait or 0, MAX_WAIT)), [e["key"] for e in found]
-    while any(e["shipped"] for e in found) and time.monotonic() < deadline:
-        time.sleep(1)  # a harness delivers a background result between commands; this gives it one to land on
-        found = pending_reviews(project, session)
-        if [e["key"] for e in found] != keys:
-            break
-    waited = round(time.monotonic() - started, 1)
+    deadline = started + max(0, min(args.wait or 0, MAX_WAIT))
+    keys = None
+    while True:
+        with rp_scene.locked(project / SESSION_DIR):
+            rp_scene.recover(project, project / SESSION_DIR, _write_atomic)
+            found = pending_reviews(project, session)
+            current = [e["key"] for e in found]
+            if ((keys is not None and current != keys) or not any(e["shipped"] for e in found)
+                    or time.monotonic() >= deadline):
+                return _pending_output(args, session, round(time.monotonic() - started, 1))
+            keys = current
+        time.sleep(1)
+
+
+def _pending_output(args, session, waited):
+    project = Path(args.project_dir)
     found = pending_reviews(project, session, detail=True, beats=load_config(project)["log"]["previousBeats"])
     resolved = session or resolve_session_file(project)["path"]
     held = provisional_keys(_read_lines(project / resolved)) if resolved else []
@@ -5417,7 +6058,7 @@ def cmd_state(args) -> int:
             print(f"WARNING: {text}", file=sys.stderr)
         print(json.dumps(result, ensure_ascii=False))
         return 1 if result["action"] == "refused" else 0
-    data = read_frontmatter(path)
+    data = _current_data(path)
     print(json.dumps({"run": run_report(data, live_state(project, session)),
                       "state_block": state_block_status(project, path, data)}, ensure_ascii=False))
     return 0
@@ -5792,6 +6433,14 @@ def main(argv=None) -> int:
     h.add_argument("--max-rewrites", type=int, help="route.max_rewrites (provisional: required), kept for a redraft")
     h.add_argument("--reviewed", action="store_true",
                    help="the reviewer passed this beat: it consumes the findings a soft background review carried")
+    h.add_argument("--allow-jump", action="store_true", help="ship a scene beat past 7 days on the Keeper's word")
+    for verb, help_text in (("close", "record the END block and close the active RP session"),
+                            ("plan", "record the Day Plan in an active scene log")):
+        record = sub.add_parser(verb, help=help_text)
+        record.add_argument("--project-dir", default=".")
+        record.add_argument("--session-file", required=True)
+        record.add_argument("--append-file", required=True)
+        record.add_argument("--session-token", help="the opening token from session (required for scenes)")
     e = sub.add_parser("settle", help="apply a background review's verdict to the provisional beat it reviewed")
     e.add_argument("--project-dir", default=".")
     e.add_argument("--key", required=True, help="the key ship --provisional printed (the verdict's review_key)")
@@ -5839,12 +6488,19 @@ def main(argv=None) -> int:
     commands = {"session": cmd_session, "turn": cmd_turn, "check": cmd_check, "log": cmd_log, "invariants": cmd_invariants,
                 "rotate": cmd_rotate, "strike": cmd_strike, "split": cmd_split, "ship": cmd_ship,
                 "state": cmd_state, "summary": cmd_summary, "settle": cmd_settle, "pending": cmd_pending,
-                "brief": cmd_brief}
+                "brief": cmd_brief, "close": cmd_close, "plan": cmd_plan}
     try:
-        if args.command in MODE_COMMANDS and not getattr(args, "config", None):
-            _announce_mode(Path(args.project_dir))
-        return commands[args.command](args)
-    except mode_manifest.ModeManifestError as exc:
+        project = Path(args.project_dir)
+        if args.command == "pending":  # waiting releases the lock between polls
+            if not getattr(args, "config", None):
+                _announce_mode(project)
+            return cmd_pending(args)
+        with rp_scene.locked(project / SESSION_DIR):
+            rp_scene.recover(project, project / SESSION_DIR, _write_atomic)
+            if args.command in MODE_COMMANDS and not getattr(args, "config", None):
+                _announce_mode(project)
+            return commands[args.command](args)
+    except (mode_manifest.ModeManifestError, OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

@@ -21,35 +21,31 @@ Ends an active roleplay session with canon synthesis and state management.
 
 ## Session End Protocol
 
-### Step 1: Resolve the session file, then remove the RP marker
+### Step 1: Resolve the current session
 
 First collect any pending review, exactly as `/rp:turn` Step 1b does (with no new input to hold): a beat shown before its review is provisional, and the END block, the stitched summary and ratification read only settled beats. `rp_gate.py pending --project-dir .` lists them; when the background verdict is not in hand, run the review now. A struck beat is redrafted through the `/rp:turn` loop before the session closes, unless the Keeper says to close on the struck record. `rotate --repair`, `summary --stitch` and `state --refresh` refuse while a provisional beat is pending. Then `rp_gate.py pending --project-dir . --clear-queued --clear-carried`: it prints, and removes, an input still held after a strike and the run's carried soft findings; name each in the END block (held input: not played; carried findings: never applied), so neither leaks into the next session.
 
-The marker names the session file, so resolve it first. `rotate --repair` moves no beat and opens no file: it closes a file an interrupted rotation left without its footer, hides (renames to `.day-NNNN.md.orphan-<date>`, never deletes) a day file such a crash left unused, and writes any struck drafts still waiting into the current file, before the END block:
+Recover interrupted work and read the active session:
 
 ```bash
 ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"
-[[ -n "$ASHA_ROOT" ]] || { echo "ERROR: asha_root unresolved — run ./install.sh or launch via the asha wrapper" >&2; exit 1; }
-python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" rotate --repair --project-dir . >/dev/null
+[[ -n "$ASHA_ROOT" ]] || { echo "ERROR: asha_root unresolved" >&2; exit 1; }
+python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" rotate --repair --project-dir .
 python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" session --project-dir .
 ```
 
-Use the printed `path` as SESSION_FILE for every later step: the current day file, where the END block goes. `session_files` lists every file this session wrote, oldest first (one per fiction day it crossed; a marker from before day files, which records no `session_opened`, reaches back to the legacy log the session opened), and `session_opened_line` is where it began in the first (null: from the first file's start). If it prints a warning (the marker named no session file), tell the Keeper which file it chose before going on. Then:
+Use `path` as SESSION_FILE and carry `session_token` and `session_files`. `session_opened_line` gives the opening line in the first file. A missing active marker or a refusal stops the close. In the legacy day layout, repair also footers an interrupted rotation and writes waiting struck drafts.
+
+### Step 2: Record END and close the marker
+
+Write the END block (where play stopped, state, open clocks) to `Work/rp/.gate/end.md`. Use the last settled beat as the closing point and skip every `> [!struck]` draft. Run:
 
 ```bash
-rm -f Work/markers/rp-active
+ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"
+python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" close --project-dir . --session-file "<SESSION_FILE>" --session-token "<session_token>" --append-file Work/rp/.gate/end.md
 ```
 
-This ends RP-specific routing for subsequent work.
-
-### Step 2: Save Session File
-
-Ensure the current session file is written:
-
-- Location: SESSION_FILE (from Step 1). Append the END block (where play stopped, state, open clocks) at its end. Play stopped at the last beat: Step 1 may have just written struck drafts after it, and a `> [!struck]` block is never where play stopped
-- A legacy `Work/rp/rp_session_*.md` log: set `status: closed` in its YAML frontmatter, so the session-file fallback no longer picks it. A day file stays open: only rotation closes it, and the next `/rp:start` continues it or rotates from it
-- Never edit an earlier file in `session_files`: rotation closed it, and its `file:line` citations must stay valid (cite a line only in a closed file: an open file's lines move with every frontmatter delta)
-- Use Edit/Write tool (never claim saved without tool use)
+Omit `--session-token` for a legacy marker that has none. The scene close checks the opening token and current part, writes the END block and any waiting struck drafts, and removes the marker together. It may add a part to the same scene to fit END. Use its returned `path` as SESSION_FILE for the summary. If the close added a part, append it to `session_files` for ratification. A legacy `rp_session_*.md` file receives `status: closed`. The latest scene or day file remains available for the next session.
 
 ### Step 3: Stitch the Session Summary
 
@@ -59,7 +55,7 @@ Each fiction day this session closed already has its summary: `/rp:turn` writes 
 ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" summary --project-dir . --session-file "<SESSION_FILE>" --opened "<session_files[0]>"
 ```
 
-`days` lists each day the session closed, and any earlier closed day still without a summary (one `/rp:start` closed, say), with its summary `path` and whether it `exists`. Write each that is missing as `/rp:turn` Step 3e does: timeline-search on haiku with the entry's `beats` and `plans` (each as its `parts` when it has them: the lines between are struck drafts), then `summary --project-dir . --session-file "<SESSION_FILE>" --day N --publish Work/rp/.gate/day-summary.md`; one model call per missing day. If a summariser from the last rotation may still be running, wait for it first. `open` is the current day so far, with its `beats` and `plans` ranges; its file is still open.
+`days` lists each day the session closed, and any earlier closed day still without a summary (one `/rp:start` closed, say), with its summary `path` and whether it `exists`. Write each that is missing as `/rp:turn` Step 3e does: timeline-search on haiku with the entry's `beat_ranges` (or `beats` in the legacy layout) and `plans` (each as its `parts` when it has them: the lines between are struck drafts), then `summary --project-dir . --session-file "<SESSION_FILE>" --day N --publish Work/rp/.gate/day-summary.md`; one model call per missing day. If a summariser from the last rotation may still be running, wait for it first. `open` is the current day so far, with its `beats` and `plans` ranges; its file is still open.
 
 Then write `Work/rp/.gate/session-extra.md`, the one part of the summary written here:
 
@@ -67,17 +63,17 @@ Then write `Work/rp/.gate/session-extra.md`, the one part of the summary written
 - a `## Day N` section for the open day so far (from `session_opened_line` when the session opened in that file), and for any earlier day of the session in a legacy log that no day summary covers;
 - closing sections after the days (threads open, canon proposed for ratification).
 
-Cite each beat by number (`B4123`), and a line only in a file rotation has footered (`<day file>:<line>`; the open day's file is still open, so cite its beats, never its lines). Mark inference INFERRED and never invent; the PC's thoughts and choices are the Keeper's, and are never written beyond what the Keeper wrote. Leave out every `> [!struck]` block: a draft the gate struck is never an event, a state or canon; name one, if at all, only under a "Struck drafts (not canon)" line, by beat and attempt. Then stitch:
+Cite each beat by number (`B4123`) and a line only in a closed file bearing a rotation footer. Mark inference INFERRED and never invent; the PC's thoughts and choices are the Keeper's, and are never written beyond what the Keeper wrote. Leave out every `> [!struck]` block: a draft the gate struck is never an event, a state or canon; name one, if at all, only under a "Struck drafts (not canon)" line, by beat and attempt. Then stitch:
 
 ```bash
 ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" summary --project-dir . --session-file "<SESSION_FILE>" --opened "<session_files[0]>" --stitch --extra Work/rp/.gate/session-extra.md --out Work/rp/summaries/YYYY-MM-DD.md
 ```
 
-It writes, under generated frontmatter, the extra text's opening sections, every day (the day summaries and the extra text's days, in day order; a section between two days stays with the day before it), its closing sections, and last its "State at close": the extra text's own (place, gear, what the `run:` block does not hold), with a copy of the `run:` block under it. It refuses while a closed day of the session has no summary or the extra text repeats one, and it never overwrites a summary: the same stitch again changes nothing, a different one is refused. A campaign without day files (no `log_dir`) has no day summaries, so the extra text covers the whole session, as before. The output name may follow the project's own convention (`YYYY-MM-DD_<campaign>-day-<first>-<last>.md`), under `Work/rp/summaries/`.
+It writes, under generated frontmatter, the extra text's opening sections, every day (the day summaries and the extra text's days, in day order; a section between two days stays with the day before it), its closing sections, and last its "State at close": the extra text's own (place, gear, what the `run:` block does not hold), with a copy of the `run:` block under it. It refuses while a closed day of the session has no summary or the extra text repeats one, and it never overwrites a summary: the same stitch again changes nothing, a different one is refused. A campaign without numbered fiction days has no day summaries, so the extra text covers the whole session, as before. The output name may follow the project's own convention (`YYYY-MM-DD_<campaign>-day-<first>-<last>.md`), under `Work/rp/summaries/`.
 
 ### Step 4: Update Character States
 
-With a `run:` block in the session frontmatter, refresh the run state file's generated block (no model call). It keeps every hand-written line, and refuses (tell the Keeper) a block edited by hand:
+With a `run:` block in the campaign state or legacy session frontmatter, refresh the run state file's generated block (no model call). It keeps every hand-written line, and refuses (tell the Keeper) a block edited by hand:
 
 ```bash
 ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" state --refresh --project-dir . --session-file "<SESSION_FILE>"

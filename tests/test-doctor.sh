@@ -93,6 +93,11 @@ if [[ $rc -eq 0 && "$out" != *"/plugins/test/"* ]]; then
 else
   fail "default drift excludes optional canary sources (rc=$rc)"
 fi
+if [[ "$out" == *"RP gate and scene migration helpers are present"* ]]; then
+  ok "doctor checks the shared RP runtime"
+else
+  fail "doctor checks the shared RP runtime"
+fi
 out="$(run --target copilot --fix 2>&1)"; rc=$?
 if [[ $rc -eq 0 && ! -e "$SANDBOX/.copilot/skills/test-ping" \
    && ! -e "$SANDBOX/.copilot/agents/test-test-echo.agent.md" ]]; then

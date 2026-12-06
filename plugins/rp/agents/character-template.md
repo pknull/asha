@@ -30,7 +30,7 @@ SCENE_STATE:
   character_state: "Your character's observable condition"
 
 CHARACTER_FILE: "path/to/character.md"  # Or omit for named agents
-SESSION_FILE: "Work/rp/<campaign>/log/day-NNNN.md"  # the current day file
+SESSION_FILE: "Work/rp/<campaign>/log/day-NNNN-scene-NNNNNN-part-NNN.md"  # the current scene part
 
 GM_DIRECTIVE: |  # Optional — overrides default behavior
   Specific instruction for this invocation.
@@ -291,7 +291,7 @@ INPUT:
     observable: "Lamps low. Rum poured. She hasn't touched hers."
     character_state: "the Tapster seated, composed, waiting."
 
-  SESSION_FILE: "Work/rp/<campaign>/log/day-0042.md"
+  SESSION_FILE: "Work/rp/<campaign>/log/day-0042-scene-000123-part-001.md"
 
 PROCESS:
 1. Parse SCENE_STATE → I'm at The Pewter Gull, I hold home ground

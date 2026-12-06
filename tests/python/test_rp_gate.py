@@ -1574,11 +1574,12 @@ class InvariantsTests(unittest.TestCase):
         self.assertNotIn("invariants_warnings", p.log_lines()[0])
 
     def test_invariants_command_strict_exit(self):
-        static = self.project(STATIC_INVARIANTS.format(extracted="2026-10-25"))
+        static = self.project(STATIC_INVARIANTS.format(extracted="2026-10-25"), run_state=False)
         code, out, _err = run("invariants", "--project-dir", str(static.root), "--strict")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["warnings"], [])
-        live = self.project(STATIC_INVARIANTS.format(extracted="2026-10-25") + "\n" + LIVE_LINES["clocks"] + "\n")
+        live = self.project(STATIC_INVARIANTS.format(extracted="2026-10-25") + "\n" + LIVE_LINES["clocks"] + "\n",
+                            run_state=False)
         code, out, _err = run("invariants", "--project-dir", str(live.root), "--strict")
         self.assertEqual(code, 1)
         self.assertEqual([w["kind"] for w in json.loads(out)["warnings"]], ["live_state"])

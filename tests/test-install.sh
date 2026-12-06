@@ -462,10 +462,14 @@ for turn_surface in \
   "$SANDBOX/.claude/commands/rp/turn.md" \
   "$SANDBOX/.codex/skills/rp-turn/SKILL.md" \
   "$SANDBOX/.copilot/skills/rp-turn/SKILL.md" \
-  "$SANDBOX/.config/opencode/commands/rp-turn.md"; do
-  grep -q 'Scene: <scene> | Location: <location> | Present:' "$turn_surface" \
-    && ok "RP walkthrough anchor contract is rendered: $turn_surface" \
-    || fail "RP walkthrough anchor contract is rendered: $turn_surface"
+  "$SANDBOX/.config/opencode/commands/rp-turn.md" \
+  "$SANDBOX/.pi/agent/prompts/rp-turn.md"; do
+  if grep -Fq 'Scene: <scene> | Place: <Place>, <Room> | Location: <description> | Present:' "$turn_surface" \
+      && grep -Fq 'ship.day_changed' "$turn_surface"; then
+    ok "RP scene logging contract is rendered: $turn_surface"
+  else
+    fail "RP scene logging contract is rendered: $turn_surface"
+  fi
 done
 for imported_path in \
   "$SANDBOX/.claude/skills/imported-demo" \

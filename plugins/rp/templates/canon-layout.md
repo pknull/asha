@@ -29,7 +29,7 @@ Globs are project-relative. Multiple globs per kind are allowed — list them co
 | `artifact` | `Canon/Items/*.md` | |
 | `faction` | `Canon/Factions/*.md` | |
 | `magic` | `Canon/Magic/*.md`, `Canon/Magic/Schools/*.md` | systems and effects |
-| `session_record` | `Work/rp/*/log/day-*.md`, `Work/rp/rp_session_*.md` | raw session logs (plugin-owned, rarely changed): one day file per fiction day under each campaign's `log_dir`, and legacy one-per-session logs |
+| `session_record` | `Work/rp/*/log/day-*.md`, `Work/rp/rp_session_*.md` | raw session logs (plugin-owned, rarely changed): scene parts under each campaign's `log_dir` and legacy day or session logs. A migrated archive and `campaign-state.md` are outside the session record |
 | `session_curated` | `Canon/Sessions/*.md` | promoted / edited session write-ups |
 
 > The values above are the plugin's **neutral defaults**, used for a kind this register leaves out. They are not a recommendation: replace them with your project's real paths. A project that relied on an older default adds the rows it needs.

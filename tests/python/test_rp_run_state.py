@@ -821,7 +821,7 @@ class ReviewPassOneTests(unittest.TestCase):
         self.assertEqual(got["dropped"], [])
         workings = p.frontmatter(LEGACY)["run"]["workings"]
         self.assertEqual((workings['T18 "the tell"'], workings["C:\\dir"]), ("off", "off"))
-        self.assertEqual(rp_gate.refresh_state(p.root, LEGACY, today="2026-10-26")["action"], "refreshed")
+        self.assertEqual(rp_gate.refresh_state(p.root, LEGACY)["action"], "refreshed")
         code, out, _err = run("state", "--refresh", "--project-dir", str(p.root))
         self.assertEqual((code, json.loads(out)["action"]), (0, "unchanged"))
 

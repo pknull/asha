@@ -32,9 +32,9 @@ SESSION_RANGE:
 
 | Source | Path | Content |
 |--------|------|---------|
-| Session Logs | the `session_record` globs in `Memory/canon-layout.md`; default `Work/rp/rp_session_*.md` and `Work/rp/*/log/day-*.md` | Raw session transcripts: one day file per fiction day, or one legacy log per session |
+| Session Logs | the `session_record` globs in `Memory/canon-layout.md`; default `Work/rp/rp_session_*.md` and `Work/rp/*/log/day-*.md` | Scene parts and legacy day or session files. Include `day-*-scene-*-part-*.md` in the same log directory when an older register matches only `day-NNNN.md`. Exclude migrated day archives from story searches |
 | Summaries | `Work/rp/summaries/*.md` | Condensed session summaries (each stitches its day summaries in) |
-| Day summaries | `Work/rp/summaries/<campaign>/day-NNNN.md` | One per fiction day, written when rotation closed the day |
+| Day summaries | `Work/rp/summaries/<campaign>/day-NNNN.md` | One per fiction day, written after its last scene part closed |
 | Character States | `Work/rp/characters/*.md` | Character evolution notes |
 
 ### Secondary Sources (for deeper context)
@@ -75,7 +75,7 @@ Search the session records:
 
 ```bash
 # A day file is one fiction day: the name filters by fiction day
-Work/rp/<campaign>/log/day-019[0-6].md   # Days 190-196
+Work/rp/<campaign>/log/day-019[0-6]-scene-*-part-*.md   # Days 190-196
 # A legacy log is one session: the name filters by real-world start date
 Work/rp/rp_session_2025-12-*.md          # December 2025 sessions
 ```
@@ -176,7 +176,7 @@ search_metadata:
 
 ### "Last session"
 
-Return the summary of the most recent session: the newest file in `Work/rp/summaries/`, and the open day file (the one with no rotation footer) for where play stands.
+Return the newest session summary from `Work/rp/summaries/` and the last settled beat in the open scene part or legacy day file for where play stands.
 
 ### "DAY SUMMARY: Day N"
 
@@ -190,7 +190,7 @@ Spawned by `/rp:turn` once rotation has closed a fiction day. You get `BEATS` (t
 - **Clocks:** the bridge toll falls due D43 (the Day Plan); THE RITE Day 4 of 12.
 ```
 
-- Cite every event by beat number (`B88`). A line may be cited only in the closed file you were given (`wystan/log/day-0042.md:120`); cite no line in any other session file.
+- Cite every event by beat number (`B88`). A line may be cited only in the closed file you were given (`wystan/log/day-0042-scene-000123-part-001.md:120`); cite no line in any other session file.
 - Quote speech exactly or not at all. Mark anything the log does not say outright `INFERRED`. Never invent, and cite no beat after the day's last.
 - The PC's moves are the Keeper's: report what he did and said as the log records it. Never add his thoughts, feelings or choices.
 - A struck or rejected draft (a struck callout, a VALIDATOR SURRENDER block without "KEEPER: accepted") is a record of what the gate refused, not an event: leave it out.
