@@ -61,7 +61,6 @@ import re
 import shutil
 import stat
 import sys
-import tempfile
 import time
 import unicodedata
 import urllib.parse
@@ -1434,7 +1433,7 @@ def run_notes(run, beat_day, delta=None) -> list[dict]:
     return notes
 
 
-def lint(turn: dict, scene: dict, config: dict, project, brief=None) -> dict:
+def lint(turn: dict, scene: dict, config: dict, project, brief=None, beat=None) -> dict:
     """Deterministic checks on one GM turn. Findings carry fix: edit or review."""
     started = time.perf_counter()
     project = Path(project)
@@ -1519,15 +1518,18 @@ def lint(turn: dict, scene: dict, config: dict, project, brief=None) -> dict:
         elif not same_people(prior, present_npcs):
             findings.append({"check": "delta_participants_missing", "fix": "edit",
                              "detail": "The anchor's Present list changed but the delta has no scene.participants."})
-        anchor_time = _norm_time(fields.get("scene"))
-        if anchor_time:
+        clock = rp_scene.clock_minutes if scene.get("state_path") else _norm_time
+        anchor_time = clock(fields.get("scene"))
+        if anchor_time is not None:
+            display_time = (f"{anchor_time // 60:02d}:{anchor_time % 60:02d}"
+                            if isinstance(anchor_time, int) else anchor_time)
             if "scene.time" in delta:
-                if _norm_time(delta["scene.time"]) not in (None, anchor_time):
+                if clock(delta["scene.time"]) not in (None, anchor_time):
                     findings.append({"check": "delta_time_mismatch", "fix": "edit",
-                                     "detail": f"scene.time in the delta disagrees with the anchor's ~{anchor_time}."})
-            elif _norm_time(scene.get("time")) not in (None, anchor_time):
+                                     "detail": f"scene.time in the delta disagrees with the anchor's ~{display_time}."})
+            elif clock(scene.get("time")) not in (None, anchor_time):
                 findings.append({"check": "delta_time_missing", "fix": "edit",
-                                 "detail": f"The anchor moves the clock to ~{anchor_time} but the delta has no scene.time."})
+                                 "detail": f"The anchor moves the clock to ~{display_time} but the delta has no scene.time."})
         findings += _day_findings(fields.get("scene") or "", delta, scene.get("day"), scene.get("log_day"))
 
     # Run state: each run.* entry against the session's run: block, the beat's day bounding clocks.
@@ -1539,14 +1541,15 @@ def lint(turn: dict, scene: dict, config: dict, project, brief=None) -> dict:
         if fields and (rp_scene.place_key(fields.get("place")) is None or _place_fields(draft) != 1):
             findings.append({"check": "anchor_place", "fix": "edit",
                              "detail": "Use one fixed Place: Place, Room field in the closing anchor."})
-        problems = _state_entry_problems(delta)
-        findings.extend(problems)
-        # Account for the place and the real shipped mark in the projected bytes.
-        candidate_delta = dict(delta)
-        if fields and rp_scene.place_key(fields.get("place")):
-            candidate_delta["scene.place"] = fields["place"]
         state_path = scene["state_path"]
         head = _decoded(state_path.read_bytes())
+        frontmatter, _ = _split_log(head)
+        candidate_delta = _scene_delta(delta, parse_yaml("".join(frontmatter[1:-1])))
+        problems = _state_entry_problems(candidate_delta, beat)
+        findings.extend(problems)
+        # Account for the place and the real shipped mark in the projected bytes.
+        if fields and rp_scene.place_key(fields.get("place")):
+            candidate_delta["scene.place"] = fields["place"]
         candidate, _, _ = _ship_text(head, candidate_delta, None, "lint-preview@0123456789ab", config, beat_day)
         findings.extend(f for f in _state_header_problems(candidate or head) if f not in problems)
     role, before = _pc_delta_role(scene, delta), str(scene.get("pc_role") or "")
@@ -4130,17 +4133,32 @@ def _append_text(body: str, text: str) -> str:
     return body + _with_newline(text)
 
 
+def _state_entry_key(key):
+    return key.startswith("run.body.") or key == "scene.power_method"
+
+
+def _scene_delta(delta, current):
+    value_at = _value_at(current)
+    # Null removes a body key, including one whose stored value was null.
+    return {key: value for key, value in delta.items()
+            if not _state_entry_key(key) or (value is None and key.startswith("run.body."))
+            or value != value_at(tuple(key.split(".", 2)))}
+
+
 def _state_entry_problems(entries: dict, beat=None) -> list[dict]:
     problems = []
+    beat = str(beat).casefold().removeprefix("b") if beat is not None else None
     for key, value in entries.items():
-        if value is None or not (key.startswith("run.body.") or key == "scene.power_method"):
+        if value is None or not _state_entry_key(key):
             continue
         match = STATE_BEAT_RE.search(value) if isinstance(value, str) else None
-        if isinstance(value, str) and len(value.encode()) > rp_scene.ENTRY_BYTES:
+        if isinstance(value, str) and value.startswith(rp_scene.REVIEW_REQUIRED):
+            check, detail = "state_review_required", f"{key} needs a reviewed current-state value before play."
+        elif isinstance(value, str) and len(value.encode()) > rp_scene.ENTRY_BYTES:
             check, detail = "state_entry_size", f"{key} exceeds {rp_scene.ENTRY_BYTES} UTF-8 bytes."
         elif (not match or not value[:match.start()].strip() or any(ch in value for ch in LINE_BREAKS)
               or re.search(r"\bB\d+[A-Za-z]?\b", value[:match.start()], re.I)
-              or (beat is not None and match[1].casefold() != str(beat).casefold())):
+              or (beat is not None and match[1].casefold() != beat)):
             check = "state_beat_pointer"
             detail = f"{key} needs one line of current state ending in the last changed beat, for example (B{beat or '42'})."
         else:
@@ -4150,9 +4168,10 @@ def _state_entry_problems(entries: dict, beat=None) -> list[dict]:
 
 
 def _state_header_problems(text: str) -> list[dict]:
+    problems = []
     if len(_encode(text)) > rp_scene.STATE_BYTES:
-        return [{"check": "state_header_size", "fix": "edit",
-                 "detail": f"The campaign state header exceeds {rp_scene.STATE_BYTES} UTF-8 bytes."}]
+        problems.append({"check": "state_header_size", "fix": "edit",
+                         "detail": f"The campaign state header exceeds {rp_scene.STATE_BYTES} UTF-8 bytes."})
     head, _ = _split_log(text)
     data = parse_yaml("".join(head[1:-1])) or {}
     run = data.get("run")
@@ -4161,21 +4180,21 @@ def _state_header_problems(text: str) -> list[dict]:
     scene = data.get("scene")
     if isinstance(scene, dict):
         entries["scene.power_method"] = scene.get("power_method")
-    return _state_entry_problems(entries)
+    return problems + _state_entry_problems(entries)
 
 
-def _require_current_state(text: str, delta=None, beat=None):
-    problems = _state_entry_problems(delta or {}, beat) + _state_header_problems(text)
+def _require_current_state(text: str):
+    problems = _state_header_problems(text)
     if problems:
         raise ValueError(problems[0]["detail"])
 
 
-def _beat_state_record(delta, applied, *, correction=False):
-    lines = [line for key in applied if key.startswith("run.body.") or key == "scene.power_method"
+def _beat_state_record(delta, applied, *, corrected_beat=None):
+    lines = [line for key in applied if _state_entry_key(key)
              for line in emit_yaml(key, delta[key])]
     if not lines:
         return ""
-    name = "State corrected after review" if correction else "State changes"
+    name = f"State corrected after review (B{corrected_beat})" if corrected_beat else "State changes"
     return f"\n{name}\n\n```yaml\n" + "".join(lines) + "```\n"
 
 
@@ -4372,7 +4391,7 @@ def _scene_ship(project, path, *, turn_text, append_text, beat, today, config, p
     if len(units) != 1 or _scene_anchor(lines, units[0]) != fields:
         raise ValueError("the appended file must contain exactly one beat with the gated draft's anchor")
     number = units[0]["beat"]
-    if label and label.removeprefix("B").casefold() != number.casefold():
+    if label and label.casefold().removeprefix("b") != number.casefold():
         raise ValueError("--beat disagrees with the appended beat heading")
     previous_beat, previous_scene, anchor = _last_scene_beat(project, path)
     if previous_beat and (_beat_number(number), number.casefold()) <= (_beat_number(previous_beat), previous_beat.casefold()):
@@ -4389,6 +4408,7 @@ def _scene_ship(project, path, *, turn_text, append_text, beat, today, config, p
     current = (day, rp_scene.place_key(fields["place"]), rp_scene.clock_minutes(fields["scene"]))
     fresh = previous_scene == record["scene_id"] and rp_scene.new_scene(anchor, current)
     day_changed = next_day != file_day
+    delta = _scene_delta(delta, data)
     problems = _state_entry_problems(delta, number)
     if problems:
         raise ValueError(problems[0]["detail"])
@@ -4605,18 +4625,22 @@ def _provisional_preflight(project: Path, path: Path, turn_text: str, append_tex
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.tmp-", delete=False) as fh:
-        tmp = Path(fh.name)
-        try:
-            if path.exists():
-                os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
+            if mode is not None:
+                os.chmod(tmp, mode)
             os.fsync(fh.fileno())
-            fh.close()
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _decoded(raw: bytes) -> str:
@@ -4790,6 +4814,8 @@ def _expected_after_ship(folder: Path, meta: dict, config: dict):
     snapshot_text = _decoded((folder / meta["snapshot"]).read_bytes())
     _turn, delta, beat_day, _label, _digest, mark = _ship_inputs(turn_text, beat_text, meta.get("beat"))
     if meta.get("scene_storage"):
+        head, _ = _split_log(snapshot_text)
+        delta = _scene_delta(delta, parse_yaml("".join(head[1:-1])))
         delta["scene.place"] = _scene_fields(_turn["DRAFT"])["place"]
         beat_text = _with_newline(beat_text) + meta.get("state_record", "")
     wrapped = f"{_provisional_open(meta['key'])}\n{_with_newline(beat_text)}{_provisional_close(meta['key'])}\n"
@@ -4866,6 +4892,8 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
     def finish(applied: str, carried: dict) -> dict:
         """After the file holds the verdict: record it, carry the findings, clear the pending review."""
         _write_atomic(folder / "settled.json", json.dumps({"verdict": applied, **carried}).encode("utf-8"))
+        if carried.get("path"):
+            result["path"] = carried["path"]
         if applied == "soft" and carried.get("findings"):
             _write_carried(project, rel, meta, carried["findings"], today)
         elif applied in ("clean", "soft"):
@@ -4920,6 +4948,8 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
             raise ValueError("a review correction cannot change the accepted anchor's place")
     if verdict == "struck" or correction:
         _turn_text, logged_beat, snapshot_text, want_head, beat_day = _expected_after_ship(folder, meta, config)
+    correction_record, tail = "", ""
+    number = _beat_units(beat_text.splitlines())[0]["beat"] if scene_storage and correction else None
     if verdict == "struck":
         block = struck_block(beat_text, struck_key, meta.get("beat"), attempt,
                              _one_line("shown, then struck: " + (reason or ", ".join(violations) or "hard"), 300),
@@ -4937,6 +4967,7 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
             return "".join(_as_newline(before_lines[:snap_end + 1], nl) + have[fm_end + 1:start] + stand_in + tail)
     else:
         def make(old):
+            nonlocal correction_record, tail
             have = _lines(old)
             if correction:
                 start, end = _check_shipped(have, want_head, key, logged_beat, scene_storage)
@@ -4947,12 +4978,18 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
                 start, end = found
             text = "".join(have[:start] + have[start + 1:end] + have[end + 1:])
             if correction:  # the state the findings named, corrected in the same write; the shown prose stays
-                new, applied, dropped = _ship_text(text, correction, None, meta["mark"] + SOFT_MARK, config, beat_day)
+                changes = correction
+                if scene_storage:
+                    head, _ = _split_log(old)
+                    changes = _scene_delta(correction, parse_yaml("".join(head[1:-1])))
+                    if problems := _state_entry_problems(changes, number):
+                        raise ValueError(problems[0]["detail"])
+                new, applied, dropped = _ship_text(text, changes, None, meta["mark"] + SOFT_MARK, config, beat_day)
                 result.update(corrected=applied, dropped=dropped)
                 text = new if new is not None else text
-                if scene_storage and (record := _beat_state_record(correction, applied, correction=True)):
+                if scene_storage:
+                    correction_record = _beat_state_record(changes, applied, corrected_beat=number)
                     tail = "".join(have[end + 1:])
-                    text = text[:-len(tail)] + record + tail if tail else text + record
             return text
 
     try:
@@ -4962,13 +4999,32 @@ def settle(project, key, *, verdict, violations=None, reason=None, findings_text
             if after is None:
                 raise _Refused("its marks are gone")
             state_bytes, scene_bytes = _scene_unvirtual(after, path)
+            writes = {}
+            if correction_record:
+                record_bytes = _encode(correction_record)
+                if len(scene_bytes) + len(record_bytes) <= rp_scene.PART_BYTES - 1024:
+                    cut = len(scene_bytes) - len(_encode(tail))
+                    scene_bytes = scene_bytes[:cut] + record_bytes + scene_bytes[cut:]
+                else:
+                    # Keep the shown beat at its original citation and place the linked correction in the next part.
+                    data = read_frontmatter(path)
+                    day = _log_day(data)
+                    target, header = _scene_destination(path, day, data["scene_id"], data["scene_part"] + 1,
+                                                        data["log_dir"], rel, today)
+                    new_rel = _relative(project, target)
+                    writes[target] = _encode(header + correction_record)
+                    writes[project / MARKER] = _marker_text(project / MARKER, {"session_file": new_rel})
+                    head, standing = _split_log(_decoded(state_bytes))
+                    state_bytes = _encode("".join(_upsert_frontmatter(head, {"active_scene": new_rel})) + standing)
+                    carried["path"] = new_rel
             if len(scene_bytes) > rp_scene.PART_BYTES - 1024:
                 raise _Refused("the settlement would exceed the scene part size limit")
             if correction:
-                _, units = _scene_units(path)
-                _require_current_state(_decoded(state_bytes), correction, units[-1]["beat"])
+                _require_current_state(_decoded(state_bytes))
+            if carried.get("path"):
+                scene_bytes += _encode(_footer_text(carried["path"], day, today, number))
             _scene_publish(project, {path: scene_bytes, state: state_bytes, folder / "settled.json": json.dumps(
-                {"verdict": verdict, **carried}).encode()})
+                {"verdict": verdict, **carried}).encode(), **writes})
         else:
             _replace_text(path, make)
     except _Refused as exc:
@@ -6012,7 +6068,8 @@ def cmd_pending(args) -> int:
     keys = None
     while True:
         with rp_scene.locked(project / SESSION_DIR):
-            rp_scene.recover(project, project / SESSION_DIR, _write_atomic)
+            if not _recover_scene_publication(project, diagnose=True):
+                return 0
             found = pending_reviews(project, session)
             current = [e["key"] for e in found]
             if ((keys is not None and current != keys) or not any(e["shipped"] for e in found)
@@ -6040,6 +6097,24 @@ def _pending_output(args, session, waited):
     print(json.dumps({"pending": found, "orphans": [{"session": resolved, "key": k} for k in orphans],
                       "waited_s": waited if args.wait else None, "cleared": cleared or None}, ensure_ascii=False))
     return 0
+
+
+def _recover_scene_publication(project, *, diagnose=False):
+    root = project / SESSION_DIR
+    try:
+        rp_scene.recover(project, root, _write_atomic)
+    except (OSError, ValueError) as exc:
+        if not diagnose:
+            raise
+        report = {
+            "path": str((root / rp_scene.JOURNAL).resolve()),
+            "reason": str(exc),
+            "remedy": "Back up the journal and affected files. Follow 'Recover a scene publication' in the RP README.",
+        }
+        print(f"WARNING: scene publication blocked at {report['path']}: {exc}. {report['remedy']}", file=sys.stderr)
+        print(json.dumps({"action": "blocked", "publication_error": report}, ensure_ascii=False))
+        return False
+    return True
 
 
 def cmd_state(args) -> int:
@@ -6136,7 +6211,7 @@ def cmd_check(args) -> int:
     _state, invariants = _state_reports(project, session)
     invariant_kinds = [w["kind"] for w in invariants["warnings"]] if invariants else []
     turn = parse_turn(text)
-    result = lint(turn, scene, config, project, brief=_brief_for(project, turn))
+    result = lint(turn, scene, config, project, brief=_brief_for(project, turn), beat=args.beat)
     triggers = beat_triggers(turn, result, scene, config)
     rewrite = args.rewrite or args.attempt > 1  # a later attempt answers a confirmed violation
     decision = route(result, triggers, config, recheck=args.recheck, final=args.final, rewrite=rewrite)
@@ -6496,7 +6571,8 @@ def main(argv=None) -> int:
                 _announce_mode(project)
             return cmd_pending(args)
         with rp_scene.locked(project / SESSION_DIR):
-            rp_scene.recover(project, project / SESSION_DIR, _write_atomic)
+            if not _recover_scene_publication(project, diagnose=args.command == "session"):
+                return 0
             if args.command in MODE_COMMANDS and not getattr(args, "config", None):
                 _announce_mode(project)
             return commands[args.command](args)

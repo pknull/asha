@@ -1,6 +1,7 @@
 """Scene storage through the same CLI used by the RP commands."""
 import concurrent.futures
 import json
+import stat
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,8 @@ MARKER = "Work/markers/rp-active"
 
 
 def draft(at, place, day=1):
-    return f"The latch clicks.\n\nScene: Day {day}, ~{at}, quiet | Place: {place} | Location: at the hinges | Present: None"
+    stamp = f"Day {day}, " if day is not None else ""
+    return f"The latch clicks.\n\nScene: {stamp}~{at}, quiet | Place: {place} | Location: at the hinges | Present: None"
 
 
 class SceneFilesTests(unittest.TestCase):
@@ -31,21 +33,24 @@ class SceneFilesTests(unittest.TestCase):
             f'---\nlog_dir: "{LOG}"\ncurrentDate: "Day 1"\nscene:\n  time: "08:00"\n'
             'run:\n  body: {}\n---\n\n# Standing state\n')
 
-    def cli(self, *args, ok=True, script="rp_gate.py"):
+    def cli(self, *args, ok=True, script="rp_gate.py", umask=-1):
         done = subprocess.run([sys.executable, str(TOOLS / script), *args, "--project-dir", str(self.root)],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, umask=umask)
         self.assertEqual(done.returncode == 0, ok, done.stderr + done.stdout)
         return json.loads(done.stdout) if done.stdout else None
 
-    def start(self):
-        return self.cli("rotate", "--start", "--session-file", STATE, "--day", "1", "--no-log")["path"]
+    def start(self, day=1, **options):
+        day_args = ("--day", str(day)) if day is not None else ()
+        return self.cli("rotate", "--start", "--session-file", STATE, *day_args, "--no-log", **options)["path"]
 
     def files(self, number, at="08:00", place="Depot, Office", day=1, delta="", extra=""):
         visible = draft(at, place, day)
+        date = f'currentDate: "Day {day}"\n' if day is not None else ""
         turn = (f"KEEPER_INPUT:\nListen.\n\nDRAFT:\n{visible}\n\nGM_SPAWN_LOG:\nnone\n\n"
                 f'SOURCE_LOG:\npriced_stake_touched: false\n\nSCENE_STATE_DELTA:\nscene.time: "{at}"\n'
-                f'currentDate: "Day {day}"\n{delta}\n')
-        beat = f"### B{number} — Day {day}\n\n{extra}{visible}\n"
+                f'{date}{delta}\n')
+        suffix = f" — Day {day}" if day is not None else ""
+        beat = f"### B{number}{suffix}\n\n{extra}{visible}\n"
         for name, content in (("turn", turn), ("beat", beat)):
             (self.root / f"{name}{number}.md").write_text(content)
         return turn, beat
@@ -112,6 +117,73 @@ class SceneFilesTests(unittest.TestCase):
         summary.write_text("## Day 1\n\nThe door opened (B1). By B4 the yard was quiet.\n")
         self.assertEqual(self.cli("summary", "--day", "1", "--publish", str(summary))["action"], "published")
         self.assertEqual(self.cli("session")["resume"]["last_beat"], "5")
+
+    def test_changed_state_rejects_old_pointer_in_check_and_ship(self):
+        path = self.start()
+        self.files(1, delta='run.body.hand: "sore (B1)"')
+        self.ship(path, 1)
+        self.files(2, delta='run.body.hand: "tender (B1)"')
+        checked = self.cli("check", "--turn-file", str(self.root / "turn2.md"), "--beat", "B2", "--no-log")
+        self.ship(path, 2, "--beat", "B2", ok=False)
+        self.assertIn("state_beat_pointer", [item["check"] for item in checked["lint"]["findings"]])
+
+    def test_unchanged_state_keeps_old_pointer_and_has_no_change_record(self):
+        path = self.start()
+        delta = 'run.body.hand: "sore (B1)"\nscene.power_method: "oath (B1)"'
+        self.files(1, delta=delta)
+        self.ship(path, 1)
+        self.files(2, delta=delta)
+        checked = self.cli("check", "--turn-file", str(self.root / "turn2.md"), "--beat", "B2", "--no-log")
+        self.assertNotIn("state_beat_pointer", [item["check"] for item in checked["lint"]["findings"]])
+        sent = self.ship(path, 2, "--beat", "B2", "--provisional", "--max-rewrites", "2")
+        self.assertFalse({"run.body.hand", "scene.power_method"} & set(sent["applied"]))
+        self.cli("settle", "--key", sent["key"], "--verdict", "struck", "--no-log")
+        sent = self.ship(path, 2, "--beat", "B2")
+        self.assertFalse({"run.body.hand", "scene.power_method"} & set(sent["applied"]))
+        self.assertEqual((self.root / path).read_text().count("State changes"), 1)
+        self.files(3, delta='run.body.hand: "tender (B3)"')
+        checked = self.cli("check", "--turn-file", str(self.root / "turn3.md"), "--beat", "b3", "--no-log")
+        self.assertNotIn("state_beat_pointer", [item["check"] for item in checked["lint"]["findings"]])
+        self.ship(path, 3, "--beat", "b3")
+
+    def test_twelve_hour_clocks_match_the_delta_and_split_at_thirty_minutes(self):
+        path = self.start()
+        clocks = (("9:00 am", "09:00", "same"), ("9:00 PM", "21:00", "scene"),
+                  ("9:29pm", "21:29", "same"), ("9:59 p.m.", "21:59", "scene"))
+        for number, (stamp, military, transition) in enumerate(clocks, 1):
+            self.files(number, stamp)
+            turn = self.root / f"turn{number}.md"
+            turn.write_text(turn.read_text().replace(f'scene.time: "{stamp}"', f'scene.time: "{military}"'))
+            checked = self.cli("check", "--turn-file", str(turn), "--beat", str(number), "--no-log")
+            self.assertNotIn("delta_time_mismatch", [item["check"] for item in checked["lint"]["findings"]])
+            result = self.ship(path, number)
+            self.assertEqual(result["transition"], transition)
+            path = result["path"]
+        self.assertEqual(rp_gate.rp_scene.clock_minutes("midnight, 12:00 am"), 0)
+        self.assertEqual(rp_gate.rp_scene.clock_minutes("noon, 12:00 pm"), 12 * 60)
+        self.assertEqual(rp_gate.rp_scene.clock_minutes("9:00 am to 9:00 pm"), 21 * 60)
+        self.assertIsNone(rp_gate.rp_scene.clock_minutes("13:00 pm"))
+
+    def test_undated_scene_campaign_resumes_across_parts(self):
+        state = self.root / STATE
+        state.write_text(state.read_text().replace('currentDate: "Day 1"', 'currentDate: null'))
+        path = self.start(day=None)
+        self.assertTrue(Path(path).name.startswith("day-none-"))
+        for number, (at, place, transition) in enumerate((
+            ("08:00", "Depot, Office", "same"), ("08:40", "Depot, Office", "scene"),
+            ("08:41", "Depot, Yard", "scene"), ("23:50", "Depot, Yard", "scene"),
+            ("07:00", "Depot, Yard", "same"),
+        ), 1):
+            self.files(number, at, place, day=None)
+            shipped = self.ship(path, number)
+            self.assertEqual(shipped["transition"], transition)
+            self.assertFalse(shipped["day_changed"])
+            path = shipped["path"]
+        resumed = self.cli("session")
+        self.assertEqual(resumed["path"], path)
+        self.assertIsNone(resumed["resume"]["day"])
+        self.assertEqual(resumed["resume"]["last_beat"], "5")
+        self.assertEqual(len(list((self.root / LOG).glob("day-none-*.md"))), 4)
 
     def test_midnight_under_threshold_keeps_scene_id_and_closes_the_day(self):
         path = self.start()
@@ -213,6 +285,55 @@ class SceneFilesTests(unittest.TestCase):
         self.assertEqual(log_text.count("### B2"), 1)
         self.assertIn('run.body.hand: "tender (B2)"', log_text)
 
+    def test_near_full_part_preserves_a_soft_correction_and_play_continues(self):
+        path = self.start()
+        self.files(1, extra="A sentence. " * (93300 // 12) + "\n\n")
+        self.ship(path, 1)
+
+        def entries(word):
+            value = (f"{word} " * 200)[:440].strip() + " (B2)"
+            return "\n".join(f'run.body.k{i}: "{value}"' for i in range(4)) + "\n"
+
+        self.files(2, "08:01", delta=entries("bruised"))
+        sent = self.ship(path, 2, "--beat", "B2", "--provisional", "--max-rewrites", "2")
+        correction = self.root / "correction.md"
+        correction.write_text(entries("mending"))
+        findings = self.root / "findings.md"
+        findings.write_text("- The bruising is overstated.\n")
+        args = ("settle", "--key", sent["key"], "--verdict", "soft", "--delta-file", str(correction),
+                "--findings-file", str(findings), "--no-log")
+        real = rp_gate._write_atomic
+
+        def interrupt(target, data):
+            if target.name == "settled.json":
+                raise OSError("interrupted before the receipt")
+            real(target, data)
+
+        with mock.patch.object(rp_gate, "_write_atomic", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted before the receipt"):
+                rp_gate.settle(self.root, sent["key"], verdict="soft", delta_text=correction.read_text(),
+                               findings_text=findings.read_text(), log=False)
+        settled = self.cli(*args)
+        self.assertEqual(settled["action"], "already")
+        self.assertEqual(self.cli("pending")["pending"], [])
+        resumed = self.cli("session")
+        self.assertEqual(resumed["resume"]["last_beat"], "2")
+        continuation = resumed["path"]
+        self.assertEqual(settled["path"], continuation)
+        self.assertNotEqual(continuation, path)
+        self.assertEqual(rp_gate.read_frontmatter(self.root / continuation)["scene_id"], 1)
+        self.assertIn("mending", (self.root / STATE).read_text())
+        self.assertEqual((self.root / path).read_text().count("### B2"), 1)
+        text = (self.root / continuation).read_text()
+        self.assertIn("State corrected after review (B2)", text)
+        self.assertEqual(text.count("mending mending mending mending (B2)"), 4)
+        carried = rp_gate.carried_path(self.root, continuation)
+        self.assertIn(findings.read_text().strip(), carried.read_text())
+        self.files(3, "08:02")
+        self.assertEqual(self.ship(continuation, 3)["path"], continuation)
+        self.assertTrue(all(part.stat().st_size <= rp_gate.rp_scene.PART_BYTES
+                            for part in (self.root / LOG).glob("*scene*.md")))
+
     def test_interrupted_split_rolls_forward_before_resume_and_retry(self):
         path = self.start()
         self.files(1)
@@ -234,6 +355,63 @@ class SceneFilesTests(unittest.TestCase):
         self.assertEqual(self.ship(path, 2)["action"], "already_shipped")
         self.files(3, "09:01")
         self.ship(path, 3, ok=False)
+
+    def test_stuck_journal_reports_read_only_and_replays_after_restoring_bytes(self):
+        path = self.start()
+        self.files(1)
+        self.ship(path, 1)
+        turn, beat = self.files(2, "08:01", delta='run.body.hand: "sore (B2)"')
+        state = self.root / STATE
+        real = rp_gate._write_atomic
+        before = state.read_bytes()
+
+        def interrupt(target, data):
+            if target == state:
+                raise OSError("interrupted before the state write")
+            real(target, data)
+
+        with mock.patch.object(rp_gate, "_write_atomic", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "interrupted before the state write"):
+                rp_gate.ship(self.root, path, turn_text=turn, append_text=beat, log=False)
+        state.write_bytes(before + b"\nKeeper edit.\n")
+        queued = self.root / rp_gate.QUEUED_INPUT
+        queued.parent.mkdir(exist_ok=True)
+        queued.write_text("Hold here.\n")
+        carried = rp_gate.carried_path(self.root, path)
+        carried.parent.mkdir(exist_ok=True)
+        carried.write_text("Carry this.\n")
+        journal = self.root / rp_gate.SESSION_DIR / rp_gate.rp_scene.JOURNAL
+        observed = {p: p.read_bytes() for p in (journal, state, queued, carried, self.root / path, self.root / MARKER)}
+        for args in (("session",), ("pending", "--wait", "1", "--clear-queued", "--clear-carried")):
+            report = self.cli(*args)
+            self.assertEqual(report["action"], "blocked")
+            diagnosis = report["publication_error"]
+            self.assertEqual(Path(diagnosis["path"]), journal)
+            self.assertIn("intervening edit", diagnosis["reason"])
+            self.assertIn("README", diagnosis["remedy"])
+        self.cli("rotate", "--repair", ok=False)
+        self.assertEqual({p: p.read_bytes() for p in observed}, observed)
+        state.write_bytes(before)
+        self.assertEqual(self.cli("session")["resume"]["last_beat"], "2")
+        self.assertIn("sore (B2)", state.read_text())
+        self.assertFalse(journal.exists())
+        malformed = b'{"unexpected": true}'
+        journal.write_bytes(malformed)
+        self.assertEqual(self.cli("session")["action"], "blocked")
+        self.assertEqual(journal.read_bytes(), malformed)
+
+    def test_atomic_gate_writes_follow_umask_and_preserve_existing_mode(self):
+        path = self.start(umask=0o002)
+        self.files(1)
+        self.cli("check", "--turn-file", str(self.root / "turn1.md"), "--no-log", umask=0o002)
+        for rel in (path, MARKER, "Work/rp/.gate/check.json"):
+            self.assertEqual(stat.S_IMODE((self.root / rel).stat().st_mode), 0o664, rel)
+        state = self.root / STATE
+        state.chmod(0o640)
+        self.cli("ship", "--session-file", path, "--turn-file", str(self.root / "turn1.md"),
+                 "--append-file", str(self.root / "beat1.md"), "--no-log", umask=0o077)
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((self.root / path).stat().st_mode), 0o664)
 
     def test_migration_dry_run_active_session_and_exact_beat_bytes(self):
         state = (self.root / STATE).read_bytes()
@@ -261,6 +439,58 @@ class SceneFilesTests(unittest.TestCase):
         self.assertIn(b"old (B1); sore (B2)", (self.root / STATE).read_bytes())
         self.assertNotIn(b"old (B1);", (self.root / applied["proposal"]).read_bytes())
         self.assertEqual(self.cli(*args, "--apply", script="migrate_scene_logs.py")["action"], "already_migrated")
+
+    def test_migration_refuses_a_struck_draft_for_this_campaign(self):
+        state = self.root / STATE
+        old = self.root / LOG / "day-0001.md"
+        old.write_bytes(state.read_bytes() + b"### B1\n\nScene: Day 1, ~08:00 | Location: Depot, Office\n")
+        state.unlink()
+        self.files(2)
+        struck = self.cli("strike", "--session-file", f"{LOG}/{old.name}", "--turn-file", str(self.root / "turn2.md"),
+                          "--attempt", "1", "--beat", "B2", "--reason", "test ruling", "--no-log")
+        stash = self.root / struck["stash"]
+        before = (old.read_bytes(), stash.read_bytes())
+        for flags in ((), ("--apply",)):
+            self.cli("--log-dir", LOG, *flags, ok=False, script="migrate_scene_logs.py")
+        self.assertEqual((old.read_bytes(), stash.read_bytes()), before)
+        self.assertFalse(state.exists())
+        alternate = "Work/rp/other/log"
+        other = self.root / alternate / old.name
+        other.parent.mkdir(parents=True)
+        other.write_text(old.read_text().replace(LOG, alternate))
+        self.assertEqual(self.cli("--log-dir", alternate, "--apply", script="migrate_scene_logs.py")["action"],
+                         "applied")
+        self.assertEqual(stash.read_bytes(), before[1])
+
+    def test_migration_flags_lossy_proposals_and_preserves_an_already_valid_entry(self):
+        state = self.root / STATE
+        old = self.root / LOG / "day-0001.md"
+        valid = "   a tender  wrist (B1)   "
+        long_single = "pulling " * 100 + "(B2)"
+        past = "bruised hip (B1); " * 60 + "dark bruise, still healing; no HP (B2); no citation (B99)"
+        raw = state.read_text().replace('time: "08:00"', 'time: "08:00"\n  power_method: "oath (B1); permit (B2)"')
+        raw = raw.replace("  body: {}", f'  body:\n    hand: "{past}"\n    knee: "{long_single}"\n'
+                          f'    wrist: "{valid}"\n    ankle: "condition has no cited beat"')
+        old.write_text(raw + "### B1\n\nScene: Day 1, ~08:00 | Location: Depot, Office\n\n"
+                       "### B2\n\nScene: Day 1, ~08:01 | Location: Depot, Office\n")
+        state.unlink()
+        result = self.cli("--log-dir", LOG, "--apply", script="migrate_scene_logs.py")
+        proposed = rp_gate.read_frontmatter(self.root / result["proposal"])
+        body = proposed["run"]["body"]
+        self.assertEqual(result["proposal_validation_findings"], 4)
+        self.assertEqual(body["wrist"], valid)
+        for value in (body["hand"], body["knee"], proposed["scene"]["power_method"]):
+            self.assertTrue(value.startswith("REVIEW REQUIRED"), value)
+            self.assertTrue(value.endswith("(B2)"), value)
+        self.assertTrue(body["ankle"].startswith("REVIEW REQUIRED"))
+        self.assertNotIn("(B", body["ankle"])
+        self.assertEqual(rp_gate.read_frontmatter(state)["run"]["body"]["hand"], past)
+        state.write_bytes((self.root / result["proposal"]).read_bytes())
+        path = self.start()
+        self.files(3)
+        checked = self.cli("check", "--turn-file", str(self.root / "turn3.md"), "--beat", "B3", "--no-log")
+        self.assertEqual(sum(f["check"] == "state_review_required" for f in checked["lint"]["findings"]), 4)
+        self.ship(path, 3, ok=False)
 
     def test_start_recovers_interrupted_migration_before_resolving_head(self):
         state = (self.root / STATE).read_bytes()

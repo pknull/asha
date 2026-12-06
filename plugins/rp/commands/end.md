@@ -34,7 +34,7 @@ python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" rotate --repair --project-dir .
 python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" session --project-dir .
 ```
 
-Use `path` as SESSION_FILE and carry `session_token` and `session_files`. `session_opened_line` gives the opening line in the first file. A missing active marker or a refusal stops the close. In the legacy day layout, repair also footers an interrupted rotation and writes waiting struck drafts.
+If `pending` or `session` returns `action: blocked`, halt and show the Keeper `publication_error` with its path, reason and remedy. Otherwise use `path` as SESSION_FILE and carry `session_token` and `session_files`. `session_opened_line` gives the opening line in the first file. A missing active marker or a refusal stops the close. In the legacy day layout, repair also footers an interrupted rotation and writes waiting struck drafts.
 
 ### Step 2: Record END and close the marker
 

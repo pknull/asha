@@ -52,6 +52,8 @@ In a fresh session that continues a session still open (a Room relaunched at a D
 
 ### Step 2: Mark RP Mode Active and record the session file
 
+If `session` returns `action: blocked`, halt and show the Keeper `publication_error` with its path, reason and remedy. Follow the same rule on `/rp:start resume`.
+
 If `session` lists `pending` (a provisional beat whose background review never settled: the last Room ended before it did), collect it first, as `/rp:turn` Step 1b does, with no new input to hold: `rotate --start` refuses while it is pending.
 
 ```bash

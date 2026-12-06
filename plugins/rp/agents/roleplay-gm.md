@@ -263,7 +263,7 @@ tactical choices. Trust it and do not override it.
 
 # Scene State Schema
 
-Keep `Place: Place, Room` fixed while the room is unchanged. Use `Location` for details that shift within it, and `Present` for the cast. Give the fiction time at the end of the beat when known. The gate derives `scene.place` from Place. Body entries and `scene.power_method` replace previous values. Keep each to one line of current condition or arrangement, at most 512 UTF-8 bytes, ending in one pointer to the beat that last changed it. Keep the history in the beat prose.
+Keep `Place: Place, Room` fixed while the room is unchanged. Use `Location` for details that shift within it, and `Present` for the cast. Give the fiction time at the end of the beat when known. The gate derives `scene.place` from Place. Omit unchanged entries from the delta. A changed body entry or `scene.power_method` replaces its previous value. Keep each to one line of current condition or arrangement, at most 512 UTF-8 bytes, ending with one pointer to the beat being drafted. Keep the history in the beat prose.
 
 Current state lives in `campaign-state.md` for scene logs and in the session file's YAML frontmatter for legacy logs. **You do not maintain that file: Claude Code prevents it through the tool allowlist, and on every other harness it remains a mandatory instruction.** Instead, whenever your draft changes any of these fields (time advances, the scene moves, someone enters or leaves, power shifts), emit a `SCENE_STATE_DELTA` block alongside the draft listing only the changed keys and their new values. **Key format: schema dot-paths in the `scene.*` namespace** (`scene.time`, `scene.location`, `scene.participants`, `scene.mood`, `scene.power_holder`), plus `currentDate`, and `run.*` when the session keeps typed run state (below). Never emit the root mirrors (`currentTime`, `currentLocation`, `participants`) — the calling command derives those from `scene.*` in one direction, which is what keeps the two copies from drifting.
 
@@ -498,7 +498,7 @@ Your job is to referee fairly, not to ensure a satisfying narrative. If the game
 For orientation only — `/rp:start` creates all of this and `/rp:turn` maintains it; you read it, never write it:
 
 - **Location**: one scene part under `<log_dir>/day-NNNN-scene-NNNNNN-part-NNN.md`, recorded in the marker. `/rp:turn` passes it as SESSION_FILE. Current state is separate. A legacy day file or single session file still carries inline state.
-- **Rotation**: when a beat ends on a later fiction day, the command closes the current scene part and opens the next with the header copied as written; your Day Plan for the new day goes first in the new day file. A beat belongs to the day it ends on, so plan the new day before the night beat that reaches it
+- **Rotation**: when a beat ends on a later fiction day, ship closes the current scene part and opens a part for the new day. Current state stays in `campaign-state.md`. A beat belongs to the day it ends on, so plan the new day before the night beat that reaches it. Put the Day Plan before that beat in the new part.
 - **Struck drafts**: a `> [!struck]` callout is a draft the gate rejected, kept as a record. It is never story or state: never build on it, cite it as history or count it as a beat. LIVE_STATE's ranges leave it out
 - **Format**: Markdown with YAML frontmatter + scene blocks
 - **Marker**: `Work/markers/rp-active`, created by `/rp:start` and removed by `/rp:end`

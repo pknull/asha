@@ -1,6 +1,6 @@
 # RP Plugin
 
-**Version**: 0.8.0
+**Version**: 0.8.1
 
 Live-interactive roleplay: session lifecycle, per-turn continuity gating, canon ratification, and world/history lookup. The *verbs* of running a game live here; the *nouns* — canon, character registers, rulesets, the invariants projection — stay in the consuming project.
 
@@ -482,20 +482,32 @@ New campaigns start from `<log_dir>/campaign-state.md`. The marker points to the
 
 Each shipped beat closes with `Scene: Day N, ~HH:MM | Place: Place, Room | Location: description | Present: names`. Keep the two Place labels stable within the room. The gate normalizes case and whitespace before comparing them. When the room changes or the fiction clock jumps ahead at least 30 minutes, ship starts a new scene. An unavailable clock supplies no jump within a day. A later fiction day with no comparable clocks starts a scene. A same-room midnight crossing below 30 minutes opens a part for the new day while retaining the scene ID. Undated campaigns use `day-none` in the filename.
 
+Should a same-room flashback start a new scene? The current rule measures forward jumps. A same-room overnight jump in an undated campaign looks like the clock moving backward. A beat without a clock also interrupts the comparison because the gate compares consecutive beats. Use a 24-hour clock or add `am` or `pm`.
+
 Scene parts use `day-NNNN-scene-NNNNNN-part-NNN.md`. A part approaches its 96 KiB cap before ship opens another part of the same scene. A beat and its attached records must fit one part. Each closed part links to the next part and exposes stable line references. Cite beats by number across all parts. `summary` returns `beat_ranges` across the parts of a closed fiction day. A scene change within the day leaves its summary open.
 
-`rotate` previews the fiction day for turn preparation. `ship` chooses the destination from the accepted anchor and final byte size. A pending provisional review must settle before a new append, rotation or close. A background reviewer sees the frozen header and the scene text it was drafted against. The publication journal repairs an interrupted write before another gate command reads or writes campaign state.
+`rotate` previews the fiction day for turn preparation. `ship` chooses the destination from the accepted anchor and final byte size. A pending provisional review must settle before a new append, rotation or close. A background reviewer sees the frozen header and the scene text it was drafted against. If a soft correction record fills its part, settle writes the linked record in the next part of the same scene and returns that part's path. The shown beat keeps its original citation.
+
+### Recover a scene publication
+
+Run `rp_gate.py session --project-dir .` before hand-editing campaign state. A gate command completes any recoverable write in `Work/rp/.scene-publication.json` first. An intervening edit can block recovery. In that case `session` and `pending` return `action: blocked` and `publication_error` with the journal path, the reason and the remedy. The blocked `pending` command leaves queued input and carried findings on disk.
+
+1. Pause play and back up the journal and the affected campaign files, including your edits.
+2. Restore each conflicting path to a recorded version. Under `writes`, `before` is the SHA-256 of the original bytes (`null` means the path did not exist). `after` holds the planned bytes in base64 (`null` means the planned path is absent). For a conflicting archive move, restore either the original source with no target or the completed target with no source, matching the move's `digest`.
+3. Rerun `session`. It finishes the publication and removes the journal. Once the session resolves normally, reapply the saved manual edits against the recovered state.
+
+Keep the journal until replay succeeds. Removing it prematurely can leave a beat in the log without its state changes. If the journal is unreadable or neither recorded version can be restored, keep the backup and ask the Keeper to reconcile the transaction before resuming.
 
 ### Convert a day-log campaign
 
-Run between sessions, after settling any pending review. Keep the original campaign and its local backup under your control:
+Run between sessions, after settling pending reviews and writing waiting struck drafts with `rotate --repair`. Keep the original campaign and its local backup under your control:
 
 ```bash
 python3 "$ASHA_ROOT/plugins/rp/tools/migrate_scene_logs.py" --project-dir . --log-dir Work/rp/example/log
 python3 "$ASHA_ROOT/plugins/rp/tools/migrate_scene_logs.py" --project-dir . --log-dir Work/rp/example/log --apply
 ```
 
-The dry run writes nothing. Apply verifies each beat's text and unique number, writes scene parts, and moves the original files to the adjacent `log-day-archive/`. It keeps the original body and power values in `campaign-state.md`. Review `campaign-state.proposed.md` beside `log/`, resolve any `REVIEW REQUIRED` entries, and replace the active header with the approved text before play. The gate refuses to ship with an oversized or invalid header. The archive preserves old line references for manual lookup. Older anchors have no Place field. Migration uses the first two Location labels as its best estimate and preserves the original anchor text.
+The dry run writes nothing. Apply verifies each beat's text and unique number, writes scene parts, and moves the original files to the adjacent `log-day-archive/`. It keeps the original body and power values in `campaign-state.md`. The mechanical proposal, `campaign-state.proposed.md` beside `log/`, keeps already valid entries verbatim. Each other entry shows `REVIEW REQUIRED` and its last reference found in the archived beats, when available. Use the archived conditions and beats to write the real summaries for Keeper approval. Run `session` before replacing the active header with the approved text. The gate refuses to ship with an oversized header, an invalid entry or a review placeholder. The archive preserves old line references for manual lookup. Older anchors have no Place field. Migration uses the first two Location labels as its best estimate and preserves the original anchor text.
 
 ## Day files
 
@@ -606,7 +618,7 @@ that file), or the file that continues it when a session moved on without
 Why an Obsidian callout: every line starts with `>`, so the block ends itself
 at the first line that does not, and a block cut short by a crash never takes in
 the beat after it. No heading, beat, Day Plan, footer or marker pattern matches
-a quoted line, so beat parsing, the day and rotation logic, the header copy and
+a quoted line, so beat parsing, the day and rotation logic, the legacy header copy and
 the footer test never see one. Obsidian shows it folded, under a title that
 says what it is. The key, a digest of beat, attempt and text, sits on the last
 line: a re-run never writes a block twice, and a block cut short (no key) is
@@ -614,7 +626,7 @@ written again whole. The log already uses the word STRUCK for the Keeper's
 rulings, so the type `[!struck]`, not the word, marks a block.
 
 It costs play nothing: no model call, and nothing in the per-turn read. The
-header range, the header copied into the next day file and every continuity
+header range, the header copied into the next legacy day file and every continuity
 range skip struck drafts, as if they were not there; a range with one inside
 lists its `parts`, the pieces to read. A struck draft never breaks a range or
 ends the header, and a broken stash entry never stops a beat from shipping.

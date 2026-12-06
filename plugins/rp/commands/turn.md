@@ -61,6 +61,8 @@ The `session` command prints `{"path", "source", "warning", "gate", "live_state"
 - `source: latest`: the marker names no (existing) session file, so the newest open session is used: the head of a campaign's day files (the one with no rotation footer), or the newest legacy `Work/rp/rp_session_*.md` not marked `status: closed`. Tell the Keeper the warning once, in one line, and proceed. `/rp:start` records the file in the marker.
 - `source: new`: no open session file is found; the warning says why, and names any existing file to `load`. Halt and ask the Keeper to run `/rp:start`.
 
+If `session` or `pending` returns `action: blocked`, halt and show the Keeper `publication_error` with its path, reason and remedy.
+
 `live_state` says where current state is, as line ranges: `frontmatter` and `header` in SESSION_FILE (the header runs to the first Day Plan or beat heading), and `run_state` (the run's state file, its section, and `current`, the section's first entry). Its `warnings` say what could not be resolved; with no `run_state`, current state comes from the session alone.
 
 `continuity` is the continuity read, as line ranges: the last `beats` beats (`sessionLog.previousBeats` in the mode file, default 20), wherever they fall, and never the whole day once it holds more. `current` is its part in SESSION_FILE: the day's last `beats` beats (`whole_day: false`), or, while the day holds fewer, the day so far with its Day Plan (`whole_day: true`; in a legacy log the day starts at its first Day Plan or beat). `previous` is a list, oldest first, that tops the read up to `beats` from before the day: a legacy log's earlier beats, then the files before it, a day file's `continues:` first. `plans` lists, in order, every Day Plan section of the current day that the `day` range does not hold (the first plan, an ADDENDUM, a second session's plan, or one written early before an earlier day's last beat, in this file or the file before), since a long day's window no longer reaches them; it is empty when the `day` range holds them all or the day has none. `current` is null and `previous` empty when there is nothing to read; `continuity` is null when the session has no fiction day. Every range leaves struck drafts out: an entry with one inside carries `parts`, the pieces to read. A `rotation_warning` means an earlier rotation stopped before closing the old file; Step 3e's `rotate` closes it, so do not tell the Keeper.
@@ -96,6 +98,7 @@ A beat is never drafted on top of a beat whose review is still out. For each `pe
      - otherwise (hard_fail, or no rewrite left) → 3f with the struck beat as the surrendered draft (it is struck already: do not strike it again).
      If this turn brought new input, it answered the struck beat: write it to `Work/rp/.gate/queued-input.md`, draft nothing for it, and end with: "You answered the struck beat with: <input>. Send /rp:turn with no input to play it as it stands, or send a revised input." (Decided 2026-10-28.)
    - `settle` answers `stale` (exit 1) for a key no longer pending: drop that verdict. `unshipped` (exit 1): the beat never reached the file (a crash in ship): run `ship --provisional` again with the entry's `turn` and `beat_text` files and the same `--beat`, `--attempt 1` and `--max-rewrites`, then settle. `refused` (exit 1): the file was edited since the ship, or the beat's marks are gone, so nothing was written: show the Keeper the verdict and the warning; once he rules, put back what was edited and settle again, or `settle --verdict clean` to keep the beat as played (his word). `already`: a re-run after a crash; carry on.
+   - When `settle` returns `path`, the correction opened another part of the same scene. Rerun `session` to refresh SESSION_FILE and LIVE_STATE before drafting.
 4. `rp_gate.py pending` also lists `orphans`: a provisional mark with no pending review. Tell the Keeper; draft nothing.
 
 An `/rp:turn` with no input plays `Work/rp/.gate/queued-input.md` when it exists; with neither, ask the Keeper for input. Once the held input is played, or the Keeper sends a revised one, clear it: `rp_gate.py pending --project-dir . --clear-queued`.
@@ -201,8 +204,8 @@ LOOP:
       run.* when the session keeps a run: block) with the draft, each
       block's keys at column 0 under its heading (an indented delta loses
       its nested keys). You cannot write files; the delta is how state
-      changes reach the campaign state. Current body and power values replace
-      earlier ones. Ship accepts compact replacements with a last-change beat pointer.
+      changes reach the campaign state. Omit unchanged entries from the delta.
+      Body and power replacements carry the pointer for the beat being drafted.
 
       Each SOURCE_LOG sourced entry gives the file's path and a verbatim
       quote, and no line numbers: the gate finds the quote and reports
@@ -245,9 +248,9 @@ LOOP:
   hours on a notification that never came). A second refusal ends the turn:
   tell the Keeper, and if the Keeper has you ship the draft anyway, log it
   (Step 4, --verdict unreviewed --note "<the error>").
-  Run (add --beat <label> when the session numbers its beats; any
-  --attempt above 1 is treated as a rewrite and always reviewed):
-    ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" check --project-dir . --session-file "<SESSION_FILE>" --turn-file Work/rp/.gate/turn.md --attempt <ATTEMPT_NUMBER>
+  Run with the current beat label (omit --beat only in an unnumbered legacy
+  session). Any --attempt above 1 is treated as a rewrite and always reviewed.
+    ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"; python3 "$ASHA_ROOT/plugins/rp/tools/rp_gate.py" check --project-dir . --session-file "<SESSION_FILE>" --turn-file Work/rp/.gate/turn.md --beat <label> --attempt <ATTEMPT_NUMBER>
   The check appends its own `lint` line (and a `skipped` line when no review
   runs) to the validator log. It reports lint.findings (each with fix: edit or
   review), lint.sources (each SOURCE_LOG sourced quote found in its file,
@@ -403,8 +406,9 @@ LOOP:
   Use one stable `Place: Place, Room` label across beats in the room. The gate
   derives `scene.place` from this field. Keep incidental details in Location
   and the cast in Present. Supply the scene clock at the end of the beat when
-  known. Body and power-method entries are replacements, each at most 512
-  UTF-8 bytes, with exactly one last-change pointer such as `(B42)`. The
+  known. Omit unchanged entries from the delta. Body and power-method
+  replacements hold at most 512 UTF-8 bytes each, with exactly one pointer
+  to the beat being shipped, such as `(B42)`. The
   whole campaign state header is capped at 16,384 bytes. A rejected draft
   leaves state alone. A strike of a provisional beat restores its prior state.
   Merge semantics: scene.* is the canonical namespace, and ship syncs the

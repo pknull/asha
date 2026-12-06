@@ -18,6 +18,7 @@ SCENE_GLOB = "day-*-scene-*-part-*.md"
 SCENE_NAME = "day-{}-scene-{:06d}-part-{:03d}.md"
 STATE_BYTES = 16_384
 ENTRY_BYTES = 512
+REVIEW_REQUIRED = "REVIEW REQUIRED"
 PART_BYTES = 96 * 1024
 JUMP_MINUTES = 30
 JOURNAL = ".scene-publication.json"
@@ -50,10 +51,16 @@ def logged_place(fields):
 
 def clock_minutes(scene):
     """Use the final clock in a span. A vague time carries no numeric jump."""
-    clocks = re.findall(r"\b(\d{1,2}):(\d{2})\b", (scene or "").split(";", 1)[0])
+    clocks = re.findall(r"\b(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\b\.?|\b)",
+                        str(scene or "").split(";", 1)[0], re.I)
     if not clocks:
         return None
-    hour, minute = map(int, clocks[-1])
+    hours, minutes, meridiem = clocks[-1]
+    hour, minute = int(hours), int(minutes)
+    if meridiem:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridiem.lower() == "p" else 0)
     return hour * 60 + minute if hour < 24 and minute < 60 else None
 
 
@@ -134,11 +141,7 @@ def publish(project, root, writes, write_atomic, *, moves=()):
     recover(project, root, write_atomic)
 
 
-def recover(project, root, write_atomic):
-    journal = root / JOURNAL
-    if not journal.is_file():
-        return
-    record = json.loads(journal.read_bytes())
+def _recovery_plan(project, record):
     writes, moves = [], []
     for entry in record["writes"]:
         path = project / entry["path"]
@@ -155,6 +158,17 @@ def recover(project, root, write_atomic):
             moves.append((source, target))
         elif current != (None, entry["digest"]):
             raise ValueError(f"scene publication cannot recover archive move for {source}")
+    return writes, moves
+
+
+def recover(project, root, write_atomic):
+    journal = root / JOURNAL
+    if not journal.is_file():
+        return
+    try:
+        writes, moves = _recovery_plan(project, json.loads(journal.read_bytes()))
+    except (KeyError, TypeError) as exc:
+        raise ValueError("the scene publication journal has an invalid structure") from exc
     for path, data in writes:
         if data is None:
             path.unlink()

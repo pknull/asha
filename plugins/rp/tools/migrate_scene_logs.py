@@ -43,26 +43,10 @@ def _unique_beats(logs):
 
 
 def _proposed_value(value, beats):
-    if value is None:
+    if isinstance(value, str) and not gate._state_entry_problems({"run.body.part": value}):
         return value
-    if not isinstance(value, str):
-        return "REVIEW REQUIRED: supply the current condition and its last changed beat."
-    text = " ".join(value.split())
-    if len(BEAT_REF.findall(text)) == 1 and not gate._state_entry_problems({"run.body.part": text}):
-        return text
-    refs = [m for m in BEAT_REF.finditer(text) if m[1].casefold() in beats]
-    if refs:
-        last = refs[-1]
-        before = text[refs[-2].end():last.start()] if len(refs) > 1 else text[:last.start()]
-        # Keep the last complete clause around the last known citation. A
-        # proposed clause needs review even when it fits the mechanical cap.
-        clauses = re.split(r"\s+[—–]\s+|;\s+|(?<=[.!?])\s+", before.strip(" )([,:;—–."))
-        condition = clauses[-1].strip(" )([,:;—–.")
-        if condition:
-            candidate = f"{condition} (B{last[1]})"
-            if not gate._state_entry_problems({"run.body.part": candidate}):
-                return candidate
-    return "REVIEW REQUIRED: supply the current condition and its last changed beat."
+    refs = [ref for ref in BEAT_REF.findall(value) if ref.casefold() in beats] if isinstance(value, str) else []
+    return storage.REVIEW_REQUIRED + (f" (B{refs[-1]})" if refs else "")
 
 
 def _proposal(state_raw, beats):
@@ -79,8 +63,10 @@ def _proposal(state_raw, beats):
         target = root
         for part in path[:-1]:
             target = target[part]
-        target[path[-1]] = _proposed_value(value, beats)
-        paths.append(path)
+        proposal = _proposed_value(value, beats)
+        if proposal != value:
+            target[path[-1]] = proposal
+            paths.append(path)
     draft = "".join(gate._set_paths(head, root, paths)) + rest
     return gate._encode(draft), len(gate._state_header_problems(draft))
 
@@ -190,6 +176,9 @@ def migrate(project, log_dir, apply):
             raise ValueError("scene output, proposal or archive already exists; nothing was overwritten")
         if any((project / meta["session"]).resolve().parent == log_dir for meta in gate._pending_metas(project)):
             raise ValueError("this campaign has a pending review; settle it before migration")
+        if any((project / entry["session"]).resolve().parent == log_dir
+               for path in (project / gate.STRIKE_DIR).glob("*.json") if (entry := gate._stash_entry(path))):
+            raise ValueError("this campaign has a stashed struck draft; use rotate --repair before migration")
         originals = {path: path.read_bytes() for path in sources}
         parts, header, metrics = _plan(project, log_dir, originals)
         metrics.update(_verify(originals.values(), parts.values()))

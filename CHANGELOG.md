@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — rp 0.8.1
+
+- Continue a scene in another part when a soft review correction fills the current part. Apply the same beat-pointer rule in lint and ship and parse 12-hour clocks for scene boundaries.
+- Report blocked scene journal recovery with the affected path and recovery steps. Respect the umask for new files and retain existing modes.
+- Refuse migration with waiting struck drafts. Flag any historical condition or power entry that needs a Keeper-reviewed summary.
+
 ## Unreleased — rp 0.8.0
 
 - Store the campaign's current state in one bounded header. Body and power-method changes replace their prior values and carry a beat pointer.

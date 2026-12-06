@@ -1,4 +1,5 @@
 """Tests for schema'd run state, the ship step, the state block and per-day summaries (rp_gate.py)."""
+import datetime
 import importlib.util
 import io
 import json
@@ -821,9 +822,16 @@ class ReviewPassOneTests(unittest.TestCase):
         self.assertEqual(got["dropped"], [])
         workings = p.frontmatter(LEGACY)["run"]["workings"]
         self.assertEqual((workings['T18 "the tell"'], workings["C:\\dir"]), ("off", "off"))
-        self.assertEqual(rp_gate.refresh_state(p.root, LEGACY)["action"], "refreshed")
-        code, out, _err = run("state", "--refresh", "--project-dir", str(p.root))
+        class FixedDate(datetime.date):
+            @classmethod
+            def today(cls):
+                return cls(2026, 10, 26)
+
+        with mock.patch.object(rp_gate.datetime, "date", FixedDate):
+            self.assertEqual(rp_gate.refresh_state(p.root, LEGACY)["action"], "refreshed")
+            code, out, _err = run("state", "--refresh", "--project-dir", str(p.root))
         self.assertEqual((code, json.loads(out)["action"]), (0, "unchanged"))
+        self.assertIn("Day 196 (2026-10-26)", p.read(STATE_FILE))
 
     def test_a_name_that_cannot_be_written_is_refused_not_raised(self):  # m2
         p = Project(self, run=RUN_BLOCK.replace("    WARDING: off\n", '    WARDING: off\n    "tab\\there": on\n'))
