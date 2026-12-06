@@ -79,6 +79,16 @@ PyYAML is unavailable, inspection fails without writing, and installation
 refuses the imported mount with a dependency-and-remedy message. See
 [`docs/find-skills.md`](../../docs/find-skills.md) for the trust boundary.
 
+## Local skills
+
+Store private, authored skills under `${ASHA_HOME:-~/.asha}/local-skills/`.
+Each `<dir>/SKILL.md` declares `name: local-<dir>`. An unscoped install or
+`--only local` links the skill directory into every selected harness. Edits
+take effect through the link without lockfile or drift checks. The source root
+can be a Stow symlink. Install and doctor skip skills with mismatched names
+or links escaping the source root. Uninstall removes only the harness mounts.
+See [local skill setup](../../docs/find-skills.md#local-skills-you-author).
+
 ## Harness injection
 
 The dispatcher regenerates the same compact merge, then uses each harness's

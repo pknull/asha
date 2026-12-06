@@ -53,7 +53,7 @@ PY
 pi_install_skills() {
   local src_dir="$1" ns="$2" kind="$3" skill name
   [[ -d "$src_dir" ]] || return 0
-  validate_skill_source "$src_dir" "$kind"
+  validate_skill_source "$src_dir" "$kind" "$PI_HOME/skills"
   while IFS= read -r skill; do
     [[ -f "$skill/SKILL.md" ]] || continue
     if [[ "$kind" == imported ]]; then
@@ -62,7 +62,7 @@ pi_install_skills() {
       mklink_imported_skill "$skill" "$ASHA_IMPORTED_SKILL_ADAPTER" "$PI_HOME/skills/$name" pi-skill
     else
       name="$(plugin_skill_destination_name "$skill" "$ns")" || continue
-      mklink "$skill" "$PI_HOME/skills/$name" pi-skill
+      mklink "$skill" "$PI_HOME/skills/$name" pi-skill "$kind"
     fi
   done < <(skill_dirs_from_source "$src_dir" "$kind")
 }
@@ -77,7 +77,7 @@ pi_install() {
     [[ -n "$src" ]] || continue
     say "== [pi] $label skills (ns=$ns) =="
     pi_install_skills "$src" "$ns" "$kind"
-  done < <(selected_imported_skill_sources)
+  done < <(selected_user_skill_sources)
   while read -r plugin; do
     [[ -n "$plugin" ]] || continue
     ns="$(ns_for "$plugin")"

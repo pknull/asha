@@ -110,7 +110,7 @@ opencode_check_version() {
 opencode_install_skills() {
   local src_dir="$1" ns="$2" kind="${3:-plugin}" skill dest_name
   [[ -d "$src_dir" ]] || return 0
-  validate_skill_source "$src_dir" "$kind"
+  validate_skill_source "$src_dir" "$kind" "$OPENCODE_SKILLS_DIR"
   while IFS= read -r skill; do
     [[ -n "$skill" ]] || continue
     [[ -f "$skill/SKILL.md" ]] || continue
@@ -128,7 +128,7 @@ opencode_install_skills() {
       echo "WARN: invalid OpenCode skill name '$dest_name' in $skill/SKILL.md; skipping" >&2
       continue
     fi
-    mklink "${skill%/}" "$OPENCODE_SKILLS_DIR/$dest_name" "opencode-skill"
+    mklink "${skill%/}" "$OPENCODE_SKILLS_DIR/$dest_name" "opencode-skill" "$kind"
   done < <(skill_dirs_from_source "$src_dir" "$kind")
 }
 
@@ -409,7 +409,7 @@ opencode_install() {
     say ""
     say "== [opencode] $label skills  (ns=$ns) =="
     opencode_install_skills "$src_dir" "$ns" "$kind"
-  done < <(selected_imported_skill_sources)
+  done < <(selected_user_skill_sources)
   while read -r plugin_dir; do
     [[ -n "$plugin_dir" ]] || continue
     [[ -d "$PLUGINS_DIR/$plugin_dir" ]] || { echo "WARN: not a plugin dir: $plugin_dir" >&2; continue; }

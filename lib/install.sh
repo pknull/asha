@@ -119,16 +119,25 @@ PY
 # and directories are never deleted, including under --force. A real directory
 # may be replaced under --force only when the target harness manifest proves it
 # contains an Asha-generated artifact.
-# Args: SOURCE DEST KIND
+# Args: SOURCE DEST KIND [SKILL_SOURCE_KIND]
 mklink() {
-  local src="$1" dest="$2" kind="$3"
-  local abs_src
-  abs_src="$(resolve_path "$src" 2>/dev/null || true)"
-  [[ -n "$abs_src" ]] || abs_src="$src"
+  local src="$1" dest="$2" kind="$3" source_kind="${4:-plugin}"
+  local abs_src existing
+  if [[ "$source_kind" == local ]]; then
+    # Preserve the configured root so uninstall can still identify this
+    # link after the source directory is unstowed.
+    abs_src="$src"
+  else
+    abs_src="$(resolve_path "$src" 2>/dev/null || true)"
+    [[ -n "$abs_src" ]] || abs_src="$src"
+  fi
 
   if [[ -L "$dest" ]]; then
-    local existing
-    existing="$(resolve_path "$dest" 2>/dev/null || true)"
+    if [[ "$source_kind" == local ]]; then
+      existing="$(readlink "$dest" 2>/dev/null || true)"
+    else
+      existing="$(resolve_path "$dest" 2>/dev/null || true)"
+    fi
     if [[ "$existing" == "$abs_src" ]]; then
       log "ok (already linked): $dest"
       return 0
@@ -173,9 +182,9 @@ selected_plugins() {
     IFS=',' read -ra arr <<<"$ONLY"
     local item
     for item in "${arr[@]}"; do
-      # `imported` is the user skill source namespace, not a repository plugin.
-      # It is enumerated by selected_imported_skill_sources() below.
-      [[ "$item" == imported ]] || printf '%s\n' "$item"
+      # The user skill sources are enumerated by selected_user_skill_sources().
+      case "$item" in imported|local) continue ;; esac
+      printf '%s\n' "$item"
     done
   else
     all_plugin_dirs
@@ -283,6 +292,9 @@ prune_retired_asha_symlinks() {
       if [[ $owned -eq 0 && -n "$abs_market_root" ]]; then
         case "$target" in "$abs_market_root"/plugins/*) owned=1 ;; esac
       fi
+      if [[ $owned -eq 0 ]] && local_skill_mount_owned "$link" "$raw"; then
+        owned=1
+      fi
       if [[ $owned -eq 0 && -n "$abs_imported_root" ]]; then
         case "$raw" in "$abs_imported_root"/*) owned=1 ;; esac
       fi
@@ -316,7 +328,7 @@ Bin:
   --default <claude|codex|copilot|opencode|pi> default harness for bare `asha` (persisted to ~/.asha/config.json)
 
 Other:
-  --only ns1,ns2   limit to named plugin dirs
+  --only ns1,ns2   limit to named plugins or user skill sources (imported, local)
   --with-canary    include opt-in installer canary plugins
   --dry-run        print the action plan only; no writes
   --force          replace mismatched symlinks

@@ -26,6 +26,8 @@ MARKET_ROOT="${MARKET_ROOT:-$(dirname "$__ASHA_LIB_DIR")}"
 
 # shellcheck source=lib/portable.sh
 source "$MARKET_ROOT/lib/portable.sh"
+# shellcheck source=lib/imported-skills.sh
+source "$MARKET_ROOT/lib/imported-skills.sh"
 ABS_MARKET_ROOT="$(resolve_path "$MARKET_ROOT")"
 ASHA_IMPORTED_SKILLS_ROOT="${ASHA_HOME:-$HOME/.asha}/skills"
 ABS_ASHA_IMPORTED_SKILLS_ROOT="$(resolve_path "$ASHA_IMPORTED_SKILLS_ROOT" 2>/dev/null || true)"
@@ -58,7 +60,7 @@ ns_for() {
 }
 
 # Remove symlinks under $1 whose realpath starts with $ABS_MARKET_ROOT or the
-# Asha-managed imported skill store. Echoes count to stdout (everything else to
+# user skill stores. Echoes count to stdout (everything else to
 # stderr). Harness directories only: the bin shims have their own ownership
 # rules in asha_uninstall_main.
 remove_symlinks_under() {
@@ -66,6 +68,19 @@ remove_symlinks_under() {
   [[ -d "$dir" ]] || { echo "0"; return 0; }
 
   while IFS= read -r -d '' link; do
+    local raw
+    raw="$(readlink "$link" 2>/dev/null || true)"
+    if local_skill_mount_owned "$link" "$raw"; then
+      if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        info "  RM  $link (-> $raw)"
+      else
+        rm -f "$link"
+        log "removed: $link"
+      fi
+      count=$((count+1))
+      continue
+    fi
+
     # Broken symlink (referent missing). GNU `readlink -f` returns the missing
     # FINAL-component path (non-empty) here, so resolve_path can't flag it as
     # dangling — check existence directly. Only a link whose stored target lies
@@ -74,8 +89,6 @@ remove_symlinks_under() {
     # not ownership here: only bin shims are relative, and this sweep no longer
     # runs over bin (#10).
     if [[ ! -e "$link" ]]; then
-      local raw
-      raw="$(readlink "$link" 2>/dev/null || true)"
       local owned_broken=0
       case "$raw" in
         "$ABS_MARKET_ROOT"|"$ABS_MARKET_ROOT"/*|"$MARKET_ROOT"|"$MARKET_ROOT"/*|"$ASHA_IMPORTED_SKILLS_ROOT"/*)

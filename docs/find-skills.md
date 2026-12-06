@@ -1,11 +1,11 @@
 ---
-title: "Third-party Agent Skill discovery and import"
-description: "Discovering third-party Agent Skills, inspecting their pinned upstream bytes and importing Keeper-approved ones into Asha's user skill store"
+title: "Third-party imports and local Agent Skills"
+description: "Discover and inspect pinned upstream skills, import approved candidates, and mount private skills you author"
 type: guide
 status: stable
 ---
 
-# Third-party Agent Skill discovery and import
+# Third-party imports and local Agent Skills
 
 `find-skills` fills one narrow gap: discover a reusable Agent Skill, inspect its
 pinned upstream bytes, and copy a Keeper-approved candidate into Asha's
@@ -44,6 +44,25 @@ The `imported-` prefix leaves 55 characters for the upstream name under the
 Agent Skills 64-character name cap. The installer deterministically accepts
 names through that limit and refuses longer derived mount names before writing
 an adapter or harness link; it never emits an over-limit mounted skill.
+
+## Local skills you author
+
+Keep each private skill at `${ASHA_HOME:-~/.asha}/local-skills/<dir>/SKILL.md`.
+Set the frontmatter `name` to `local-<dir>`. Use lowercase letters, digits and
+single hyphens in `<dir>` and keep the full name within 64 characters.
+
+Unscoped installs and installs with `--only local` mount these directories
+directly on all supported harnesses. You can combine sources with
+`--only local,imported`. The `local-skills/` root may be a Stow symlink. A
+skill with a link that resolves outside that root, or a missing or mismatched
+name, is skipped with a warning. `asha doctor` counts the eligible local
+skills and shows the same warnings.
+
+Local skills have no lockfile or content drift check. Edit them in place.
+Reinstall removes mounts whose sources are no longer eligible. Uninstall
+removes the harness links and preserves the source. If your Asha
+home is an OKF bundle, add `local-skills/` to its `.okfignore` to keep the
+skills and their support files out of the bundle's concept indexes.
 
 ## Trust boundaries
 

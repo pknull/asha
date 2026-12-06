@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
 # source-scoped library: no set flags or execution at file scope
-# lib/imported-skills.sh — imported skill enumeration and mount adapters.
+# lib/imported-skills.sh — skill source enumeration and imported mount adapters.
 #
 # Sourced by lib/install.sh after MARKET_ROOT and portable helpers are available.
 # The functions intentionally reuse the install engine's die/log/say/ensure_dir/
 # mklink helpers and the harnesses' existing source enumeration machinery.
 
-# Print the one valid destination name for a repository plugin skill.
-# Repository skill identity is deliberately fail-closed: the declared name
-# must be exactly <namespace>-<source-directory>. Imported skills do not use
-# this helper because their portable imported-<name> adapter is derived below.
+# Repository and local skills declare their mount name. Imports derive it
+# separately because their upstream frontmatter stays intact.
 plugin_skill_destination_name() {
-  local skill_dir="${1%/}" namespace="$2" skill_md expected declared
+  local skill_dir="${1%/}" namespace="$2" skill_md expected declared label="plugin skill"
   skill_md="$skill_dir/SKILL.md"
-  expected="${namespace}-$(basename "$skill_dir")"
+  expected="${namespace}-${skill_dir##*/}"
+  if [[ "$namespace" == local ]]; then
+    label="local skill"
+    if [[ ! "$expected" =~ ^local-[a-z0-9]+(-[a-z0-9]+)*$ || ${#expected} -gt 64 ]]; then
+      echo "WARN: invalid local skill mount name '$expected': $skill_md; skipping" >&2
+      return 1
+    fi
+  fi
   declared="$(python3 - "$skill_md" <<'PY'
 import re
 import sys
 
 try:
     text = open(sys.argv[1], encoding="utf-8").read()
-except OSError:
+except (OSError, UnicodeError):
     raise SystemExit(0) from None
 if not text.startswith("---\n"):
     raise SystemExit(0)
@@ -37,11 +42,11 @@ print(value)
 PY
 )"
   if [[ -z "$declared" ]]; then
-    echo "WARN: plugin skill missing declared name '$expected': $skill_md; skipping" >&2
+    echo "WARN: $label missing declared name '$expected': $skill_md; skipping" >&2
     return 1
   fi
   if [[ "$declared" != "$expected" ]]; then
-    echo "WARN: plugin skill name '$declared' must equal '$expected': $skill_md; skipping" >&2
+    echo "WARN: $label name '$declared' must equal '$expected': $skill_md; skipping" >&2
     return 1
   fi
   printf '%s\n' "$declared"
@@ -54,28 +59,65 @@ asha_imported_skills_root() {
   printf '%s/skills\n' "${ASHA_HOME:-$HOME/.asha}"
 }
 
-_asha_imported_skills_selected() {
+asha_local_skills_root() {
+  local asha_home="${ASHA_HOME:-$HOME/.asha}"
+  [[ "$asha_home" == /* ]] || asha_home="$PWD/$asha_home"
+  printf '%s/local-skills\n' "${asha_home%/}"
+}
+
+_asha_skill_source_selected() {
   [[ -z "${ONLY:-}" ]] && return 0
   local item
   local -a _asha_only_items
   IFS=',' read -ra _asha_only_items <<<"$ONLY"
   for item in "${_asha_only_items[@]}"; do
-    [[ "$item" == imported ]] && return 0
+    [[ "$item" == "$1" ]] && return 0
   done
   return 1
 }
 
-# Emit the additional selected user skill source as tab-separated:
-#   source-root  namespace  kind  label
-# Repository plugins keep their existing per-plugin install order; the user
-# source enters that same harness skill installer under the `imported` kind.
-selected_imported_skill_sources() {
-  local imported_root
-  if _asha_imported_skills_selected; then
-    imported_root="$(asha_imported_skills_root)"
-    [[ -d "$imported_root" ]] \
-      && printf '%s\t%s\t%s\t%s\n' "$imported_root" imported imported imported
-  fi
+# Emit selected user skill sources as tab-separated root, namespace, kind and
+# label. Harness adapters use the same skill installer for all sources.
+selected_user_skill_sources() {
+  local kind root
+  for kind in imported local; do
+    _asha_skill_source_selected "$kind" || continue
+    root="$(asha_${kind}_skills_root)"
+    [[ -d "$root" ]] || continue
+    printf '%s\t%s\t%s\t%s\n' "$root" "$kind" "$kind" "$kind"
+  done
+}
+
+# Preserve ownership if the user unstows the root. Require the mount name and
+# the exact stored source path to match.
+local_skill_mount_owned() {
+  local target="$2" name="${1##*/}"
+  [[ "$name" =~ ^local-[a-z0-9]+(-[a-z0-9]+)*$ ]] || return 1
+  [[ "$target" == "$(asha_local_skills_root)/${name#local-}" ]]
+}
+
+# Follow the configured source root (e.g. Stow), then resolve each entry before
+# descending. Track visited directories so in-root aliases cannot loop.
+_local_skill_links_stay_in_root() {
+  python3 - "$1" "$2" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1]).resolve()
+pending = [Path(sys.argv[2])]
+visited = set()
+while pending:
+    path = pending.pop()
+    try:
+        target = path.resolve()
+        if not target.is_relative_to(root):
+            raise SystemExit(f"WARN: local skill path {path} points outside {root}; skipping")
+        if target not in visited and target.is_dir():
+            visited.add(target)
+            pending.extend(target.iterdir())
+    except (OSError, RuntimeError) as exc:
+        raise SystemExit(f"WARN: cannot inspect local skill path {path}: {exc}; skipping") from None
+PY
 }
 
 # Enumerate skill directories within one selected source. The repository is
@@ -84,6 +126,15 @@ selected_imported_skill_sources() {
 # executable harness surface merely because it exists under ~/.asha/skills.
 skill_dirs_from_source() {
   local src_dir="$1" kind="$2" skill name lock
+  if [[ "$kind" == local ]]; then
+    for skill in "$src_dir"/*; do
+      [[ -d "$skill" || -L "$skill" ]] || continue
+      _local_skill_links_stay_in_root "$src_dir" "$skill" || continue
+      [[ -f "$skill/SKILL.md" ]] || continue
+      printf '%s\n' "$skill"
+    done
+    return 0
+  fi
   if [[ "$kind" != imported ]]; then
     for skill in "$src_dir"/*/; do
       [[ -d "$skill" ]] || continue
@@ -102,9 +153,14 @@ skill_dirs_from_source() {
 
 # Validate an imported source in the harness process (not inside process
 # substitution), so a malformed lock or missing recorded directory fails that
-# harness loudly instead of being mistaken for an empty source.
+# harness loudly instead of being mistaken for an empty source. Retire local
+# mounts whose sources no longer pass the same checks as new mounts.
 validate_skill_source() {
   local src_dir="$1" kind="$2" skill name lock drift_rc=0
+  if [[ "$kind" == local ]]; then
+    _prune_invalid_local_skill_mounts "$src_dir" "$3"
+    return $?
+  fi
   [[ "$kind" == imported ]] || return 0
   ASHA_IMPORTED_SKILLS_DRIFTED=0
   lock="$src_dir/imported.lock.json"
@@ -163,6 +219,29 @@ PY
     4) die "imported skill drift probe failed: $src_dir" 4 ;;
     *) die "imported skill drift probe exited unexpectedly: $src_dir" 4 ;;
   esac
+}
+
+# Local links already installed stay live as the user edits their source.
+# On reinstall, remove an owned link if that source is no longer eligible.
+# Enumeration below the caller prints any validation warnings.
+_prune_invalid_local_skill_mounts() {
+  local root="$1" mounts="$2" link target
+  for link in "$mounts"/local-*; do
+    [[ -L "$link" ]] || continue
+    target="$(readlink "$link")" || continue
+    local_skill_mount_owned "$link" "$target" || continue
+    if _local_skill_links_stay_in_root "$root" "$target" 2>/dev/null \
+        && [[ -f "$target/SKILL.md" ]] \
+        && plugin_skill_destination_name "$target" local >/dev/null 2>&1; then
+      continue
+    fi
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+      say "  RM [retired-link]  $link -> $target"
+    else
+      rm -f "$link" || return $?
+      log "removed invalid local skill mount: $link -> $target"
+    fi
+  done
 }
 
 # Build one harness-neutral mount adapter for an imported skill. The canonical

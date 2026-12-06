@@ -96,7 +96,7 @@ codex_install_skills() {
     return 0
   fi
   [[ -d "$src_dir" ]] || return 0
-  validate_skill_source "$src_dir" "$kind" || return $?
+  validate_skill_source "$src_dir" "$kind" "$CODEX_SKILLS_DIR" || return $?
 
   local skill
   while IFS= read -r skill; do
@@ -116,7 +116,7 @@ codex_install_skills() {
       continue
     fi
 
-    mklink "${skill%/}" "$CODEX_SKILLS_DIR/${dest_name}" "codex-skill" || return $?
+    mklink "${skill%/}" "$CODEX_SKILLS_DIR/${dest_name}" "codex-skill" "$kind" || return $?
   done < <(skill_dirs_from_source "$src_dir" "$kind")
 }
 
@@ -832,7 +832,7 @@ PYEOF
     say ""
     say "== [codex] $label skills  (ns=$ns) =="
     codex_install_skills "$src_dir" "$ns" "$kind" "$label" || return $?
-  done < <(selected_imported_skill_sources)
+  done < <(selected_user_skill_sources)
 
   while read -r plugin_dir; do
     [[ -n "$plugin_dir" ]] || continue

@@ -62,7 +62,7 @@ claude_backup_settings_once() {
 claude_install_skills() {
   local src_dir="$1" ns="$2" kind="${3:-plugin}"
   [[ -d "$src_dir" ]] || return 0
-  validate_skill_source "$src_dir" "$kind"
+  validate_skill_source "$src_dir" "$kind" "$CLAUDE_HOME/skills"
 
   local skill
   while IFS= read -r skill; do
@@ -80,7 +80,7 @@ claude_install_skills() {
     if ! dest_name="$(plugin_skill_destination_name "$source" "$ns")"; then
       continue
     fi
-    mklink "$source" "$CLAUDE_HOME/skills/$dest_name" "skill-dir"
+    mklink "$source" "$CLAUDE_HOME/skills/$dest_name" "skill-dir" "$kind"
   done < <(skill_dirs_from_source "$src_dir" "$kind")
 }
 
@@ -140,7 +140,7 @@ claude_install() {
     say ""
     say "== [claude] $label skills  (ns=$ns) =="
     claude_install_skills "$src_dir" "$ns" "$kind"
-  done < <(selected_imported_skill_sources)
+  done < <(selected_user_skill_sources)
 
   while read -r plugin_dir; do
     [[ -n "$plugin_dir" ]] || continue

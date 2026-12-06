@@ -9,7 +9,7 @@ okf_version: "0.2"
 - [Asha Control: Rooms, state and retired initiative evidence](./control.md): The retained Room surface, Control's doctor, the cockpit, Control's state layout, and the read-only evidence of the retired initiative engine
 - [Copilot-Native Plugin Distribution](./distribution-copilot.md): Packaging asha's plugins for GitHub Copilot CLI's native plugin system for org-scale rollout, additive to the personal symlink install
 - [Process and capability brokerage](./evidence-backed-brokerage.md): The opt-in advisory broker surfaces: process routing and capability matching with harness support, approvals and fallback
-- [Third-party Agent Skill discovery and import](./find-skills.md): Discovering third-party Agent Skills, inspecting their pinned upstream bytes and importing Keeper-approved ones into Asha's user skill store
+- [Third-party imports and local Agent Skills](./find-skills.md): Discover and inspect pinned upstream skills, import approved candidates, and mount private skills you author
 - [Harness Enforcement and Memory Delivery](./harness-enforcement.md): The per-capability matrix of what each harness enforces, how primitives mount, live-test findings and caveats; the single source of truth for enforcement status
 - [Managed sessions](./managed-sessions.md): The structured session backend: how session owners start, admission, structured utilities and their delivery semantics
 - [Memory System v2](./memory-architecture.md): Memory v2: the authority order, deliberate publication versus bounded crash recovery, planes and workspace visibility

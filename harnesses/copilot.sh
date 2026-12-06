@@ -74,7 +74,7 @@ copilot_install_skills() {
     return 0
   fi
   [[ -d "$src_dir" ]] || return 0
-  validate_skill_source "$src_dir" "$kind"
+  validate_skill_source "$src_dir" "$kind" "$COPILOT_SKILLS_DIR"
 
   local skill
   while IFS= read -r skill; do
@@ -94,7 +94,7 @@ copilot_install_skills() {
       continue
     fi
 
-    mklink "${skill%/}" "$COPILOT_SKILLS_DIR/${dest_name}" "copilot-skill"
+    mklink "${skill%/}" "$COPILOT_SKILLS_DIR/${dest_name}" "copilot-skill" "$kind"
   done < <(skill_dirs_from_source "$src_dir" "$kind")
 }
 
@@ -347,7 +347,7 @@ copilot_install() {
     say ""
     say "== [copilot] $label skills  (ns=$ns) =="
     copilot_install_skills "$src_dir" "$ns" "$kind" "$label"
-  done < <(selected_imported_skill_sources)
+  done < <(selected_user_skill_sources)
 
   while read -r plugin_dir; do
     [[ -n "$plugin_dir" ]] || continue

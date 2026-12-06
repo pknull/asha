@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — private local skill source
+
+- Install privately authored skills from `${ASHA_HOME:-~/.asha}/local-skills/`
+  as `local-<dir>` on all five harnesses. Unscoped installs and `--only local`
+  select the source. Doctor counts eligible skills and warns about mismatched
+  names and links escaping the source root. Local edits need no lockfile or
+  drift check, and uninstall preserves the source files.
+
 ## Unreleased — code 1.9.0: jj workspace skill
 
 - New skill `code-jj-workspace` for creating and using an in-project jj

@@ -28,6 +28,8 @@ unset __eng_src __eng_dir
 MARKET_ROOT="${MARKET_ROOT:-$(dirname "$__ASHA_LIB_DIR")}"
 # shellcheck source=../harnesses/registry.sh
 source "$MARKET_ROOT/harnesses/registry.sh"
+# shellcheck source=lib/imported-skills.sh
+source "$MARKET_ROOT/lib/imported-skills.sh"
 
 asha_doctor_main() {
   local target="all" fix=0 with_canary=0
@@ -75,6 +77,7 @@ EOF
   _asha_doctor_workspace_section "$target" || ws_rc=$?
   local imported_rc=0
   _asha_doctor_imported_skills_section || imported_rc=$?
+  _asha_doctor_local_skills_section
   _asha_doctor_session_profile_section "$target"
   local daemon_rc=0
   _asha_doctor_codex_daemon_section "$target" || daemon_rc=$?
@@ -216,6 +219,21 @@ _asha_doctor_imported_skills_section() {
   echo ""
   echo "── Imported skills ──"
   python3 "$tool" status --asha-home "$asha_home"
+}
+
+# Local skills have no content drift policy. Report the same eligible set as
+# install without writing mounts or hashing user content.
+_asha_doctor_local_skills_section() {
+  local store skill count=0
+  store="$(asha_local_skills_root)"
+  echo ""
+  echo "── Local skills ──"
+  while IFS= read -r skill; do
+    if plugin_skill_destination_name "$skill" local >/dev/null; then
+      count=$((count+1))
+    fi
+  done < <(skill_dirs_from_source "$store" local)
+  echo "INFO  $count local skill(s) available at $store"
 }
 
 # Workspace v1 (issue #35): report workspace state from CWD. No workspace is
