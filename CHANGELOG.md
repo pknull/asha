@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — code 1.10.0
+
+- Add `code-plantuml` for diagram authoring from descriptions and code, with
+  syntax references loaded by diagram type. Its local Python CLI discovers and
+  installs PlantUML, renders PNG or SVG in batches, and validates or replaces
+  PlantUML in Markdown.
+
 ## Unreleased — session 3.11.0: on-demand Control skill references
 
 - `session-operate-control` keeps everyday chair operations in `SKILL.md` and
