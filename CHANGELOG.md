@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — session 3.10.0: tool-access order for skills
+
+- `session-skill-creator` gains `references/tool-access.md`, read when a
+  skill reaches a system outside the working tree. Routes go built-in or MCP,
+  then CLI, then API. A CLI route checks for its tool without network access,
+  installs by preference (the project's pin, a current package manager, else
+  the official release verified against its published SHA-256 into a
+  user-level location) and never pipes a script into a shell. Secrets come
+  from the `asha` wrapper's environment, are named in the skill's
+  description, and are never pasted, logged or passed as arguments.
+
 ## Unreleased — admin 0.7.0, write 1.15.0, asha 3.2.0
 
 - `admin-email-templates` provides reusable email responses for triage and

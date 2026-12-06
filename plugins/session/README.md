@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.9.0
+**Version**: 3.10.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -170,6 +170,13 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.10.0
+
+The skill creator carries the tool-access order: a skill that reaches an
+outside system uses a built-in or MCP route first, then a CLI it checks and
+installs by a stated preference with checksums verified, then the official
+API; secrets come only from the `asha` wrapper's environment.
 
 ### 3.9.0
 

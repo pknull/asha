@@ -138,6 +138,8 @@ Example: When building a `big-query` skill to handle queries like "How many user
 
 To establish the skill's contents, analyze each concrete example to create a list of the reusable resources to include: scripts, references, and assets.
 
+When the skill reaches a system outside the working tree (a service, an account, a binary the harness does not ship), read `references/tool-access.md` and plan its route: built-in or MCP first, then a CLI it can install, then the official API, with secrets from the `asha` wrapper.
+
 ### Step 3: Initializing the Skill
 
 At this point, it is time to actually create the skill.
