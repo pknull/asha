@@ -1,0 +1,11 @@
+[Unit]
+Description=Asha local search index
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /absolute/path/to/asha/plugins/search/tools/search.py watch
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — search 0.1.0, okf 0.4.2
+
+- Add a single-writer inotify daemon and read-only SQLite FTS5 search for RP
+  scene parts and OKF concepts, with JSON query, status and offline rebuild.
+- Expose structured OKF link resolutions and original link targets for indexing.
+
 ## Unreleased — rp 0.8.1
 
 - Continue a scene in another part when a soft review correction fills the current part. Apply the same beat-pointer rule in lint and ship and parse 12-hour clocks for scene boundaries.

@@ -101,7 +101,7 @@ class Resolver:
         candidate = (self.root / part.lstrip("/")) if part.startswith("/") else (source.parent / part)
         try:
             resolved = candidate.resolve()
-        except OSError:
+        except (OSError, RuntimeError):  # older pathlib raises RuntimeError for symlink loops
             return None, f"unresolvable link '{target}'"
         found = self.by_resolved.get(resolved)
         if found is None:
@@ -126,7 +126,7 @@ class Resolver:
                 # A path relative to the source note, as Obsidian also accepts.
                 try:
                     found = self.by_resolved.get((source.parent / (name + ".md")).resolve())
-                except OSError:
+                except (OSError, RuntimeError):
                     found = None
             if found is None:
                 # Obsidian's shortest-path form: any unique path suffix.
@@ -161,22 +161,26 @@ class Resolver:
         """Resolved targets of every intra-bundle link in text, and the problems."""
         targets: set[Path] = set()
         problems: list[str] = []
-        for raw in extract_links(text):
-            if is_external(raw) or raw.startswith("#"):
-                continue
-            found, problem = self._standard(raw, source)
+        for _target, found, problem in self.link_entries(source, text):
             if found is not None:
                 targets.add(found)
             elif problem:
                 problems.append(problem)
+        return targets, problems
+
+    def link_entries(self, source: Path, text: str):
+        """Yield the original target, resolved path and diagnostic for each note link."""
+        for raw in extract_links(text):
+            if is_external(raw) or raw.startswith("#"):
+                continue
+            found, problem = self._standard(raw, source)
+            if found is not None or problem:
+                yield raw, found, problem
         if self.grammar == "obsidian":
             for target, _embed in wikilinks(text):
                 found, problem = self._wiki(target, source)
-                if found is not None:
-                    targets.add(found)
-                elif problem:
-                    problems.append(problem)
-        return targets, problems
+                if found is not None or problem:
+                    yield target, found, problem
 
 
 def _extension_problems(text: str) -> list[str]:

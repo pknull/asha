@@ -1,6 +1,6 @@
 # OKF
 
-**Version**: 0.4.1
+**Version**: 0.4.2
 
 Asha's layer for the Open Knowledge Format (OKF): pinned upstream tooling, a
 dependency-free indexer and log writer, a gate that refuses a validator pass it
