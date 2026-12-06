@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — session 3.11.0: on-demand Control skill references
+
+- `session-operate-control` keeps everyday chair operations in `SKILL.md` and
+  links to topic references for usage limits, Pi and Copilot workers, recovery,
+  close and handoff, Rooms and history, and worker reporting and guidance.
+
 ## Unreleased — session 3.10.0: tool-access order for skills
 
 - `session-skill-creator` gains `references/tool-access.md`, read when a

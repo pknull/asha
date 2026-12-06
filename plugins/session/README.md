@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.10.0
+**Version**: 3.11.0
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -170,6 +170,13 @@ for the repository; workspace state answers what coordinates the repositories.
   checks required by `AGENTS.md`.
 
 ## Version history
+
+### 3.11.0
+
+`session-operate-control` keeps launch, inspection, messaging and permission
+decisions in its main file. Read the linked references when handling usage
+limits, Pi or Copilot workers, recovery, close and handoff, Room history, or
+worker reporting and guidance.
 
 ### 3.10.0
 

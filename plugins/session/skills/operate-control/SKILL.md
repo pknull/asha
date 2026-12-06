@@ -22,6 +22,8 @@ that no unmanaged harness exists. Resolve a project through
 `asha control projects --match NAME --json`, or its known canonical path. Ask
 once for ambiguous projects; ordinary sessions do not require jj.
 
+**Read who is out before you launch** with `asha control session availability --json`. If `stated_reset_ahead` is non-null, read the [availability rules](references/usage-limits.md#read-who-is-out-before-you-launch).
+
 ```bash
 asha control session launch --project PROJECT --prompt ASSIGNMENT --harness claude --json
 asha control session launch --project PROJECT --prompt TOPIC --harness codex --profile room --json
@@ -31,7 +33,7 @@ asha control session launch --project PROJECT --prompt ASSIGNMENT --harness clau
 With no `--transport`, a worker on Claude or Codex runs **structured**: no
 pane, and its events, questions and result arrive on its row. A Room, and a
 worker on Copilot, OpenCode or Pi, runs in a terminal pane; a Copilot worker is
-one unattended prompt-mode run under a credit cap (see the fallback section).
+one unattended prompt-mode run under a credit cap.
 Pass `--transport terminal` when the Keeper wants to watch or steer a job
 himself. A structured turn is cancelled after 1,800 seconds of work; for a long
 build or test run add `--turn-timeout SECONDS` (60 to 43200). A structured job cannot be steered
@@ -79,200 +81,14 @@ skill discovery. **Room** is an interactive Asha project conversation and
 always has a pane. Structured execution supports Claude and Codex, and Pi
 only when you pass `--harness pi --transport structured` (pi-acp, the local
 default model only, no `--model` or `--effort`; docs/session-hub.md,
-"Structured Pi"); the backend owner exits between turns, and a finished
-structured job leaves the default list once no helper it started runs. Its
-result remains available with `list --all` and `show ID`. A denied call alone
-does not fail a structured Claude job, and Control does not judge whether a
-worker's report is correct: when a row notes `N calls denied` (`denied` in
-`show --json`, latest turn), read the result for what was left undone. A
-structured Pi turn in which Asha's guard denied a tool call ends failed:
-`recovery.category` is `provider`, not a usage limit, and the reason names the
-rule (`BLOCKED by Asha policy [RULE]`).
+"Structured Pi"). A finished structured job leaves the default list once no
+helper it started runs. Its result remains available with `list --all` and
+`show ID`. Retain the returned ID.
 
-Worker launch, resume and send automatically select compatible active learnings
-when no `--learning` is supplied: project scope, harness scope, source-session
-evidence count descending, then rule ID; at most three rules and 3 KiB.
-Repeated `--learning ID` selects explicitly; `--no-learning` supplies none.
-Rooms retain their existing context. Supply does not establish use or benefit.
-
-Retain the returned ID. For a lost-response launch retry, reuse
-`--session-id UUID` and the original arguments. Never create a replacement
-conversation just to deliver an answer. An interrupted launch is retained for
-inspection; an error does not prove that no process ran.
-
-## Fall back when Claude or Codex is out of usage
-
-The Keeper's rule (2026-11-30, Copilot added 2026-12-01): try, then fall back.
-Launch each assignment on the harness you would normally choose. When a Claude
-or Codex job fails on a usage limit, relaunch the assignment on the other of
-the two; if that one fails on a usage limit too, relaunch it on Copilot as an
-unattended worker (`--harness copilot --model claude-sonnet-5.5 --max-credits
-N`, the cap stated); if Copilot fails on a usage limit too, relaunch it on Pi
-as a structured job (`--harness pi --transport structured`, no `--model`, so
-Pi's local default applies). This is the only case in which you move a job to
-another harness on your own. On the other harness keep to the table: with Claude out, a build goes to codex
-`gpt-6.2-sol` and a review stays on `gpt-6-astra`; with Codex out, a build goes
-to claude `claude-sonnet-5-5` and a review to a fresh `claude-opus-5-5` session,
-reported as reduced assurance because builder and reviewer share a vendor.
-High-consequence work waits for the Keeper when both are out.
-
-**Recognise the limit from a typed record, never from prose.**
-
-- A structured row: `session wait` returns `failed` and `session show ID
-  --json` carries `recovery.category: "quota"`. Control writes that category
-  only from a typed rejection with reason `rate_limit`
-  (`lib/control/provider_recovery.py`): from Claude a rejected
-  `rate_limit_event`, an assistant `rate_limit` error or API status 429; from
-  Codex `usageLimitExceeded`, `rateLimitExceeded` or HTTP 429.
-  `recovery.retry_not_before` is the reset the provider stated: Claude's
-  `rate_limit_event`, or for Codex the latest reset of an
-  `account/rateLimits/updated` window that was fully used in that turn. It is
-  `null` when neither arrived. A structured Pi row gets `quota` from HTTP 429
-  in Pi's own session record, with a reset only where the error body stated
-  one.
-- A terminal Claude row: `activity` reads `failed` and
-  `native_failure.error` is `rate_limit` (Claude's `StopFailure` hook, live
-  once the Keeper reinstalls Claude). It states no reset time.
-- A Copilot worker row, once its run has exited: `activity` reads `failed`
-  and `failure.category` is `quota`. Control writes it only from a typed
-  `session.error` with `errorType: "rate_limit"` in Copilot's own session
-  record (`lib/control/copilot_record.py`). It states no reset time.
-- Any other category or error (`billing`, `authentication`,
-  `native-budget`, `provider`, `transport`, `cancelled`; a terminal
-  `model_not_found`, `overloaded` or `server_error`) is not a usage limit: tell
-  the Keeper instead of falling back. For a Copilot worker that includes
-  `billing` (its premium allowance is used up, HTTP 402) and `native-budget`
-  (`budget-exhausted`: it reached its own credit cap). Codex, OpenCode and Pi
-  terminal rows record no provider status.
-
-**Read who is out before you launch.**
-
-```bash
-asha control session availability --json
-asha control session availability --live --json
-```
-
-Per harness (Claude, Codex) it gives `quota_failure`, the newest recorded
-usage-limit failure (`retry_not_before`, `reset_source`, age, session; a
-terminal fact also says whether it is still `current`); `stated_reset_ahead`,
-the latest reset a provider stated that is still ahead, even when a newer
-failure stated none; and `warning`, the newest standing usage warning.
-`--live` adds one Codex account read (`ordinary_usage_allowed` and each
-window's reset, no model call). These are facts with their age and
-provenance; it never says which harness to use. A row's `provider_warning` is
-Claude's "approaching the limit" with its reset: a warning is not a failure
-and never a reason to skip a harness.
-
-Keep no "out" state between assignments. An earlier usage-limit failure does
-not stop you trying that harness for the next assignment: try it, and fall
-back only if that launch fails on a usage limit itself. The one exception is a
-reset time the provider stated: while `availability` shows a
-`stated_reset_ahead` for a harness, skip that harness, Claude or Codex, until
-its `retry_not_before`, and start with the other. A failure that stated no
-reset, which includes every terminal `StopFailure`, skips nothing. A live
-Codex read does not skip Codex by itself; use it to tell the Keeper where
-Codex stands.
-
-Relaunch with the whole assignment restated, never "continue": no
-conversation moves between harnesses. Include the failed job's `result` and
-`last_said`, and tell the new job to inspect the working tree first, since the
-failed one may have left partial edits. Leave the failed job as it is;
-resuming it before its reset (`--quota-reset-override`) is the Keeper's.
-
-```bash
-asha control session launch --project PROJECT --prompt BRIEF --harness copilot --model claude-sonnet-5.5 --max-credits 100 --json
-asha control session launch --project PROJECT --prompt BRIEF --harness pi --transport structured --json
-```
-
-Pi's terms (Keeper, 2026-11-30): unattended Pi has the user's full
-permissions, Asha's deny guards and no sandbox. Give it low-stakes tasks only.
-It works in a jj workspace, never the main working copy: the brief has it
-create one (`jj workspace add`) and edit only there; a project without jj gets
-no Pi fallback. The brief forbids installs, pushes and publishing. Review the
-diff before anything lands. The fallback Pi job has no pane (Keeper,
-2026-12-01): it has the turn deadline and turn budget of any structured job
-(`--turn-timeout`, default 1800 s; `--max-turns`, default 12); the deadline
-pauses while a request waits for you, and a request left 24 hours ends the
-turn. Pi's own tools ask nothing; an
-extension's yes-or-no confirm reaches you as a permission request, which
-`--basis own` cannot allow, and its pick-one select as a question you answer
-with `session answer-native`. A guard deny fails the turn. Pi runs there with
-no terminal, so its project-trust prompt cannot arise: a project Pi has no
-remembered trust for loads none of its `.pi` settings, MCP servers,
-extensions, skills, prompts or themes, `SYSTEM.md`, `APPEND_SYSTEM.md` or
-`.agents/skills`, while `AGENTS.md` and `CLAUDE.md` still load; a trust
-decision Pi already remembers for the folder or a parent
-(`~/.pi/agent/trust.json`), or a `defaultProjectTrust` of `always`, still
-applies. When the Keeper wants to watch, a terminal Pi worker remains
-available with `--transport terminal`: it runs in a pane with no turn deadline
-or budget and launches with `--no-approve`. Never name or pass a hosted Pi
-model; Pi's model choice is a later decision of the Keeper's.
-
-Copilot's terms (Keeper, 2026-12-01) are Pi's: the user's full permissions, no
-sandbox, Asha's deny guards as the only check, low-stakes tasks only, a jj
-workspace and never the main working copy, a brief that forbids installs,
-pushes and publishing, and your review of the diff before anything lands. Every
-Copilot job also has a credit cap: state `--max-credits` (30 to 1000; Control
-applies 100 when it is omitted). A Copilot worker is one prompt-mode run
-(`copilot --prompt`) in a pane; checked live on Copilot CLI 1.0.118:
-
-- It never waits at a prompt. Shell commands and file writes inside the
-  project folder are approved. Anything else is refused and the run carries
-  on: a path outside the folder other than the system temporary directory,
-  whether given to a file tool or named in a shell command; a URL; an MCP
-  tool (the built-in GitHub servers are off). So the brief has it create its jj
-  workspace inside the project (`mkdir -p .workspaces && jj workspace add
-  .workspaces/NAME`, globally ignored), never beside it, and use jj only
-  there: git in a nested workspace acts on the main checkout.
-- Asha's deny guards hold: a denied command is refused although the shell is
-  approved, also among eight parallel calls. Copilot treats a guard that
-  outlasts its 15-second timeout as no objection (upstream copilot-cli#2893),
-  and the command then runs: another reason to keep these jobs low-stakes.
-- It shows no folder-trust prompt and records no trust. In a folder Copilot
-  does not trust it skips the repository's own hooks and MCP configuration;
-  Asha's user-level hooks, `AGENTS.md` and `CLAUDE.md` still load. Never pass
-  `--trust-folder` or change the live Copilot configuration for it.
-- The pane exits when the run ends, so `session wait ID --until
-  finished,failed,ended` returns. It reads `finished` with the worker's
-  report; `failed` with `failure.category` from Copilot's record (`quota`,
-  `billing`, `authentication`, `provider`, or `transport` when the run left no
-  clean record and no report); `budget-exhausted` (`native-budget`) when the
-  credits reached 90% of the cap, where Copilot's last call runs without tools
-  and the work stops short; or `needs-input` with the worker's question when
-  it reported one and stopped. One rule: any error in Copilot's record fails
-  the run whatever follows it or the worker reported, so `--until finished`
-  does not match one; otherwise the worker's own report decides, and a finished
-  report reads `finished` even when the cap was nearly used; with no report the
-  run is `failed` (`budget-exhausted` at 90% of the cap, else `transport`):
-  read `last_said`. The failure survives a close or stop. The overview counts
-  an asking worker among those needing input. While the pane lives the row
-  reads `working`.
-- Nothing can answer it mid-run, and it cannot be resumed (`session resume`
-  is refused and changes nothing): a blocked worker reports needs-input and
-  exits, and the row reads `needs-input` with its question. Answer by launching
-  a new job whose brief carries the assignment, the question and your answer;
-  a failed run's `retry_condition` says the same, never to resume.
-  A close never types into its pane: an exited run closes at once, a running
-  one is terminated, unsaved, after the close's bounded wait.
-- The cap is Copilot's own: 30 credits at least, and the run stops near 90% of
-  it.
-- A run that hangs reads `working` with nothing to show it stalled: give
-  `session wait` a `--timeout`, and attach when it passes.
-
-Tell the Keeper that a fallback happened, why (the failed job's ID and its
-`recovery`, `native_failure` or `failure`), and which harness and model ran.
-When a reset is stated, say "Claude (or Codex) is out until T", with T from
-`retry_not_before`. The structured Pi row reports the model Pi's session
-stated (`selection.model`, `provenance: "reported"`): name that model. A Pi
-job that hits a usage limit (HTTP 429 in Pi's own session record) reads
-`quota` like the others. Only a terminal Pi row cannot attest its model
-(`provenance: "unknown"`): for one, name the `defaultProvider` and
-`defaultModel` in `~/.pi/agent/settings.json` and say it is the configured
-default, not a reported one. For a Copilot job, name the model its record
-reports (`selection.model`, `provenance: "reported"`; `requested` means no
-model ran) and the credits it spent (`credits USED/CAP` in the `usage_line` of
-`session show ID --json`). A chair running on Claude cannot apply this rule
-while Claude itself is out.
+Launch, send and the operator verbs refuse a worker-profile session and a
+Codex Room ("cannot perform session operator actions"). The chair keeps them
+on every harness; on Codex they run through a sandbox escalation the Keeper
+approves.
 
 ## Inspect and communicate
 
@@ -281,7 +97,6 @@ asha control session list --json
 asha control session show ID --json
 asha control session read ID --json
 asha control session wait ID --until needs-input,finished,failed,ended --timeout SECONDS --json
-asha control session attach ID --json
 asha control session send ID --text CONTEXT --key MESSAGE_UUID --json
 ```
 
@@ -291,21 +106,6 @@ on Codex, run it in the foreground with a short timeout.
 Exit 0 names the session and state; 3 is a timeout; 4 means every watched session
 ended without reaching a requested state. Exit 2 is an error.
 Read the row's `last_said` for what it last said and `session read ID` for the conversation.
-A row's `helpers` shows what the session started: its subagents and direct
-harness runs (`claude -p`, `codex exec` and the like), with what runs now and
-since when, and starts by kind. Direct runs are read from the process table
-when a row is shown, so a run that starts and ends between two looks is not
-counted. A kind that cannot be read reads `running: null`, unknown rather than
-none, and past 32 a total reads "32 or more". This is observation only: never
-refuse, stop or steer a session for starting helpers. A close takes one look,
-bounded to a second, and names any helper running in `helpers_at_close`
-(docs/session-hub.md, "Helpers a session starts"). A session that finished or
-whose process ended stays listed, in the current group, while a helper it
-started runs, and leaves once the helper exits; unknown never keeps it.
-
-Terminal attachment returns an exact verified tmux target. The dashboard opens
-it on Enter. Never use screen text to decide permissions or type into native
-prompts through tmux. The human can use the attached harness.
 
 Terminal messages remain **queued** until the worker reads them
 (`delivery: queued-until-read`); reading is not acknowledgement.
@@ -326,6 +126,7 @@ dialog's `id` and LABEL exactly one of its listed `options`, and any other
 answer is refused with nothing sent. `--basis own` is for permissions, not
 questions: answer a Pi select yourself only when the choice stays within the
 limits below; otherwise it is the Keeper's.
+Never create a replacement conversation just to deliver an answer.
 
 ## Decide a structured job's permission requests
 
@@ -388,144 +189,11 @@ Every decision you make is recorded as yours with its reason, and `session
 current --kind decisions --json` lists them. Tell the Keeper what you allowed
 when you report the job's result.
 
-Terminal workers may optionally report meaningful state:
+## References
 
-```bash
-asha control session report --state needs-input --text QUESTION
-asha control session report --state finished --text RESULT
-asha control session messages
-asha control session ack-message MESSAGE_ID
-```
-
-These commands act for the session their environment names, in its current
-generation only. Workers need not report each turn. A terminal row keeps two
-axes: `observed` from native hooks (`launched` until the first event, then
-`working`, `waiting`, `ended` or `unknown` when missing or stale) and `report`
-from explicit reports (`needs-input` or `finished`). `idle` means a native turn
-ended, and `finished` means an explicit worker report, or a completed
-structured utility. A finished report whose observed turn still runs reads
-`working` with `reported_activity: finished` (`Working: reported finished`). A
-close terminates at once only when a clean Stop emitted after the report ended
-that turn; otherwise it asks and waits (always for a Copilot Room, which has
-no turn-end event; a Copilot worker's run exits instead). A later turn with no
-new report (a background notification waking the worker) keeps the report and
-reads finished again when it ends. Silence proves none of these. Read results
-before conveying them as conclusions. Message pages expose `complete` and
-`next_offset`; use `messages --offset N` to read subsequent pages.
-
-## Close, stop and resume
-
-`session stop ID` stops the owned process now and retains history. `session
-close ID` is best-effort: it asks the session to save project Memory, waits a
-bounded time (`--wait SECONDS`, default `control.close_wait_seconds`, 180), then
-terminates it, attached terminal included. `close ID --force` is a zero wait.
-A foreground `close` returns at the save, but one that never saves runs to its
-deadline: give the call a timeout above the wait, or run it in the background.
-The request reaches a working Claude session as its Stop-hook decision and an
-idle or unobserved terminal as one typed pointer line to `session messages`; a
-working Codex session gets the pointer once observed idle; a structured session
-gets it as its next turn. The close ends at the first save after the request,
-at process exit, or at the deadline; the row then reads `Closed, saved HH:MM
-UTC` or `Closed, unsaved`. Once the request went out, only a save after it
-counts: an earlier one reads `Closed, unsaved (last save MM-DD HH:MM UTC)`
-(dated unless from today). A Claude Room idle with background work, a stale
-working row or an open question gets no pointer, so `x`, `closure.guidance`
-and a foreground `close` (stderr) say `Closing, likely unsaved: REASON; attach
-before HH:MM UTC` (the row: `Closing, likely unsaved: attach`), and the
-deadline reads `Closed, unsaved: the request never reached it (...); resume to
-save` (#141). Recover with `session resume ID --text "save
-project Memory"`, then close again once the row reads saved; attach before the
-deadline instead if the background job is still wanted. A plain force close, a
-close at once and stop keep the generation's newest save. Dashboard `x` records
-the request and hands the wait to a detached
-waiter; re-running `close` joins a pending request and finalizes an expired
-one. A finished report that is still current and settled plus a save for the current
-assignment closes at once. The handoff never commits or pushes; landing code
-remains a separate explicit decision. Dashboard `q` only exits the UI; it does
-not stop workers or structured session owners. `M` filters input requests; `A` includes
-retained history.
-
-Treat `memory_saved_at` and `closure.guidance` as evidence; never infer a save
-from prose.
-
-Worker assignments include the project-memory startup/completion contract across
-harnesses without chair context. `report --state finished` is never gated; the
-row reads finished, saved or unsaved. Publication blockers use `handoff
---outcome blocked`; silence or scope refusal is not a no-update attestation.
-A session publishes the Memory of a v2 project nested inside its own project
-(no hidden folder in its real path) with `handoff --component PATH` (`handoff --read
---component PATH` for its digests; the project-memory skill gives the steps,
-including a copy of the pair it replaces); the row is that project's, so it never
-makes the session read as saved or answers a close (docs/session-hub.md).
-Structured paths bind to their managed turn; native delivery and permissions
-remain separately qualified.
-
-`session resume ID --text CONTINUATION` preserves a terminal session's hub
-identity. Claude/Codex reuse a captured native conversation ID when available;
-otherwise the response explicitly says it starts with fresh continuation
-context. Never describe that fallback as recovered conversation memory.
-
-For failed or stopped structured utilities, inspect `show ID` and use its
-`recovery_digest` with `resume ID --digest DIGEST --text CONTINUATION`.
-The digest prevents resuming different state than the one inspected. Uncertain
-submissions are never automatically replayed. The dashboard shows retained
-recovery state before accepting a continuation.
-
-Structured work starts its owner when it is queued (launch, send, resume,
-answer); no daemon runs. If an owner was lost to a crash or reboot, `session
-show ID` or `session list` restarts it. A paused runtime retains the assignment
-(`session admission status`); report that fact rather than silently resuming
-it. Ordinary terminal sessions run independently of structured owners and the
-dashboard. A failed telemetry hook must not block native work.
-
-## Gotchas
-
-- Launch, send and the operator verbs refuse a worker-profile session and a
-  Codex Room ("cannot perform session operator actions"). The chair keeps them
-  on every harness; on Codex they run through a sandbox escalation the Keeper
-  approves.
-- Launch refuses a project without initialized Memory v2 ("not exactly one
-  initialized Memory v2 Asha project"). For a scratch probe, run `memory_v2.py
-  init --project-dir DIR` and commit it before launching.
-- A dropped hook report leaves a row stale (lost reports are logged in
-  `~/.asha/state/control/hub-lost-events.jsonl`; none is delivered late). After
-  a dropped `turn-stopped` a finished report reads `Working: reported finished`,
-  then `Finished` once stale, and a close waits its bound instead of closing at
-  once. Read the row's `last_said` and `session read ID` first; attach to the pane
-  only for what no record holds, such as a dialog on screen or a command that
-  has run silently for a long time.
-- A Copilot Room has no turn-end hook: it stays working after its turn until
-  the next event or the staleness rule, and its close always asks and waits.
-  A Copilot worker's pane exits when its run ends.
-- Codex and a Copilot Room ask to trust a new folder before their first turn;
-  the row shows no activity (Codex: "Hooks not reporting") until someone
-  answers in the pane. A Copilot worker never asks. Accepting Codex's
-  "remember" choice writes to the live `~/.codex/config.toml`.
-- A Pi worker launches with `--no-approve`, so Pi never asks to trust the
-  project: it skips the project's `.pi` settings, extensions, skills and
-  prompts and its `.agents/skills`, but still reads `AGENTS.md` and
-  `CLAUDE.md`. A Pi Room passes no flag and asks in its pane.
-- A worker running one long command (a full test suite) emits no events, so the
-  row drifts to `unknown`/"Inspect session". Check the process before treating
-  it as stuck.
-
-## Retired initiatives
-
-The legacy initiative engine and `asha task` were retired on 2026-10-05. Their
-records are read-only evidence: `asha initiative list|show [--json]` reads
-them and `asha initiative export` writes every Control record as JSON Lines.
-Never migrate, resume or delete them; new staged work runs as workers and
-Rooms.
-
-## Selected guidance
-
-Worker guidance is selected automatically from active learnings unless
-`--learning ID[@DIGEST]` or `--no-learning` overrides selection, within the
-three-rule and 3 KiB limits. `session show ID --json` lists each delivery's
-manifest under `guidance`; check exclusions there. Queued context is not
-supplied context and supplied guidance is not proof of use.
-When `session messages` returns `delivery_digest`, acknowledge that exact body
-with `session ack-message MESSAGE_ID --delivery-digest DIGEST`. Ordinary
-acknowledgements without the optional digest leave guidance supply unknown.
-Session experience capture was retired on 2026-10-07 (N2); records captured
-before then stay in the Control database unread.
+- [Usage limits and fallback](references/usage-limits.md) — read to interpret provider usage, verify a typed quota failure, or fall back to another harness.
+- [Pi and Copilot workers](references/pi-and-copilot.md) — read before launching a Pi or Copilot worker, including a fallback, or when inspecting its result.
+- [Inspect and recover sessions](references/inspect-and-recover.md) — read for denied calls, helper activity, lost launches, paused admission, stale rows, or resume.
+- [Close, stop and handoff](references/close-and-handoff.md) — read before stopping or closing a session or handling its Memory handoff.
+- [Rooms and history](references/rooms-and-history.md) — read for terminal attachment, Room trust or activity, dashboard history, or retired initiative records.
+- [Worker reporting and guidance](references/worker-reporting-and-guidance.md) — read to distinguish observed and reported state, report from inside a session, acknowledge messages, or select or inspect learning delivery.
