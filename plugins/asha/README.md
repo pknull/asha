@@ -1,6 +1,6 @@
 # Asha
 
-**Version**: 3.1.3
+**Version**: 3.2.0
 
 Asha is the optional identity layer for Claude Code, OpenAI Codex, GitHub
 Copilot CLI, and OpenCode. It keeps ordinary launches small: three compact hot
@@ -56,6 +56,14 @@ The `asha-reference` skill selects one task-specific file from
 
 These files are never concatenated into the launch prompt. The skill treats
 them as private and does not copy them into project or workspace Memory.
+
+## Skills
+
+| Skill | Purpose |
+|---|---|
+| `asha-reference` | Select the relevant cold identity or calibration reference |
+| `asha-find-skills` | Inspect pinned third-party Agent Skills and import approved candidates |
+| `asha-prompt-patcher` | Generate rebalanced Claude Code system prompt files for use with tweakcc |
 
 ## Provisioning and maintenance
 

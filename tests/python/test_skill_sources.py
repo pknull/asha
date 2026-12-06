@@ -168,6 +168,23 @@ class SkillSourceTests(unittest.TestCase):
         self.assertFalse(mount.is_symlink())
         self.assertTrue(source.is_file())
 
+    def test_bundled_skills_are_available_on_all_harnesses(self):
+        self.run_asha("install.sh", "--target", "all", "--only", "admin,write,asha")
+        for directory in SKILL_DIRS:
+            skills = self.home / directory
+            for name in (
+                "admin-email-templates",
+                "write-persuasion-integrity",
+                "asha-prompt-patcher",
+            ):
+                with self.subTest(directory=directory, name=name):
+                    mount = skills / name
+                    self.assertTrue(mount.is_symlink())
+                    self.assertIn(f"\nname: {name}\n", (mount / "SKILL.md").read_text())
+            with self.subTest(directory=directory, name="persuasion reference"):
+                corpus = skills / "write-persuasion-integrity/references/anti-dark-pattern-corpus.md"
+                self.assertTrue(corpus.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

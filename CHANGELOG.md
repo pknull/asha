@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — admin 0.7.0, write 1.15.0, asha 3.2.0
+
+- `admin-email-templates` provides reusable email responses for triage and
+  follow-up.
+- `write-persuasion-integrity` reviews outbound copy for manipulation and
+  includes a reference corpus of anti-dark-pattern constraints.
+- `asha-prompt-patcher` generates rebalanced Claude Code system prompt files
+  for review and use with tweakcc.
+
 ## Unreleased — private local skill source
 
 - Install privately authored skills from `${ASHA_HOME:-~/.asha}/local-skills/`

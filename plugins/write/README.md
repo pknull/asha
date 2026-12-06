@@ -1,9 +1,9 @@
 # Write Plugin
 
-**Version**: 1.14.2
+**Version**: 1.15.0
 
 Fiction-state initialization, drafting workflows, editorial review, style
-measurement, continuity verification, and book export.
+measurement, continuity verification, book export, and persuasive copy review.
 
 ## Choose the right surface
 
@@ -164,6 +164,7 @@ project.
 | `book-export` | Produce PDF or ePub using manuscript, beta-reader, or publication profiles | `Export this manuscript as a beta-reader PDF.` |
 | `languagetool` | Query the local LanguageTool service for grammar and style findings | `Run LanguageTool on this chapter.` |
 | `novel-state` | Create and explain the standard story-state layout | `Set up novel state in this repository.` |
+| `write-persuasion-integrity` | Review persuasive copy for manipulation and revise it toward truthful claims | `Check this landing page for fake urgency or inflated claims.` |
 | `style-analyzer` | Measure sentence, dialogue, vocabulary, repetition, and configured prose patterns | `Analyze these exemplars and generate voice metrics.` |
 | `write-revision-pass` | Revise act-by-act with read-only reviews, decision capture, style audit, and an empty old-value proof | `Run a revision pass replacing the old rule throughout the manuscript.` |
 
