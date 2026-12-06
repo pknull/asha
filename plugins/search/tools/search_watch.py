@@ -8,12 +8,13 @@ import os
 import select
 import stat
 import struct
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from search_index import (Rules, configure_root, last_write, open_writer, refresh_canon_links, remove_records,
-                          stamp_write, update_record)
-from search_records import rp_file
+from search_index import (Rules, configure_root, last_write, open_writer, refresh_canon_links, reject_record,
+                          remove_records, skip_reasons, stamp_write, update_record, visible_directory)
+from search_records import IncompleteRecord, rp_file
 from okf_io import CONFIG_FILE, IGNORE_FILE
 from okf_links import Resolver
 
@@ -122,32 +123,71 @@ def outer_paths(paths):
     return outer
 
 
-def candidate(rules, path):
+def source_file(rules, path):
     root = rules.root
-    if rules.excludes_path(path):
+    return rp_file(path, root.path) if root.kind == "rp" else path.suffix == ".md"
+
+
+def candidate(rules, path):
+    return source_file(rules, path) and not rules.excludes_path(path)
+
+
+def valid_filename(path, skips):
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        skips[path] = "invalid-filename"
         return False
-    return rp_file(path, root.path) if root.kind == "rp" else path.suffix == ".md" and not path.name.startswith(".")
+    return True
 
 
-def read_directory(rules, start, watch):
-    """Install each directory watch before enumerating it. Return candidate paths."""
+def os_reason(operation, exc):
+    return f"{operation}:{errno.errorcode.get(exc.errno, type(exc).__name__)}"
+
+
+def watch_directory(watch, directory, skips):
+    try:
+        return watch.watch(directory)
+    except OSError as exc:
+        skips[directory] = os_reason("watch", exc)
+        return False
+
+
+def read_directory(rules, start, watch, skips):
+    """Watch before enumerating. Canon also collects excluded Markdown for link resolution."""
     paths = set()
+    blocked = set()
     todo = [start]
     while todo:
         directory = todo.pop()
-        if not watch.watch(directory):
+        if any(not visible_directory(part) for part in directory.relative_to(rules.root.path).parts):
+            continue
+        if rules.root.kind == "rp" and rules.excludes_path(directory):
+            continue
+        if not valid_filename(directory, skips):
+            continue
+        if not watch_directory(watch, directory, skips):
+            if skips.get(directory, "").startswith("watch:"):
+                blocked.add(directory)
             continue
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
                     path = Path(entry.path)
-                    if entry.is_dir(follow_symlinks=False) and not rules.excludes_path(path):
-                        todo.append(path)
-                    elif candidate(rules, path) and entry.is_file(follow_symlinks=False):
-                        paths.add(path)
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            todo.append(path)
+                        elif source_file(rules, path) and entry.is_file(follow_symlinks=False) and valid_filename(path, skips):
+                            paths.add(path)
+                    except OSError as exc:
+                        skips[path] = os_reason("stat", exc)
+                        blocked.add(path)
         except (FileNotFoundError, NotADirectoryError):
             continue
-    return paths
+        except OSError as exc:
+            skips[directory] = os_reason("scandir", exc)
+            blocked.add(directory)
+    return paths, blocked
 
 
 def regular_file(path):
@@ -158,13 +198,16 @@ def regular_file(path):
 
 
 class Daemon:
-    def __init__(self, roots, db):
+    def __init__(self, roots, db, *, rebuild=False):
         self.roots = {root.name: root for root in roots}
         self.rules = {}
         self.inventory = {}
+        self.files = {}
+        self.skips = {}
         self.resolvers = {}
         self.dirty = set()
         self.db = db
+        self.rebuild = rebuild
         self.watch = Inotify()
 
     def __enter__(self):
@@ -173,40 +216,65 @@ class Daemon:
     def __exit__(self, *_):
         self.watch.close()
 
-    def watch_parent(self, path):
+    def watch_parent(self, path, skips):
         for parent in path.parents:
-            if self.watch.watch(parent):
+            if watch_directory(self.watch, parent, skips):
                 return
 
-    def root_rules(self, root):
-        self.watch_parent(root.path)
-        if not self.watch.watch(root.path):
-            return self.rules.get(root.name, Rules(root, root.exclude, "standard" if root.kind == "canon" else ""))
-        try:
-            return root.rules()
-        except UnicodeDecodeError:
-            if root.name in self.rules:
-                return self.rules[root.name]
-            raise
+    def root_rules(self, root, skips):
+        self.watch_parent(root.path, skips)
+        if watch_directory(self.watch, root.path, skips):
+            def report_skip(path, exc):
+                skips[path] = os_reason("rules", exc) if isinstance(exc, OSError) else f"rules:{type(exc).__name__}"
 
-    def publish_root(self, rules, current, changed, *, removed=(), force=(), relink=False):
+            return root.rules(self.rules.get(root.name), report_skip)
+        return self.rules.get(root.name, Rules(root, root.exclude, "standard" if root.kind == "canon" else ""))
+
+    def publish_root(self, rules, files, current, changed, unavailable, skips, *, force=False, relink=False):
         root = rules.root
+        before = self.inventory.get(root.name, set())
+        relink = relink or before != current or self.files.get(root.name) != files
         configured = configure_root(self.db, rules)
-        deleted = remove_records(self.db, root.name, removed)
+        deleted = remove_records(self.db, root.name, (path.relative_to(root.path).as_posix() for path in before - current))
         written = configured or deleted
         resolver = self.resolvers.get(root.name)
         if root.kind == "canon" and (relink or configured or resolver is None):
-            resolver = Resolver(root.path, sorted(current), rules.grammar)
+            resolver = Resolver(root.path, sorted(current & files), rules.grammar, all_files=sorted(files))
             self.resolvers[root.name] = resolver
-        for path in sorted(changed - self.dirty):
-            updated = update_record(self.db, rules, path, resolver, force_hash=path in force)
+        for path in sorted((changed - unavailable) - self.dirty):
+            try:
+                updated = update_record(self.db, rules, path, resolver, force_hash=force)
+            except OSError as exc:
+                skips[path] = os_reason("read", exc)
+                unavailable.add(path)
+                continue
+            except IncompleteRecord as exc:
+                skips[path] = str(exc)
+                unavailable.add(path)
+                continue
             written = written or updated
-        if resolver is not None and (relink or configured) and self.inventory.get(root.name):
-            refreshed = refresh_canon_links(self.db, rules, resolver)
+        for path in unavailable:
+            updated = reject_record(self.db, root.name, path.relative_to(root.path).as_posix(), discard=self.rebuild)
+            written = written or updated
+        if resolver is not None and (relink or configured) and before:
+            refreshed = refresh_canon_links(self.db, rules, resolver, skips, rebuild=self.rebuild)
             written = written or refreshed
         self.rules[root.name] = rules
         self.inventory[root.name] = current
+        self.files[root.name] = files
+        self.skips[root.name] = skips
         return written
+
+    def publish_summary(self, written):
+        reasons = Counter(reason for skips in self.skips.values() for reason in skips.values())
+        if written or last_write(self.db) is None or reasons != skip_reasons(self.db):
+            stamp_write(self.db, reasons)
+
+    def retain_blocked(self, before, blocked, rules):
+        if self.rebuild or not blocked:
+            return set()
+        return {path for path in before if candidate(rules, path)
+                and (path in blocked or blocked.intersection(path.parents))}
 
     def reconcile(self, *, force=False):
         """Startup, an explicit rebuild or overflow. No timer calls this method."""
@@ -219,18 +287,18 @@ class Daemon:
                 self.db.execute("DELETE FROM roots WHERE name = ?", (name,))
                 written = True
             for name, root in self.roots.items():
-                rules = self.root_rules(root)
-                current = read_directory(rules, root.path, self.watch)
+                skips = {}
+                rules = self.root_rules(root, skips)
+                files, blocked = read_directory(rules, root.path, self.watch, skips)
                 prior = {root.path / row[0] for row in
                          self.db.execute("SELECT path FROM records WHERE root = ?", (name,))}
                 self.inventory[name] = prior
-                updated = self.publish_root(
-                    rules, current, current,
-                    removed=[path.relative_to(root.path).as_posix() for path in prior - current],
-                    force=current if force else (), relink=True)
+                available = {path for path in files if candidate(rules, path)}
+                retained = self.retain_blocked(prior, blocked, rules)
+                updated = self.publish_root(rules, files, available | retained, available, retained, skips,
+                                            force=force, relink=True)
                 written = written or updated
-            if force or written or last_write(self.db) is None:
-                stamp_write(self.db)
+            self.publish_summary(force or written)
 
     def apply(self, events):
         if any(event.mask & OVERFLOW for event in events):
@@ -253,6 +321,8 @@ class Daemon:
                         self.dirty = {file for file in self.dirty if not file.is_relative_to(path)}
                 continue
             if mask & ISDIR:
+                if mask & ATTRIB and any(path in skips for skips in self.skips.values()):
+                    directories.add(path)
                 continue
             if not (path.name in CONTROLS or path.suffix == ".md"):
                 continue
@@ -277,36 +347,54 @@ class Daemon:
             return
         for path in directories:
             self.watch.forget_tree(path)
+            self.dirty = {file for file in self.dirty if not file.is_relative_to(path)}
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             written = False
             for name, root in self.roots.items():
                 affected = {root.path if root.path.is_relative_to(path) else path
                             for path in directories if path.is_relative_to(root.path) or root.path.is_relative_to(path)}
-                rules = self.root_rules(root) if root.path in affected else self.rules[name]
+                affected = outer_paths(affected)
+                skips = {path: reason for path, reason in self.skips[name].items()
+                         if path not in touched and not any(path.is_relative_to(area) for area in affected)
+                         and not (root.path in affected and root.path.is_relative_to(path))}
+                rules = self.root_rules(root, skips) if root.path in affected else self.rules[name]
                 before = self.inventory[name]
                 current = set(before)
+                files = set(self.files[name])
                 changed = set()
-                for area in outer_paths(affected):
+                unavailable = set()
+                for area in affected:
                     current = {path for path in current if not path.is_relative_to(area)}
-                    if not rules.excludes_path(area):
-                        discovered = read_directory(rules, area, self.watch)
-                        current.update(discovered)
-                        changed.update(discovered)
+                    files = {path for path in files if not path.is_relative_to(area)}
+                    discovered, blocked = read_directory(rules, area, self.watch, skips)
+                    admitted = {path for path in discovered if candidate(rules, path)}
+                    retained = self.retain_blocked(before, blocked, rules)
+                    files.update(discovered)
+                    current.update(admitted | retained)
+                    changed.update(admitted)
+                    unavailable.update(retained)
                 for path in touched:
-                    if path.is_relative_to(root.path) and candidate(rules, path):
-                        if path.parent in self.watch.descriptors and regular_file(path):
+                    if not path.is_relative_to(root.path) or not source_file(rules, path):
+                        continue
+                    try:
+                        present = path.parent in self.watch.descriptors and regular_file(path)
+                    except OSError as exc:
+                        skips[path] = os_reason("stat", exc)
+                        if path in current:
+                            unavailable.add(path)
+                        continue
+                    if present and valid_filename(path, skips):
+                        files.add(path)
+                        if candidate(rules, path):
                             current.add(path)
                             changed.add(path)
-                        else:
-                            current.discard(path)
-                updated = self.publish_root(
-                    rules, current, changed,
-                    removed=[path.relative_to(root.path).as_posix() for path in before - current],
-                    force=changed, relink=before != current)
+                    else:
+                        files.discard(path)
+                        current.discard(path)
+                updated = self.publish_root(rules, files, current, changed, unavailable, skips, force=True)
                 written = written or updated
-            if written:
-                stamp_write(self.db)
+            self.publish_summary(written)
 
     def step(self, timeout=None):
         events = self.watch.read(timeout)
@@ -316,7 +404,7 @@ class Daemon:
 
 def run_writer(roots, index, *, rebuild=False):
     """Both long-running and offline rebuild modes take the same writer lock."""
-    with open_writer(index, roots) as db, Daemon(roots, db) as daemon:
+    with open_writer(index, roots) as db, Daemon(roots, db, rebuild=rebuild) as daemon:
         daemon.reconcile(force=rebuild)
         if rebuild:
             # Catch writes that raced the initial scan, without running an offline daemon indefinitely.

@@ -55,42 +55,46 @@ def anchor(fields):
 
 
 def rp_record(path, text):
-    frontmatter, _ = split_frontmatter(text)
+    frontmatter, body = split_frontmatter(text)
+    data = rp_gate.parse_yaml(frontmatter) if frontmatter else {}
     if path.name == rp_scene.STATE_NAME:
         if not frontmatter or not text.endswith("\n"):
             raise IncompleteRecord("incomplete campaign state")
         return {"day": None, "scene": None, "part": None, "beat_range": None,
-                "first_anchor": None, "last_anchor": None}, "\n".join(live_lines(text)), ""
+                "first_anchor": None, "last_anchor": None, "frontmatter": data}, "\n".join(live_lines(body)), "", ""
 
     day, scene, part = scene_numbers(path.name)
     if not text.endswith("\n") or text.startswith("---") and frontmatter is None:
         raise IncompleteRecord("incomplete scene part")
     lines, units = scene_units(text)
+    metadata = {"day": day, "scene": scene, "part": part, "beat_range": None,
+                "first_anchor": None, "last_anchor": None, "frontmatter": data}
     if not units:
         # The gate can create an empty continuation, move a correction into it,
         # or strike its sole beat. The matching scene header identifies the part.
-        data = rp_gate.parse_yaml(frontmatter or "")
         if not isinstance(data, dict) or (data.get("log_day"), data.get("scene_id"),
                                           data.get("scene_part")) != (day, scene, part):
             raise IncompleteRecord("scene part without a beat or matching header")
-        return {"day": day, "scene": scene, "part": part, "beat_range": None,
-                "first_anchor": None, "last_anchor": None}, "\n".join(lines), ""
-    fields = [rp_gate._scene_anchor(lines, unit) for unit in units]
-    if any(not all(entry.get(key) for key in ("scene", "location", "present")) for entry in fields):
-        raise IncompleteRecord("beat missing its closing anchor")
-    metadata = {"day": day, "scene": scene, "part": part, "beat_range": [units[0]["beat"], units[-1]["beat"]],
-                "first_anchor": anchor(fields[0]), "last_anchor": anchor(fields[-1])}
-    return metadata, "\n".join(lines), ""
+    else:
+        fields = [rp_gate._scene_anchor(lines, unit) for unit in units]
+        if any(not all(entry.get(key) for key in ("scene", "location", "present")) for entry in fields):
+            raise IncompleteRecord("beat missing its closing anchor")
+        metadata.update(beat_range=[units[0]["beat"], units[-1]["beat"]],
+                        first_anchor=anchor(fields[0]), last_anchor=anchor(fields[-1]))
+    return metadata, "\n".join(live_lines(body)) if frontmatter is not None else "\n".join(lines), "", ""
 
 
 def canon_links(root, resolver, path, body):
     resolved, unresolved = set(), set()
     for name, target, problem in resolver.link_entries(path, body):
-        if target is not None:
+        if target is not None and target in resolver.admitted:
             resolved.add(target.relative_to(root).as_posix())
+        elif target is not None:
+            unresolved.add((name, "excluded"))
         elif problem:
-            unresolved.add(name)
-    return {"resolved": sorted(resolved), "unresolved": sorted(unresolved)}
+            unresolved.add((name, problem.kind))
+    return {"resolved": sorted(resolved),
+            "unresolved": [{"target": name, "kind": kind} for name, kind in sorted(unresolved)]}
 
 
 def canon_status(path, root, pending):
@@ -105,6 +109,15 @@ def canon_record(path, text, rules, resolver: Resolver):
     metadata = {key: fields.get(key) for key in ("title", "description", "type")}
     if any(not isinstance(value, str) or not value.strip() for value in metadata.values()):
         raise IncompleteRecord("OKF concept missing title, description or type")
+    aliases = fields.get("aliases")
+    if aliases is None and any(line.startswith("aliases:") for line in frontmatter.splitlines()):
+        # OKF's dependency-free scalar reader omits block and flow lists.
+        parsed = rp_gate.parse_yaml(frontmatter)
+        aliases = parsed.get("aliases") if isinstance(parsed, dict) else None
+    if isinstance(aliases, str):
+        aliases = [aliases]
+    aliases = [value for value in aliases if isinstance(value, str) and value.strip()] if isinstance(aliases, list) else []
+    names = dict.fromkeys(" ".join(value.split()) for value in (metadata["title"], *aliases, path.stem))
     metadata.update(bundle=rules.root.name, status=canon_status(path, rules.root.path, rules.root.pending),
                     links=canon_links(rules.root.path, resolver, path, body))
-    return metadata, body, f'{metadata["title"]}\n{metadata["description"]}'
+    return metadata, body, "\n".join(names), metadata["description"]

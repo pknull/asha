@@ -3,7 +3,13 @@ Description=Asha local search index
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /absolute/path/to/asha/plugins/search/tools/search.py watch
+ExecStart=/usr/bin/python3 -B /absolute/path/to/asha/plugins/search/tools/search.py watch
+Nice=10
+IOSchedulingClass=idle
+CacheDirectory=asha/search
+CacheDirectoryMode=0700
+ProtectHome=read-only
+ReadWritePaths=%C/asha/search
 UMask=0077
 Restart=on-failure
 

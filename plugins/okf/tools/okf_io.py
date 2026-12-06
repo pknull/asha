@@ -118,8 +118,15 @@ def load_config(root: Path) -> dict:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return parse_config(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return {}
+
+
+def parse_config(text: str) -> dict:
+    try:
+        data = json.loads(text)
+    except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -142,7 +149,11 @@ def link_grammar(root: Path, override: str | None = None) -> str:
     """'standard' unless .okfconfig says {"links": "obsidian"} or the caller overrides."""
     if override:
         return override
-    value = load_config(root).get("links")
+    return config_link_grammar(load_config(root))
+
+
+def config_link_grammar(config: dict) -> str:
+    value = config.get("links")
     return value if value in ("standard", "obsidian") else "standard"
 
 
@@ -156,8 +167,12 @@ def load_ignore(root: Path) -> list[str]:
     path = Path(root) / IGNORE_FILE
     if not path.is_file():
         return []
+    return parse_ignore(path.read_text(encoding="utf-8"))
+
+
+def parse_ignore(text: str) -> list[str]:
     patterns = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             patterns.append(line)

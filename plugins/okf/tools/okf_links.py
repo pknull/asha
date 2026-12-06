@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote, unquote
 
 try:
@@ -59,6 +60,11 @@ def wikilinks(text: str) -> list[tuple[str, bool]]:
     return [(m.group(2).strip(), m.group(1) == "!") for m in WIKILINK_RE.finditer(_COMMENT_RE.sub(" ", strip_code(text)))]
 
 
+class LinkProblem(NamedTuple):
+    kind: str
+    message: str
+
+
 class Resolver:
     """Resolves link targets against every markdown file on disk under root.
 
@@ -80,7 +86,10 @@ class Resolver:
         universe.extend(f for f in files if f not in seen)  # admitted paths always belong to the universe
         self.by_resolved: dict[Path, Path] = {}
         for f in sorted(universe, key=lambda f: (f not in self.admitted, f.relative_to(self.root).as_posix())):
-            self.by_resolved.setdefault(f.resolve(), f)
+            try:
+                self.by_resolved.setdefault(f.resolve(), f)
+            except (OSError, RuntimeError):
+                continue
         # Obsidian matches note names case-insensitively; so do the path forms here.
         self.by_rel = {}
         for f in universe:
@@ -102,10 +111,10 @@ class Resolver:
         try:
             resolved = candidate.resolve()
         except (OSError, RuntimeError):  # older pathlib raises RuntimeError for symlink loops
-            return None, f"unresolvable link '{target}'"
+            return None, LinkProblem("broken", f"unresolvable link '{target}'")
         found = self.by_resolved.get(resolved)
         if found is None:
-            return None, f"broken link to '{target}'"
+            return None, LinkProblem("broken", f"broken link to '{target}'")
         return found, None
 
     def _wiki(self, target: str, source: Path):
@@ -136,17 +145,20 @@ class Resolver:
                     return suffix_matches[0], None
                 if len(suffix_matches) > 1:
                     names = ", ".join(sorted(m.relative_to(self.root).as_posix() for m in suffix_matches))
-                    return None, f"ambiguous wikilink '[[{target}]]' matches {names}"
-                return None, f"broken wikilink to '[[{target}]]'"
+                    return None, LinkProblem("ambiguous", f"ambiguous wikilink '[[{target}]]' matches {names}")
+                return None, LinkProblem("broken", f"broken wikilink to '[[{target}]]'")
             return found, None
         matches = self._prefer_admitted(self.by_stem.get(name.lower(), []))
         # Two paths that are one file (a symlink alias) are one match, not twins.
         unique: dict[Path, Path] = {}
         for m in matches:
-            unique.setdefault(m.resolve(), m)
+            try:
+                unique.setdefault(m.resolve(), m)
+            except (OSError, RuntimeError):
+                continue
         matches = list(unique.values())
         if not matches:
-            return None, f"broken wikilink to '[[{target}]]'"
+            return None, LinkProblem("broken", f"broken wikilink to '[[{target}]]'")
         if len(matches) > 1:
             # Asha's tie-break, not a documented Obsidian rule: a twin in the
             # source's own directory wins; otherwise the link is reported.
@@ -154,7 +166,7 @@ class Resolver:
             if len(same_dir) == 1:
                 return same_dir[0], None
             names = ", ".join(sorted(m.relative_to(self.root).as_posix() for m in matches))
-            return None, f"ambiguous wikilink '[[{target}]]' matches {names}"
+            return None, LinkProblem("ambiguous", f"ambiguous wikilink '[[{target}]]' matches {names}")
         return matches[0], None
 
     def links_from(self, source: Path, text: str) -> tuple[set[Path], list[str]]:
@@ -165,7 +177,7 @@ class Resolver:
             if found is not None:
                 targets.add(found)
             elif problem:
-                problems.append(problem)
+                problems.append(problem.message)
         return targets, problems
 
     def link_entries(self, source: Path, text: str):

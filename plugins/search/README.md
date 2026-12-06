@@ -33,19 +33,23 @@ checkout. Use distinct root names and absolute or home-relative paths.
 
 An RP root is the campaign's log directory. Its parent directory supplies the
 campaign label. Each scene part is a hit, and the campaign state file is a
-separate hit. Struck drafts are skipped. Anchor metadata carries the original scene time,
-Place and Location at each end. Older anchors can have a null Place.
+separate hit. Struck drafts are skipped. The `frontmatter` field holds the
+parsed RP header. Search matches the body and anchors. Anchor metadata carries
+the original scene time, Place and Location at each end. Older anchors can
+have a null Place.
 
 A canon root is an OKF bundle. Its `.okfignore` and `.okfconfig` apply. Concepts
 carry their frontmatter title, description and type. The `pending` patterns
 label matched paths as pending. Link metadata holds resolved bundle-relative
-paths and unresolved target names. Links are resolved among paths admitted by
-the search root, including targets that do not supply indexable frontmatter.
-Directory and file symlinks within a root are skipped.
+paths and unresolved entries with a `target` and a `kind` of `broken`,
+`ambiguous`, or `excluded`. The resolver sees Markdown paths excluded from
+indexing and admitted targets that lack indexable frontmatter. The writer
+skips symlinks within a root and checks each opened source's path before
+reading it.
 
 `exclude` and `pending` use OKF's root-relative path and glob syntax. Every
-root ignores `.git`, `.jj`, `.obsidian`, `.trash`, `.workspaces` and
-`node_modules`. Restart the writer after editing `search.json`. The writer
+root skips dot-directories and `node_modules`. Restart the writer after
+editing `search.json`. The writer
 reacts to bundle-level `.okfconfig` and `.okfignore` changes while running.
 
 ## CLI
@@ -59,12 +63,20 @@ python3 plugins/search/tools/search.py rebuild
 
 `search TEXT` also accepts `--root NAME` and `--campaign NAME`. Words and
 double-quoted phrases are alternatives. FTS operators and punctuation in input
-are treated as literal text. Hits have a BM25 score (lower sorts first), a
-snippet with `<mark>` tags, and the index's last-write timestamp.
+are treated as literal text. Exact canon titles, aliases and file stems sort
+first, followed by whole phrases within a name and then other hits. Within
+each group the lower BM25 score sorts first. Names carry more weight than
+descriptions or body text. Hits include a snippet with `<mark>` tags, the
+index's last-write timestamp, and a `stale` flag.
 
 The same query is available from `plugins/search/tools/search_index.py` as
 `search(text, *, index=None, root=None, kind=None, campaign=None, limit=10)`.
-Search, status and rebuild produce JSON. The writer runs in the foreground.
+Search, status and rebuild produce JSON. Search includes `writer_running` at
+the top level and on each hit. The field reflects whether the writer lock was
+held when the query began. Status reports the same probe as `daemon_running`.
+Both commands include `skipped_count` and `skip_reasons` from the index
+snapshot. Reasons map to counts for the entries skipped at their last attempt.
+The writer runs in the foreground.
 
 The cache defaults to `${XDG_CACHE_HOME:-$HOME/.cache}/asha/search/index.sqlite3`.
 `--index PATH` selects a different cache for any subcommand. Keep it outside
@@ -72,15 +84,15 @@ indexed roots and Memory. `--config PATH` selects a writer configuration.
 
 On startup the writer compares modification times and sizes before hashing
 changed files. It also reconciles after inotify queue overflow. Subsequent
-events update affected files or moved and newly arrived directories. The writer
-keeps the last good record when bytes change during a read or fail UTF-8, OKF
-frontmatter, or RP beat checks. A subsequent settled write retries that path.
+events update affected files or moved and newly arrived directories. The live
+writer leaves the cached hit alone while it waits for a write to close. When
+a settled file cannot be read or fails validation, the writer keeps its last
+good text and sets `stale`. The next good read clears that flag. RP text is
+decoded with replacement for invalid UTF-8 bytes.
 
-`rebuild` runs the same writer offline, rehashing all candidates. Stop the
-running writer first. For a fresh cache, stop the writer and remove the
-disposable index database and any SQLite `-wal` and `-shm` sidecars, then start
-the writer or run `rebuild`. The writer resets a recognized index when its
-schema version differs.
+`rebuild` rehashes all candidates offline and drops rows it cannot read or
+validate. Stop the running writer first. The writer resets a recognized index
+when its schema version differs.
 
 ## User service
 
@@ -94,6 +106,8 @@ systemctl --user enable --now asha-search.service
 systemctl --user status asha-search.service
 ```
 
-If the service uses custom `ASHA_HOME` or `XDG_CACHE_HOME` values, set those in
-the user service environment. Use `journalctl --user -u asha-search.service`
-for service errors.
+For a custom `ASHA_HOME`, set it in the service environment. The unit creates
+and opens write access to `%C/asha/search`, where `%C` comes from the user
+manager's cache directory. If you override the cache path only for this unit,
+update its writable path to match and ensure that directory exists. Use
+`journalctl --user -u asha-search.service` for service errors.

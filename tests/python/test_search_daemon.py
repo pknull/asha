@@ -1,5 +1,6 @@
 """Exercise the local CLI, real inotify ordering, and read-only WAL snapshots."""
 
+import errno
 import hashlib
 import json
 import os
@@ -9,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,8 +31,9 @@ def beat(number, body, clock="14:10", place="Tidehouse, Store"):
 
 
 def tree_digest(root):
-    return {p.relative_to(root): (hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mtime_ns)
-            for p in root.rglob("*") if p.is_file()}
+    return {p.relative_to(root): (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None,
+                                  p.stat().st_mtime_ns)
+            for p in (root, *root.rglob("*")) if p.is_file() or p.is_dir()}
 
 
 @unittest.skipUnless(sys.platform == "linux", "watcher uses Linux inotify")
@@ -44,6 +46,7 @@ class SearchDaemonTest(unittest.TestCase):
         self.log = self.base / "Copper Almanac" / "log"
         self.index = self.base / "cache" / "search.sqlite3"
         self.config = self.base / "config.json"
+        self.local_daemon = None
         self.canon.mkdir()
         self.log.mkdir(parents=True)
         self.config.write_text(json.dumps({"roots": [
@@ -69,6 +72,8 @@ class SearchDaemonTest(unittest.TestCase):
     def until(self, condition):
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
+            if self.local_daemon is not None:
+                self.local_daemon.step(0)
             value = condition()
             if value:
                 return value
@@ -102,6 +107,17 @@ class SearchDaemonTest(unittest.TestCase):
         self.until(ready)
         return process
 
+    def in_process_daemon(self):
+        from search_index import load_roots, open_writer
+        from search_watch import Daemon
+
+        roots = load_roots(self.config)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        db = stack.enter_context(open_writer(self.index, roots))
+        self.local_daemon = stack.enter_context(Daemon(roots, db))
+        self.local_daemon.reconcile()
+
     def test_filters_metadata_and_source_hashes(self):
         for name in ("drafts", "ignore", ".git", ".jj", ".obsidian", ".trash", ".workspaces", "node_modules"):
             (self.canon / name).mkdir()
@@ -134,47 +150,233 @@ class SearchDaemonTest(unittest.TestCase):
         self.assertEqual(self.run_cli("status")["record_counts"], {"canon": 1, "rp": 3})
         self.assertEqual(originals, (tree_digest(self.canon), tree_digest(self.log)))
 
-    def test_open_and_invalid_writes_keep_last_good(self):
+    def test_open_write_waits_for_close(self):
+        from search_index import load_roots, open_writer
+        from search_watch import Daemon
+
         target = self.canon / "record.md"
         target.write_text(note("Archive", "originalzephyr"))
+        roots = load_roots(self.config)
+        with open_writer(self.index, roots) as db, Daemon(roots, db) as daemon:
+            daemon.reconcile()
+            with target.open("w") as stream:
+                stream.write(note("Archive", "openprefix"))
+                stream.flush()
+                daemon.step(1)
+                self.assertIn(target, daemon.dirty)
+                self.assertEqual(self.hits("openprefix"), [])
+                self.assertTrue(self.hits("originalzephyr"))
+                stream.write("completedcobalt\n")
+            daemon.step(1)
+            self.assertTrue(self.hits("completedcobalt"))
+
+    def test_settled_invalid_hits_go_stale_and_rebuild_drops_them(self):
+        from search_index import load_roots, open_writer
+        from search_watch import Daemon
+
+        target = self.canon / "record.md"
+        original = note("Archive", "originalzephyr")
+        target.write_text(original)
+        stamp = target.stat()
+        roots = load_roots(self.config)
+        with open_writer(self.index, roots) as db, Daemon(roots, db) as daemon:
+            daemon.reconcile()
+            target.write_bytes(b"\xff")
+            self.scene.write_text("### B33\n\nhalfruby\n")
+            daemon.step(1)
+            self.assertTrue(self.hits("originalzephyr")[0]["stale"])
+            self.assertTrue(self.hits("cinder")[0]["stale"])
+            self.assertEqual(self.hits("halfruby"), [])
+            target.write_text(original)
+            os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            daemon.step(1)
+            self.assertFalse(self.hits("originalzephyr")[0]["stale"])
+            replacement = self.base / "replacement"
+            replacement.write_text("---\ntitle: Incomplete\n---\n")
+            replacement.replace(target)
+            daemon.step(1)
+            self.assertTrue(self.hits("originalzephyr")[0]["stale"])
+        self.run_cli("rebuild")
+        self.assertEqual(self.hits("originalzephyr"), [])
+        self.assertEqual(self.hits("cinder"), [])
+
+    def test_rp_replacement_decode_and_header_metadata(self):
+        self.scene.write_bytes(b"---\nlog_day: 2\nscene_id: 13\nscene_part: 1\nlog_dir: headerzircon\n---\n"
+                               + beat(31, "inscribed caf\xe9 quartz").encode("latin-1"))
+        (self.log / rp_scene.STATE_NAME).write_text("---\nrun: headerfeldspar\n---\n\nstatecitrine\n")
+        self.run_cli("rebuild")
+        hit, = self.hits("inscribed")
+        self.assertIn("caf\ufffd", hit["snippet"])
+        self.assertEqual(hit["frontmatter"]["log_dir"], "headerzircon")
+        self.assertEqual(self.hits("statecitrine")[0]["frontmatter"], {"run": "headerfeldspar"})
+        self.assertEqual(self.hits("headerzircon headerfeldspar"), [])
+
+    def test_search_reports_writer_lock_with_and_without_hits(self):
+        process = self.daemon()
+        hit, = self.run_cli("search", "ember")["hits"]
+        self.assertTrue(hit["writer_running"])
+        self.assertTrue(self.run_cli("search", "nomatch")["writer_running"])
+        process.terminate()
+        process.wait(timeout=5)
+        result = self.run_cli("search", "ember")
+        self.assertFalse(result["writer_running"])
+        self.assertFalse(result["hits"][0]["writer_running"])
+
+    def test_bad_entries_are_reported_and_other_writes_continue(self):
+        from search_index import canon_record, load_roots, open_writer, search, status
+        from search_watch import Daemon, Inotify
+
+        denied = self.canon / "denied"
+        denied.mkdir()
+        unwatched = self.canon / "unwatched"
+        unwatched.mkdir()
+        invalid_name = self.canon / os.fsdecode(b"note-\xe9.md")
+        invalid_name.write_text(note("Archive", "oddname"))
+        malformed = self.canon / "malformed.md"
+        malformed.write_text('---\n{"a": ' + '[' * 3000 + '0' + ']' * 3000 + '}\n---\n')
+        good = self.canon / "good.md"
+        good.write_text(note("Archive", "healthyinitial"))
+        scandir = os.scandir
+        original_watch = Inotify.watch
+
+        def scan(path):
+            if path == denied:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return scandir(path)
+
+        def watch(watcher, path):
+            if path == unwatched:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return original_watch(watcher, path)
+
+        def parse(path, *args):
+            if path == malformed:
+                raise RecursionError("parser nesting limit")
+            return canon_record(path, *args)
+
+        roots = load_roots(self.config)
+        with open_writer(self.index, roots) as db, Daemon(roots, db) as daemon:
+            with (patch("search_watch.os.scandir", side_effect=scan), patch.object(Inotify, "watch", watch),
+                  patch("search_index.canon_record", side_effect=parse)):
+                daemon.reconcile()
+            first = status(self.index)
+            self.assertEqual(first["skipped_count"], 4)
+            self.assertEqual(set(first["skip_reasons"]), {"scandir:EACCES", "watch:ENOSPC", "invalid-filename",
+                                                         "parse:RecursionError"})
+            self.assertTrue(self.hits("healthyinitial"))
+            unwatched.rmdir()
+            invalid_name.unlink()
+            malformed.write_text(note("Archive", "repairednote"))
+            good.write_text(note("Archive", "healthylater"))
+            daemon.step(1)
+            result = search("healthylater", index=self.index)
+            self.assertTrue(result["hits"])
+            self.assertEqual(result["skipped_count"], 1)
+            self.assertTrue(self.hits("repairednote"))
+
+    def test_rescan_drops_dirty_paths_when_old_close_cannot_arrive(self):
+        from search_index import load_roots, open_writer
+        from search_watch import Daemon
+
+        target = self.canon / "record.md"
+        target.write_text(note("Archive", "beforeforget"))
+        roots = load_roots(self.config)
+        with open_writer(self.index, roots) as db, Daemon(roots, db) as daemon:
+            daemon.reconcile()
+            with target.open("w") as stream:
+                stream.write(note("Archive", "afterforget"))
+                stream.flush()
+                daemon.step(1)
+                self.assertIn(target, daemon.dirty)
+                forget = daemon.watch.forget_tree
+
+                def close_after_forget(path):
+                    forget(path)
+                    stream.close()
+
+                (self.canon / ".okfignore").write_text("unused\n")
+                with patch.object(daemon.watch, "forget_tree", side_effect=close_after_forget):
+                    daemon.step(1)
+                self.assertNotIn(target, daemon.dirty)
+                self.assertTrue(self.hits("afterforget"))
+
+    def test_cached_link_parser_failure_does_not_rollback_new_note(self):
+        from search_index import canon_links, load_roots, open_writer, status
+        from search_watch import Daemon
+
+        source = self.canon / "source.md"
+        source.write_text(note("Archive", "sourceoctagon [hook](./new.md)"))
+
+        def parse(root, resolver, path, body):
+            if path == source:
+                raise RecursionError("parser nesting limit")
+            return canon_links(root, resolver, path, body)
+
+        roots = load_roots(self.config)
+        with open_writer(self.index, roots) as db, Daemon(roots, db) as daemon:
+            daemon.reconcile()
+            (self.canon / "new.md").write_text(note("Archive", "newoctagon"))
+            with patch("search_index.canon_links", side_effect=parse):
+                daemon.step(1)
+            self.assertTrue(self.hits("newoctagon"))
+            self.assertTrue(self.hits("sourceoctagon")[0]["stale"])
+            self.assertEqual(status(self.index)["skip_reasons"], {"parse:RecursionError": 1})
+
+    def test_names_rank_long_notes_first(self):
+        names = (('"Silver Lantern"', "a-long.md"), ("hiddenbeacon", "b-long.md"),
+                 ("Stem Compass", "Stem Compass.md"), ("Stem Compass.md", "Stem Compass.md"))
+        filler = "unrelated " * 20_000
+        (self.canon / "a-long.md").write_text(note("Silver Lantern", filler))
+        (self.canon / "b-long.md").write_text(note("Archive", filler).replace(
+            "type: concept\n", "type: concept\naliases:\n  - hiddenbeacon\n"))
+        (self.canon / "Stem Compass.md").write_text(note("Shelf", filler))
+        for n in range(4):
+            (self.canon / f"short-{n}.md").write_text(note("Miscellany", "Silver Lantern hiddenbeacon Stem Compass"))
+        self.run_cli("rebuild")
+        for query, path in names:
+            with self.subTest(query=query):
+                hit, = self.hits(query, "--kind", "canon", "--limit", "1")
+                self.assertEqual(hit["path"], path)
+                self.assertIn("<mark>", hit["snippet"])
+
+    def test_dot_directories_are_skipped_at_startup_and_on_moves(self):
+        hidden = self.canon / ".backstage"
+        hidden.mkdir()
+        (hidden / "record.md").write_text(note("Archive", "privateperidot"))
         self.daemon()
-        old_write = self.run_cli("status")["last_write"]
-        with target.open("w") as stream:
-            stream.write(note("Archive", "openprefix"))
-            stream.flush()
-            self.assertEqual(self.hits("openprefix"), [])
-            self.assertTrue(self.hits("originalzephyr"))
-            stream.write("completedcobalt\n")
-        self.until(lambda: self.hits("completedcobalt"))
-        self.assertGreater(self.run_cli("status")["last_write"], old_write)
-        target.write_bytes(b"\xff")
-        old = self.scene.read_text()
-        self.scene.write_text(old + "### B33\n\nhalfruby\n")
-        self.until(lambda: self.hits("cinder"))
-        time.sleep(0.15)
-        self.assertEqual(self.hits("halfruby"), [])
-        self.assertTrue(self.hits("completedcobalt"))
-        target.write_text("")
-        self.scene.write_text(old + beat(33, "fixedruby"))
-        self.until(lambda: self.hits("fixedruby"))
-        self.assertTrue(self.hits("completedcobalt"))
-        target.write_text(note("Archive", "restoredmagnet"))
-        self.until(lambda: self.hits("restoredmagnet"))
-        self.assertEqual(self.hits("completedcobalt"), [])
+        self.assertEqual(self.hits("privateperidot"), [])
+        arrived = self.base / "arrived"
+        arrived.mkdir()
+        (arrived / "record.md").write_text(note("Archive", "privateruby"))
+        arrived.rename(self.canon / ".arrived")
+        (self.canon / "fence.md").write_text(note("Archive", "indexedfence"))
+        self.until(lambda: self.hits("indexedfence"))
+        self.assertEqual(self.hits("privateruby"), [])
+
+    def test_service_limits_writer_priority_and_home_writes(self):
+        unit = (TOOLS.parent / "templates/asha-search.service").read_text().splitlines()
+        self.assertTrue(any(line.startswith("ExecStart=/usr/bin/python3 -B ") for line in unit))
+        self.assertTrue({"Nice=10", "IOSchedulingClass=idle", "ProtectHome=read-only", "CacheDirectoryMode=0700",
+                         "ReadWritePaths=%C/asha/search"}.issubset(unit))
+        import search_index
+        self.assertIs(search_index.SearchIndexError.__base__, ValueError)
+        self.assertNotIn("IndexError", vars(search_index))
 
     def test_atomic_save_and_directory_moves(self):
         nested = self.canon / "first" / "deep"
         nested.mkdir(parents=True)
         target = nested / "record.md"
         target.write_text(note("Archive", "beforeword"))
-        self.daemon()
+        self.in_process_daemon()
         stamp = target.stat()
         temp = nested / ".write.tmp"
         temp.write_text(note("Archive", "secondword"))
         os.utime(temp, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         self.assertEqual(stamp.st_size, temp.stat().st_size)
         temp.replace(target)
+        after_save = tree_digest(self.canon)
         self.until(lambda: self.hits("secondword"))
+        self.assertEqual(after_save, tree_digest(self.canon))
         relocated = self.canon / "moved"
         nested.parent.rename(relocated)
         self.until(lambda: any(h["path"] == "moved/deep/record.md" for h in self.hits("secondword")))
@@ -196,23 +398,50 @@ class SearchDaemonTest(unittest.TestCase):
         self.until(lambda: not self.hits("afterrelocation"))
         moved_root.rename(self.canon)
         self.until(lambda: self.hits("afterrelocation"))
+        returned = self.canon / "returned/deep/record.md"
+        returned.write_text(note("Archive", "finaleventword"))
+        os.utime(returned, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        expected = tree_digest(self.canon)
+        self.until(lambda: self.hits("finaleventword"))
+        self.assertEqual(expected, tree_digest(self.canon))
 
     def test_links_refresh_with_membership_and_grammar(self):
-        self.daemon()
+        self.in_process_daemon()
         source = self.canon / "record.md"
         source.write_text(note("Archive", "inventarium [[Signal]] [hook](./Anchor.md)"))
         standard = self.until(lambda: self.hits("inventarium"))[0]["links"]
-        self.assertEqual(standard, {"resolved": [], "unresolved": ["./Anchor.md"]})
+        self.assertEqual(standard, {"resolved": [], "unresolved": [{"target": "./Anchor.md", "kind": "broken"}]})
         (self.canon / ".okfconfig").write_text('{"links":"obsidian"}')
-        self.until(lambda: "Signal" in self.hits("inventarium")[0]["links"]["unresolved"])
+        missing = {"target": "Signal", "kind": "broken"}
+        self.until(lambda: missing in self.hits("inventarium")[0]["links"]["unresolved"])
         target = self.canon / "Signal.md"
         target.write_text(note("Signal", "beacon"))
         (self.canon / "Anchor.md").write_text(note("Anchor", "anchorstone"))
         self.until(lambda: self.hits("inventarium")[0]["links"]["resolved"] == ["Anchor.md", "Signal.md"])
         target.unlink()
-        self.until(lambda: self.hits("inventarium")[0]["links"]["unresolved"] == ["Signal"])
+        self.until(lambda: self.hits("inventarium")[0]["links"]["unresolved"] == [missing])
         (self.canon / ".okfignore").write_text("Anchor.md\n")
-        self.until(lambda: self.hits("inventarium")[0]["links"]["resolved"] == [])
+        excluded = {"target": "./Anchor.md", "kind": "excluded"}
+        self.until(lambda: excluded in self.hits("inventarium")[0]["links"]["unresolved"])
+        for folder in ("east", "west"):
+            sub = self.canon / folder
+            sub.mkdir()
+            (sub / "Signal.md").write_text(note("Signal", "beacon"))
+        ambiguous = {"target": "Signal", "kind": "ambiguous"}
+        self.until(lambda: self.hits("inventarium")[0]["links"]["unresolved"] == [excluded, ambiguous])
+        (self.canon / ".okfignore").write_text("Anchor.md\nignore\n")
+        ignored = self.canon / "ignore"
+        ignored.mkdir()
+        ghost = {"target": "Ghost", "kind": "broken"}
+        source.write_text(note("Archive", "inventarium [[Ghost]]"))
+        self.until(lambda: self.hits("inventarium")[0]["links"]["unresolved"] == [ghost])
+        (ignored / "Ghost.md").write_text(note("Ghost", "ghostoctagon"))
+        self.until(lambda: self.hits("inventarium")[0]["links"]["unresolved"] == [{**ghost, "kind": "excluded"}])
+        source.write_text(note("Archive", "freshinventarium [[Ghost]]"))
+        os.utime(source, ns=(1_000_000_000, 1_000_000_000))
+        expected = tree_digest(self.canon)
+        self.until(lambda: self.hits("freshinventarium"))
+        self.assertEqual(expected, tree_digest(self.canon))
 
     def test_second_writer_and_rebuild_lose_lock(self):
         self.daemon()
@@ -324,7 +553,7 @@ class SearchDaemonTest(unittest.TestCase):
         source.write_text(note("Archive", "leadneedle [loop](./loop.md)"))
         (self.canon / "loop.md").symlink_to("loop.md")
         self.daemon()
-        self.assertEqual(self.hits("leadneedle")[0]["links"]["unresolved"], ["./loop.md"])
+        self.assertEqual(self.hits("leadneedle")[0]["links"]["unresolved"], [{"target": "./loop.md", "kind": "broken"}])
         outside = self.base / "outside"
         outside.mkdir()
         (outside / "record.md").write_text(note("Archive", "externalscope"))
@@ -338,6 +567,28 @@ class SearchDaemonTest(unittest.TestCase):
         linked.symlink_to(outside, target_is_directory=True)
         self.until(lambda: not self.hits("beforelink"))
         self.assertEqual(self.hits("externalscope"), [])
+
+    def test_open_descriptor_must_match_expected_path(self):
+        from search_index import read_stable
+        from search_records import IncompleteRecord
+
+        folder = self.base / "outside"
+        folder.mkdir()
+        (folder / "record.md").write_text(note("Archive", "outsideoctagon"))
+        alias = self.canon / "alias"
+        alias.symlink_to(folder, target_is_directory=True)
+        path = alias / "record.md"
+        with self.assertRaisesRegex(IncompleteRecord, "opened path differs"):
+            read_stable(path, path.lstat())
+
+    def test_bundle_controls_do_not_read_outside_root(self):
+        (self.canon / "record.md").write_text(note("Archive", "inventarium [[Signal]]"))
+        elsewhere = self.base / "settings.json"
+        elsewhere.write_text('{"links":"obsidian"}')
+        (self.canon / ".okfconfig").symlink_to(elsewhere)
+        self.run_cli("rebuild")
+        self.assertEqual(self.hits("inventarium")[0]["links"]["unresolved"], [])
+        self.assertEqual(self.run_cli("status")["skipped_count"], 1)
 
     def test_event_after_startup_read(self):
         from search_index import load_roots, open_writer, read_stable
