@@ -22,7 +22,8 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 # The installer and doctor call codex/claude for search MCP registration, which
 # test_search_install.py covers. Name absent CLIs here, so a host codex or claude
-# (working or not) never runs against these fixtures.
+# (working or not) never runs against these fixtures. U8 gives its one install a
+# codex stand-in, to hold what Codex's rewrite of config.toml keeps.
 NO_NATIVE_CLI=(ASHA_CLAUDE_CMD="$SANDBOX/no-claude" ASHA_CODEX_CMD="$SANDBOX/no-codex")
 
 run() { # forwards to drift-check with sandbox HOME
@@ -620,10 +621,13 @@ else
 fi
 
 echo ""
+# Install writes config.toml through `codex mcp add`, so Codex owns its layout and
+# mode: foreign values and comment lines must survive, not bytes. Codex 0.172.0
+# drops comments beside foreign mcp_servers tables, so the fixture has none there.
 # The doctor remains read-only: it diagnoses preserved explicit hooks=false
 # rather than granting trust or flipping the user's feature flag on their behalf.
 if env "${NO_NATIVE_CLI[@]}" python3 - "$REPO_ROOT" "$SANDBOX" <<'PY_U8_DOCTOR'
-import hashlib, json, os, pathlib, shlex, site, subprocess, sys, tempfile
+import collections, hashlib, json, os, pathlib, shlex, shutil, site, subprocess, sys, tempfile
 tomllib = __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")
 root, work = map(pathlib.Path, sys.argv[1:])
 sys.dont_write_bytecode = True
@@ -646,16 +650,28 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
     env = {'HOME':directory, 'PATH':os.environ['PATH'], 'USER':os.environ.get('USER','test'),
            'PYTHONPATH':site.getusersitepackages()}
     env.update({key: os.environ[key] for key in ('ASHA_CLAUDE_CMD', 'ASHA_CODEX_CMD')})
-    installed = subprocess.run([str(root/'install.sh'),'--target','codex'], cwd=root,
-        env=env, capture_output=True, timeout=180)
+    with tempfile.TemporaryDirectory(dir=work) as tools:
+        codex = pathlib.Path(tools)/'codex'
+        shutil.copy(root/'tests/fixtures/codex-mcp-rewrite.py', codex)
+        codex.chmod(0o700)
+        writing = dict(env, PATH=tools + os.pathsep + env['PATH'])
+        del writing['ASHA_CODEX_CMD']
+        installed = subprocess.run([str(root/'install.sh'),'--target','codex'], cwd=root,
+            env=writing, capture_output=True, timeout=180)
     assert installed.returncode == 0, installed.stderr.decode()
-    assert raw in config.read_bytes()
-    parsed = tomllib.loads(config.read_text())
+    after = config.read_bytes().decode()
+    parsed = tomllib.loads(after)
+    assert parsed['mcp_servers'].pop('asha-search', {}).get('command') == 'python3', 'no registration'
+    # JSON text keeps false/0 and 1/1.0 apart, which == does not.
+    typed = lambda text: json.dumps(text, sort_keys=True, default=repr)
     original = tomllib.loads(raw.decode())
-    assert parsed['features'] == original['features']
-    assert parsed['mcp_servers'] == original['mcp_servers']
-    assert parsed['hooks']['state'] == original['hooks']['state']
-    assert config.stat().st_mode & 0o777 == 0o640
+    assert typed(parsed) == typed(original), f'foreign values changed: {parsed} != {original}'
+    comments = lambda text: collections.Counter(
+        line.strip() for line in text.splitlines() if line.lstrip().startswith('#'))
+    lost = comments(raw.decode()) - comments(after)
+    assert not lost, f'comment lines lost: {sorted(lost)}'
+    assert config.stat().st_mode & 0o777 & ~0o640 == 0, 'config.toml mode widened'
+    config.chmod(0o640)
 
     hooks = home/'.codex/hooks.json'
     ledger = home/'.asha/install-manifests/codex.json'
@@ -713,8 +729,8 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
             assert b'explicit features.hooks=false' in checked.stdout
         print(f'U8 doctor {case}: rc={checked.returncode}, outcome={probe.outcome}, {probe.detail}')
 PY_U8_DOCTOR
-then ok "U8 read-only doctor preserves foreign bytes, parsed trust, modes and artifacts"
-else fail "U8 read-only doctor preserves foreign bytes, parsed trust, modes and artifacts"
+then ok "U8 install keeps foreign values and comments; read-only doctor preserves bytes, trust, modes and artifacts"
+else fail "U8 install keeps foreign values and comments; read-only doctor preserves bytes, trust, modes and artifacts"
 fi
 
 # ---------------------------------------------------------------------------

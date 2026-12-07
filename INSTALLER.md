@@ -378,6 +378,16 @@ User-managed entries survive `--force`. The drift check reports a missing
 entry with a receipt as drift and a wholly absent registration as INFO.
 Writer and index configuration are covered in [Search](plugins/search/README.md).
 
+A `codex` on `PATH` that cannot run is not the unavailable case: when it
+fails to start or its MCP command fails, the Codex install target fails.
+
+Codex writes `config.toml` and owns its formatting: after `codex mcp add`
+or `codex mcp remove`, line ends, blank lines, table order and the file
+mode may differ (0.172.0 leaves it 0600). Asha keeps foreign values, and
+comments except these: Codex 0.172.0 drops those above, inside and beside
+every `[mcp_servers.*]` table, which Asha does not restore. Copy any you
+need before installing or uninstalling.
+
 ## Test plugin
 
 `plugins/test/` ships one of every primitive emitting a unique sentinel

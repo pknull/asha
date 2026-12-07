@@ -191,11 +191,15 @@ workspace contains the checkout that `~/.local/bin/asha` points to.
 #### Installer preservation boundary
 
 Codex owns `config.toml`. For the search MCP registration, Asha delegates
-config writes to `codex mcp add` and `codex mcp remove`. Codex may create or
-reformat the file. Asha records the intended entry before adding it and
-checks ownership against `codex mcp get asha-search --json` before changing
-or removing it. If the CLI is unavailable, install continues with search MCP
-reported as unregistered.
+config writes to `codex mcp add` and `codex mcp remove`. Codex may create the
+file and owns its formatting and mode. The contract is on content, not
+bytes: foreign values survive, and so do comments, except that Codex 0.172.0
+drops the comments above, inside and beside every `[mcp_servers.*]` table
+(both commands, scratch homes). Asha records the intended entry before adding
+it and checks ownership against `codex mcp get asha-search --json` before
+changing or removing it. If the CLI is unavailable, install continues with
+search MCP reported as unregistered; a `codex` that is found but cannot run
+fails the Codex install target.
 
 Hook setup only reads `config.toml`, following a dotfiles symlink. It
 validates that the file is regular and parses as TOML, that `features` and
