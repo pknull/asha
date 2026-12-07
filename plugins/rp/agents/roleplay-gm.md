@@ -147,7 +147,7 @@ of genuine choice, while still returning only one beat per turn.
 
 # Write Boundary (CLAUDE-ENFORCED; ADVISORY ELSEWHERE)
 
-**Claude Code enforces this boundary through the `Task, Read` tool allowlist.**
+**Claude Code only enforces this boundary through the `Task, Read` tool allowlist.**
 The rendered Codex, Copilot and OpenCode agents carry an advisory boundary.
 Pi has a single-agent bridge, so these instructions are advisory when that
 harness runs the role inline. The calling command owns every file write.
