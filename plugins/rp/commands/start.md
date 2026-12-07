@@ -74,6 +74,8 @@ Task:
   model: haiku
   prompt: |
     QUERY: "last session summary"
+    PROJECT_DIR: "<absolute project directory>"
+    SESSION_FILE: "<absolute path returned by rotate --start>"
     SESSION_RANGE:
       end: "[today's date]"
 ```

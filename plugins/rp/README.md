@@ -1,6 +1,6 @@
 # RP Plugin
 
-**Version**: 0.8.2
+**Version**: 0.9.0
 
 Live-interactive roleplay: session lifecycle, per-turn continuity gating, canon ratification, and world/history lookup. The *verbs* of running a game live here; the *nouns* — canon, character registers, rulesets, the invariants projection — stay in the consuming project.
 
@@ -396,10 +396,22 @@ beat; dropped, it is listed under Not carried. Its lines are never the brief's
 own for `via: brief`: a description points at a note, it is not one of its
 lines. The walk skips hidden directories and what the bundle's `.okfignore`
 excludes (a book's `work/` drafts stay out), and a `canon_index` row naming no
-bundle is a warning. The GM reads the note the entry names instead
-of spawning world-lookup, which it keeps for a noun the index does not list;
-world-lookup and timeline-search themselves read a directory's index before any
-glob.
+bundle is a warning. The GM directly reads the note the entry names.
+
+The GM delegates its other mid-turn lookups in parallel where independent.
+`world-lookup` handles canon and `timeline-search` handles prior beats and
+rulings. They open their sources through [Search](../search/README.md),
+use the project register for fallback, and return a digest capped at 3,200
+UTF-8 bytes with source pointers and verbatim quotations. A quoted lookup
+source counts as opened for priced stakes. The gate verifies the quote from
+its underlying file.
+
+Claude Code enforces the GM's Task and Read allowlist and uses Haiku for
+these lookups. Codex renders agent instructions and inherits an available
+Codex model. The command needs two levels of nested agents. On Codex V1,
+configure `agents.max_depth` to at least 2 for an RP session. The GM tool boundary is advisory on
+Codex, Copilot and OpenCode. Asha's Pi bridge is single-agent. Copilot,
+OpenCode and Pi have no Asha search MCP registration yet.
 
 **Keyed entries** are the SillyTavern lorebook idea, owned by the project: the
 canon register's `keyed_entries` row (globs), else `keyed-entries.md` beside the

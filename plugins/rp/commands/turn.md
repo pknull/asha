@@ -148,7 +148,9 @@ LOOP:
     model: <GM_MODEL>
     prompt: |
       KEEPER_INPUT: <the {command_args} from /rp:turn>
-      SESSION_FILE: <SESSION_FILE>
+      PROJECT_DIR: <absolute project directory>
+      SESSION_FILE: <SESSION_FILE as an absolute path>
+      BEFORE_BEAT: <current beat label's number, when numbered>
       BRIEF: Work/rp/.gate/brief.md
       LIVE_STATE: <the brief report's live_state>
       BRIEF_READS: <the brief report's reads>
@@ -160,26 +162,23 @@ LOOP:
       large file returns only its first part; one past 25,000 tokens is
       refused. Built for this turn from disk, it carries the
       current state, the Day Plan, the recent beats and the keyed entries
-      that match this input, each naming its file. Cite the file a fact
-      comes from, never the brief; open a source or a beat it does not
-      carry when the beat rests on it. A quote the brief gives you from its
-      file (a keyed entry's verified quote, a GM DECISION or RULING line it
-      carries whole) counts as opened, for a priced stake too: cite it
-      with that file as it stands and do not open the file again. A line
-      it cut to its head is a lead: read it whole. Current state (who is alive and
-      where, the day, stats, what is on the PC, standing facts) comes from
-      the brief and the LIVE_STATE ranges it names, never from
-      Memory/invariants.md, which holds static canon.
+      that match this input, each naming its file. Read canon notes named
+      in the brief directly. Cite each underlying file. A whole or verified
+      brief quote counts as opened for a priced stake. A clipped or
+      unverified quote is a lookup lead. Take current state from BRIEF and
+      LIVE_STATE.
 
-      Batch tool calls: after BRIEF, issue in one message every Read and
-      Grep that does not wait on another's result, and check the
-      SOURCE_LOG quotes the brief does not give you in one more message
-      (one Grep per file, quotes as alternatives, their ( ) [ ] . * + ?
-      | escaped). A quote the brief
-      verified, or a line it carries whole, needs no search. Spawn the
-      character agents of one trigger in one message when
-      neither answers the other; in turn only when one's answer is
-      the other's trigger. Every character agent returns inside your
+      Delegate every other mid-turn lookup to world-lookup (canon, profiles,
+      rules) or timeline-search (past events, omitted beats and rulings).
+      Send independent Task calls in parallel after BRIEF, with the precise
+      question, source or beat references, the project and session paths
+      and the exclusive beat cutoff. Batch independent direct Reads for
+      brief-listed canon notes with those calls. Use the digest's verbatim
+      quote and underlying source path in SOURCE_LOG. When a priced stake
+      rests on a digest, require the full rule and its qualifiers before
+      making the ruling. The quote gate still verifies the underlying
+      source. Spawn character agents together when neither answers the other.
+      Every character agent returns inside your
       run before you report; your one report is the block set, never
       a status note (a character agent that failed is written in GM
       voice, the failure on its GM_SPAWN_LOG line).

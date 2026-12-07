@@ -942,11 +942,11 @@ class ContractTests(unittest.TestCase):
         # Q8: a SOURCE_LOG quote verified in this turn's brief (via: brief) is opened for the priced-stakes rule
         gm = self.read("plugins/rp/agents/roleplay-gm.md")
         fidelity = gm.split("\n# Source Fidelity", 1)[1].split("\n---", 1)[0]
-        priced = next(line for line in fidelity.splitlines() if "Priced stakes must be opened" in line)
+        priced = next(block for block in fidelity.split("\n- ") if "Priced stakes must be opened" in block)
         self.assertIn("`via: brief`", priced)
         self.assertIn("counts as opened", priced)
         integration = gm.split("\n# /rp:turn Integration", 1)[1]
-        rule = next(line for line in integration.splitlines() if line.startswith("- **Read `BRIEF` first.**"))
+        rule = next(block for block in integration.split("\n- ") if block.startswith("**Read `BRIEF` first.**"))
         self.assertIn("counts as opened", rule)
         self.assertIn("do not open it again", rule)
         self.assertNotIn("source actually opened this turn, from the project root; nothing else", integration)
@@ -971,12 +971,12 @@ class ContractTests(unittest.TestCase):
         # limit, came back cut by the harness's token cap (truncatedByTokenCap), and every capped read had none
         gm = self.read("plugins/rp/agents/roleplay-gm.md")
         integration = gm.split("\n# /rp:turn Integration", 1)[1]
-        rule = next(line for line in integration.splitlines() if line.startswith("- **Read `BRIEF` first.**"))
+        rule = next(block for block in integration.split("\n- ") if block.startswith("**Read `BRIEF` first.**"))
         self.assertIn("one message", rule)
         self.assertIn("`BRIEF_READS`", rule)
         self.assertIn("`limit`", rule)
-        batch = next(line for line in integration.splitlines() if line.startswith("- **Batch tool calls.**"))
-        for needle in ("one message", "Grep", "Read", "verified", "do not search"):
+        batch = next(block for block in integration.split("\n- ") if block.startswith("**Batch direct"))
+        for needle in ("brief-listed note Reads", "independent lookup calls", "verbatim", "underlying files"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, batch)
         spawning = gm.split("\n# Spawning Character Agents", 1)[1].split("\n# Synthesis Protocol", 1)[0]

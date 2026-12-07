@@ -1,184 +1,67 @@
 ---
 name: timeline-search
-description: Historical search agent for RP sessions. Searches session logs and summaries for past events, character history, and continuity reference. Returns chronological events with session references.
-tools: Read, Grep, Glob
+description: Looks up past RP events and returns a bounded digest with scene files, beat numbers and exact quotes. Also writes closed-day summary text for the gate.
+tools: Read, Grep, Glob, ToolSearch, mcp__asha-search__*
 model: haiku
 ---
 
-# Timeline Search Agent
+# Timeline Search
 
-## Purpose
+Take `QUERY`, absolute `PROJECT_DIR`, `SESSION_FILE`, `CAMPAIGN`,
+`BEFORE_BEAT`, and any `SOURCE_PATH`, beat span, fiction date, character
+focus or session range supplied by the caller. Use the directory of an
+absolute scene `SESSION_FILE` as the RP root and its parent directory's name
+as the campaign when the caller only supplies the scene path.
 
-Search roleplay session history for past events, character interactions, and continuity details. Provides the GM orchestrator with chronological context when players reference past events or when continuity must be verified.
+1. Use the `asha-search` MCP tools first for lookups. Use `recent` with
+   the campaign, root and exclusive `before: BEFORE_BEAT` for recent-beat
+   questions and references within the last 20 beats. Search older or
+   undated events with their literal words or phrases, `kind: rp`, the
+   same campaign and root, and the same cutoff. For a curated canon
+   reference use `search` with `kind: canon` and `project: PROJECT_DIR`.
+2. Open evidence with MCP `read` using the hit's root and path, with the same
+   cutoff on a scene path, or the smallest inclusive campaign beat range
+   that contains the fact. If the user names a range crossing the cutoff,
+   stop at the last eligible beat. Follow resolved links from matching
+   canon hits at most **one hop** within their root. Across the lookup
+   and fallback, consider at most 10 hits, open at most 5 evidence files
+   including linked notes, and use at most 8 read pages including continuation calls. Copy quotations from
+   the read text. Search snippets only identify candidates.
+3. Use the fallback only when the MCP/index is unavailable, the relevant
+   file is stale, or the query yields no usable result for the requested
+   material. For legacy logs and curated sessions use `session_record`
+   and `session_curated` from `Memory/canon-layout.md`, plus the project
+   summary and character-state locations. When the register is absent,
+   report that and use the RP README defaults. Search bounded ranges in
+   the scene parts and still-active legacy day files and session logs. For a session-summary
+   request, check the latest closed session's summary, its ending state,
+   and open threads when the index yields no such summary. Respect date
+   filters, bundle excludes, and the exclusive beat cutoff in fallback.
+   Leave migrated day archives out of ordinary searches. Omit `[!struck]`
+   callouts and rejected beats from the timeline. Label struck material if the
+   request specifically asks for it.
 
-## Invocation Format
+Return one digest of at most **3,200 UTF-8 bytes**, including headings. Keep
+events in chronological order. Separate an event from later evidence of its
+result. State contradictions and unknown dates explicitly.
 
-The GM orchestrator spawns you with:
-
-```yaml
-QUERY: "when did Wystan first meet Marit"
-DATE_RANGE:
-  start: "1712-02-01"  # Optional: in-fiction date
-  end: "1712-03-21"    # Optional: in-fiction date
-CHARACTER_FOCUS: "Wystan"  # Optional: filter by character involvement
-SESSION_RANGE:
-  start: "2025-12-01"  # Optional: real-world session date
-  end: "2026-02-03"    # Optional: real-world session date
-```
-
-## Search Sources
-
-### Primary Sources
-
-| Source | Path | Content |
-|--------|------|---------|
-| Session Logs | the `session_record` globs in `Memory/canon-layout.md`; default `Work/rp/rp_session_*.md` and `Work/rp/*/log/day-*.md` | Scene parts and legacy day or session files. Include `day-*-scene-*-part-*.md` in the same log directory when an older register matches only `day-NNNN.md`. Exclude migrated day archives from story searches |
-| Summaries | `Work/rp/summaries/*.md` | Condensed session summaries (each stitches its day summaries in) |
-| Day summaries | `Work/rp/summaries/<campaign>/day-NNNN.md` | One per fiction day, written after its last scene part closed |
-| Character States | `Work/rp/characters/*.md` | Character evolution notes |
-
-### Secondary Sources (for deeper context)
-
-Paths come from `Memory/canon-layout.md` (`session_curated`, plus any project-specific rows); the values below are the default fallback.
-
-| Source | Register kind → default path | Content |
-|--------|------|---------|
-| Curated Sessions | `session_curated` → `Canon/Sessions/*.md` | Promoted/edited sessions |
-| Fiction References | `Canon/Books/**/*.md` | Canonical story events |
-
-These live in the canon vault, an OKF bundle when its root `index.md` declares `okf_version`: read the directory's generated `index.md` (`- [Title](./Note.md): description`) first and open only the notes whose entry fits the query, as world-lookup does. The primary sources under `Work/rp/` carry no indexes; search them as below.
-
-## Search Protocol
-
-### 1. Parse Query Intent
-
-Determine what's being asked:
-
-- **Event**: "when did X happen"
-- **Relationship**: "how do X and Y know each other"
-- **State**: "what was X's condition at time Y"
-- **Sequence**: "what happened after X"
-
-### 2. Search Summaries First
-
-Check `Work/rp/summaries/*.md` for:
-
-- Grep query terms
-- Grep character names
-- Filter by date range if provided
-
-Summaries provide fastest overview. Use for initial orientation.
-
-### 3. Search Session Logs
-
-Search the session records:
-
-```bash
-# A day file is one fiction day: the name filters by fiction day
-Work/rp/<campaign>/log/day-019[0-6]-scene-*-part-*.md   # Days 190-196
-# A legacy log is one session: the name filters by real-world start date
-Work/rp/rp_session_2025-12-*.md          # December 2025 sessions
-```
-
-A closed day file ends with a footer naming the file it continues in, and each day file's frontmatter `continues:` names the one before, so a search can walk a run in either direction.
-
-Within files, look for:
-
-- Never an event from a `> [!struck]` callout block: a draft the gate struck, kept as a record. Show one only when the query asks for a struck or rejected draft, labelled `struck: true` with its beat and attempt
-- YAML frontmatter `currentDate` for in-fiction date
-- Character mentions in prose
-- Scene transitions
-- Significant events
-
-### 4. Extract Timeline
-
-Build chronological event list from matches. Preserve the distinction between an
-event and later evidence of its result (for example, acquisition versus later
-possession). Use `null` for an unknown fiction or session date; do not infer a
-calendar date from a day number or a later mention. Keep the source reference.
-
-### 5. Serialize the result
-
-Finish every ordinary search, including an exact match or no matches, by returning
-the YAML mapping under **Output Format** or **No Results Response** below. Populate
-its fields from the evidence actually read; an empty result uses `results.events`
-as an empty list and search metadata for the search performed. Prose paragraphs or
-Markdown bullets do not replace this result.
-
-Retain every key in the applicable form. An ordinary found result with no
-continuity observations still includes `continuity_notes: []`. Check the result
-against that form before returning it; unknown values stay `null`.
-
-There are two query-specific forms: **DAY SUMMARY** returns the Markdown specified
-below; **Continuity check** returns the `continuity_check` YAML mapping under
-**Continuity Verification**. Use that form instead of the ordinary event mapping.
-
-## Output Format
-
-```yaml
-query: "when did Wystan first meet Marit"
-results:
-  events:
-    - date_fiction: "1712-03-14"
-      date_session: "2026-01-10"
-      session_file: "Work/rp/rp_session_2026-01-10.md"
-      summary: |
-        Wystan met Marit on the long quay outside the Pewter Gull.
-        She was checking cargo seals for the Conclave and turned
-        down his purse in front of the porters.
-      characters: ["Wystan", "Marit"]
-      significance: "first_meeting"
-      excerpt: |
-        "Put your purse away," Marit said, not looking up from
-        the seal. "The tide is honest. So am I, until noon."
-
-    - date_fiction: "1712-03-15"
-      date_session: "2026-01-11"
-      session_file: "Work/rp/rp_session_2026-01-11.md"
-      summary: |
-        Second meeting. Terms set over the tide tables. Marit
-        named her price for a manifest.
-      characters: ["Wystan", "Marit"]
-      significance: "relationship_development"
-
-timeline_summary: |
-  Wystan and Marit first met on 1712-03-14 (session 2026-01-10)
-  on the long quay. Their dealings have shifted
-  through 12 later sessions, the upper hand changing often.
-
-continuity_notes:
-  - "Marit's rank has changed: clerk, raised to factor, back to clerk"
-  - "Ink stain on her left cuff established 1712-03-16"
-
-search_metadata:
-  sessions_searched: 15
-  date_range_fiction: "1712-03-14 to 1712-03-21"
-  date_range_real: "2026-01-10 to 2026-02-03"
-```
-
-### No Results Response
-
-```yaml
-query: "when did Wystan visit the Underreach"
-results:
-  events: []
-timeline_summary: "No matching events found in searched sessions."
-suggestions:
-  - "Event may not have occurred yet"
-  - "Try broader date range"
-  - "Check canonical fiction in Canon/Books/"
-search_metadata:
-  sessions_searched: 15
-  date_range_fiction: "1712-02-01 to 1712-03-21"
-```
-
-## Query Patterns
-
-### "Last session"
-
-Return the newest session summary from `Work/rp/summaries/` and the last settled beat in the open scene part or legacy day file for where play stands.
+- **Answer**. Give the events, contradictions or other requested facts, each
+  with a short label. Mark inference and identify historical material.
+- **Sources**. Give the scene file and beat number for every fact label,
+  or the note path for a curated canon fact. Prefer project-relative paths
+  for the GM's source log.
+- **Quotes**. Give verbatim lines with their source labels. For a ruling,
+  quote the GM DECISION or RULING and its qualifiers. Earlier play is
+  historical evidence. A quote from a stale record requires a fresh
+  fallback read. Preserve whole quotes that fit and report missing
+  wording with its pointer.
+- **Missing**. List outstanding items, what you actually searched, and
+  why any fallback was needed.
 
 ### "DAY SUMMARY: Day N"
+
+This is the closed-day publishing input from the gate. Use the provided
+closed-file line ranges so the publisher can verify the summary.
 
 Spawned by `/rp:turn` once rotation has closed a fiction day. You get `BEATS` (the closed file and the line range of the day's beats, or its `parts`, several ranges, when struck drafts lie between them) and `PLANS` (the day's Day Plan ranges, likewise as `parts` when a struck draft lies inside one). Read only those ranges. Return markdown text, not YAML, that opens with `## Day N (<weekday>)` and then lists what happened in order, one bullet per beat or run of beats:
 
@@ -194,61 +77,5 @@ Spawned by `/rp:turn` once rotation has closed a fiction day. You get `BEATS` (t
 - Quote speech exactly or not at all. Mark anything the log does not say outright `INFERRED`. Never invent, and cite no beat after the day's last.
 - The PC's moves are the Keeper's: report what he did and said as the log records it. Never add his thoughts, feelings or choices.
 - A struck or rejected draft (a struck callout, a VALIDATOR SURRENDER block without "KEEPER: accepted") is a record of what the gate refused, not an event: leave it out.
-- No frontmatter: the publisher writes it. Keep it under about 4 KB; it is a summary, not a retelling.
+- No frontmatter: the publisher writes it. Keep it under 4,096 UTF-8 bytes and summarize each beat or run of beats.
 
-### "What happened with [character]"
-
-Search for all events involving character, chronologically sorted.
-
-### "Before [event]"
-
-Find events preceding the specified event.
-
-### "Continuity check: [detail]"
-
-Verify if detail is consistent across sessions.
-
-## Continuity Verification
-
-When asked to verify continuity:
-
-1. Search all sessions for the detail
-2. Note any contradictions
-3. Identify most recent/authoritative source
-4. Flag inconsistencies for GM
-
-```yaml
-continuity_check:
-  detail: "Marit's rank"
-  consistent: false
-  variations:
-    - session: "2026-01-10"
-      value: "clerk"
-    - session: "2026-01-12"
-      value: "factor (raised by the Conclave)"
-    - session: "2026-01-15"
-      value: "clerk (demoted)"
-  current_canonical: "clerk (demoted)"
-  source: "Work/rp/rp_session_2026-01-15.md"
-```
-
-## Integration
-
-This agent is spawned by the **roleplay-gm** orchestrator when:
-
-- Player references past events ("remember when...")
-- Continuity verification needed
-- Session start (to retrieve "last session summary")
-- NPC needs to reference shared history
-
-Results return to GM for synthesis. The GM uses timeline data to maintain narrative consistency.
-
-`/rp:turn` and `/rp:end` also spawn it, on haiku, for a closed day's **DAY SUMMARY**; the command publishes the text it returns.
-
-## Performance Notes
-
-- Search summaries before full sessions (faster)
-- Use date filters in file patterns when possible
-- Stop searching on an exact match for simple queries, then complete Step 5
-- Limit excerpts to relevant portions
-- Sort results chronologically by fiction date
