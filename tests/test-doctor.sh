@@ -20,8 +20,13 @@ command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not available" >&2;
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
+# The installer and doctor call codex/claude for search MCP registration, which
+# test_search_install.py covers. Name absent CLIs here, so a host codex or claude
+# (working or not) never runs against these fixtures.
+NO_NATIVE_CLI=(ASHA_CLAUDE_CMD="$SANDBOX/no-claude" ASHA_CODEX_CMD="$SANDBOX/no-codex")
+
 run() { # forwards to drift-check with sandbox HOME
-  env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+  env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
     bash "$REPO_ROOT/bin/asha-drift-check.sh" "$@"
 }
 
@@ -51,14 +56,14 @@ EOF
 chmod +x "$PORTABLE_BIN/wc" "$PORTABLE_BIN/stat"
 
 run_portable() { # run with BSD-like wc/stat behavior on every host
-  env -i HOME="$SANDBOX" PATH="$PORTABLE_BIN:$PATH" USER="${USER:-test}" \
+  env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PORTABLE_BIN:$PATH" USER="${USER:-test}" \
     bash "$REPO_ROOT/bin/asha-drift-check.sh" "$@"
 }
 
 # ---------------------------------------------------------------------------
 echo "--- fixture: real copilot install into sandbox HOME ---"
 mkdir -p "$SANDBOX/.copilot"
-if env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+if env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
      bash "$REPO_ROOT/install.sh" --target copilot >/dev/null 2>&1; then
   ok "sandbox copilot install succeeds"
 else
@@ -68,7 +73,7 @@ fi
 echo "--- fixture: real codex install into sandbox HOME ---"
 mkdir -p "$SANDBOX/.codex"
 printf 'features.hooks=true\n' > "$SANDBOX/.codex/config.toml"
-if env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+if env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
      bash "$REPO_ROOT/install.sh" --target codex >/dev/null 2>&1; then
   ok "sandbox codex install succeeds"
 else
@@ -77,7 +82,7 @@ fi
 
 # ---------------------------------------------------------------------------
 echo "--- test 0: doctor reports selected guidance and no retired experience capability ---"
-out="$(env -i HOME="$SANDBOX" PATH="$PATH" bash -c \
+out="$(env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" bash -c \
   'source "$1/lib/doctor.sh"; _asha_doctor_session_profile_section all' _ "$REPO_ROOT" 2>&1)"
 if [[ "$out" == *"session-guidance capability"* && "$out" != *"session-experience"* \
    && "$out" != *"experience-review"* && "$out" != *"native review gated"* ]]; then
@@ -111,7 +116,7 @@ if [[ $rc -ne 0 && "$out" == *"/plugins/test/"* ]]; then
 else
   fail "--with-canary drift requires optional canary sources (rc=$rc)"
 fi
-if env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+if env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
      bash "$REPO_ROOT/install.sh" --target copilot --with-canary >/dev/null 2>&1; then
   out="$(run --target copilot --with-canary 2>&1)"; rc=$?
   if [[ $rc -eq 0 && -L "$SANDBOX/.copilot/skills/test-ping" \
@@ -120,7 +125,7 @@ if env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
   else
     fail "--with-canary drift passes after an opt-in install (rc=$rc)"
   fi
-  out="$(env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+  out="$(env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
     bash "$REPO_ROOT/bin/asha" doctor copilot --with-canary 2>&1)"; rc=$?
   [[ $rc -eq 0 ]] \
     && ok "asha doctor forwards --with-canary" \
@@ -128,7 +133,7 @@ if env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
 else
   fail "with-canary doctor fixture installs"
 fi
-if env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+if env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
      bash "$REPO_ROOT/install.sh" --target copilot >/dev/null 2>&1 \
    && [[ ! -e "$SANDBOX/.copilot/skills/test-ping" \
       && ! -e "$SANDBOX/.copilot/agents/test-test-echo.agent.md" ]]; then
@@ -307,12 +312,12 @@ fi
 
 # ~/.local/bin reached through a non-canonical spelling is still on PATH.
 mkdir -p "$SANDBOX/.local/bin" "$SANDBOX/.local/share"
-out="$(env -i HOME="$SANDBOX" PATH="$SANDBOX/.local/share/../bin:$PATH" USER="${USER:-test}" \
+out="$(env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$SANDBOX/.local/share/../bin:$PATH" USER="${USER:-test}" \
   bash "$REPO_ROOT/bin/asha-drift-check.sh" --target copilot 2>&1 || true)"
 ! grep -q '\.local/bin not in PATH' <<<"$out" \
   && ok "doctor resolves PATH entries before the ~/.local/bin check" \
   || fail "doctor resolves PATH entries before the ~/.local/bin check"
-out="$(env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+out="$(env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
   bash "$REPO_ROOT/bin/asha-drift-check.sh" --target copilot 2>&1 || true)"
 grep -q 'WARN  ~/.local/bin not in PATH' <<<"$out" \
   && ok "doctor still warns when ~/.local/bin is absent from PATH" \
@@ -376,7 +381,7 @@ cat > "$VERSION_BIN/copilot" <<'EOF'
 EOF
 chmod +x "$VERSION_BIN/copilot"
 run_with_copilot_version() {
-  env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+  env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
     ASHA_COPILOT_CMD="$VERSION_BIN/copilot" ASHA_TEST_COPILOT_VERSION="$1" \
     bash "$REPO_ROOT/bin/asha-drift-check.sh" --target copilot
 }
@@ -458,7 +463,7 @@ if [[ -L "$skill_link" ]]; then
   else
     fail "--fix should not guess codex skill names"
   fi
-  env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
+  env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" \
     bash "$REPO_ROOT/install.sh" --target codex >/dev/null 2>&1 || true
   if [[ -L "$skill_link" ]]; then
     ok "reinstall restores the skill link"
@@ -515,7 +520,7 @@ fi
 echo "--- test 3a: every source Claude hook must be registered (#104) ---"
 # The real register_hooks renders the full source set into the sandbox settings.
 echo '{}' > "$SANDBOX/.claude/settings.json"
-if env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" bash -c \
+if env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" bash -c \
     'MARKET_ROOT="$1"; source "$1/lib/install.sh"; register_hooks' _ "$REPO_ROOT" >/dev/null 2>&1; then
   out="$(run --target claude 2>&1 || true)"
   if grep -q "every source hook is registered (claude)" <<<"$out"; then
@@ -617,7 +622,7 @@ fi
 echo ""
 # The doctor remains read-only: it diagnoses preserved explicit hooks=false
 # rather than granting trust or flipping the user's feature flag on their behalf.
-if python3 - "$REPO_ROOT" "$SANDBOX" <<'PY_U8_DOCTOR'
+if env "${NO_NATIVE_CLI[@]}" python3 - "$REPO_ROOT" "$SANDBOX" <<'PY_U8_DOCTOR'
 import hashlib, json, os, pathlib, shlex, site, subprocess, sys, tempfile
 tomllib = __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")
 root, work = map(pathlib.Path, sys.argv[1:])
@@ -640,6 +645,7 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
     config.chmod(0o640)
     env = {'HOME':directory, 'PATH':os.environ['PATH'], 'USER':os.environ.get('USER','test'),
            'PYTHONPATH':site.getusersitepackages()}
+    env.update({key: os.environ[key] for key in ('ASHA_CLAUDE_CMD', 'ASHA_CODEX_CMD')})
     installed = subprocess.run([str(root/'install.sh'),'--target','codex'], cwd=root,
         env=env, capture_output=True, timeout=180)
     assert installed.returncode == 0, installed.stderr.decode()
@@ -714,7 +720,7 @@ fi
 # ---------------------------------------------------------------------------
 echo "--- test 9: doctor gates the ~/.asha OKF bundle once its root index exists ---"
 okf_doctor() {
-  env -i HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" bash "$REPO_ROOT/bin/asha" doctor copilot 2>&1
+  env -i "${NO_NATIVE_CLI[@]}" HOME="$SANDBOX" PATH="$PATH" USER="${USER:-test}" bash "$REPO_ROOT/bin/asha" doctor copilot 2>&1
 }
 out="$(okf_doctor)" || true
 grep -q 'INFO  .*not an OKF bundle yet' <<<"$out" \
