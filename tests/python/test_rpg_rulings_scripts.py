@@ -1,4 +1,4 @@
-"""Tests for the scripts in plugins/rpg/skills/rulings/scripts/.
+"""Tests for the table scripts: dice/scripts/ and rulings/scripts/.
 
 roll.py and difficulty.py need rpg-dice 0.5.0 or later; draw.py needs rpg-card
 0.3.0 or later. Each group is skipped when its engine is not importable.
@@ -13,20 +13,20 @@ from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "plugins/rpg/skills/rulings/scripts"
+SKILLS = Path(__file__).resolve().parents[2] / "plugins/rpg/skills"
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+def load(skill, name):
+    spec = importlib.util.spec_from_file_location(name, SKILLS / skill / "scripts" / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-roll = load("roll")
-draw = load("draw")
-difficulty = load("difficulty")
+roll = load("dice", "roll")
+draw = load("dice", "draw")
+difficulty = load("rulings", "difficulty")
 
 
 def run(module, *argv):

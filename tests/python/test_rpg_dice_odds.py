@@ -1,4 +1,4 @@
-"""Tests for plugins/rpg/skills/mechanic-analysis/scripts/dice_odds.py.
+"""Tests for plugins/rpg/skills/dice/scripts/dice_odds.py.
 
 Needs rpg-dice 0.5.0 or later importable (installed, or a checkout on
 PYTHONPATH); skipped otherwise.
@@ -11,7 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from fractions import Fraction
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / "plugins/rpg/skills/mechanic-analysis/scripts/dice_odds.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "plugins/rpg/skills/dice/scripts/dice_odds.py"
 spec = importlib.util.spec_from_file_location("dice_odds", SCRIPT)
 assert spec is not None and spec.loader is not None
 do = importlib.util.module_from_spec(spec)

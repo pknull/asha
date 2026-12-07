@@ -1,20 +1,11 @@
 ---
 name: rpg-mechanic-analysis
 description: >-
-  Computes exact numbers for a particular tabletop RPG dice mechanic,
-  described by the user or taken from a published game: success chances,
-  outcome bands, the effect of a bonus, advantage, reroll, push, exploding
-  die, card draw, hand or house rule, how stress, sanity, hit points or a
-  usage die move over repeated rolls, how many rounds a fight, clock or
-  journey takes, who wins a fight or a race between clocks and what going
-  first is worth, and failure modes such as death spirals and dead ranges.
-  Uses rpg-dice (0.5.0 or later) for dice and rpg-card (0.3.0 or later) for
-  card draws; published rules are cited or marked unchecked. Use for what are
-  the odds, how likely, which of these options is better, what does this push
-  cost, how long will this fight last, or is this specific mechanic broken.
-  For general explanations without a specific setup, use
-  rpg-mechanics-fundamentals. A rules question with no numbers belongs to
-  rpg-router.
+  Compute exact odds for a particular tabletop RPG mechanic: outcomes,
+  bonuses, rerolls, stress or hit points over time, fight and clock
+  length, death spirals. Use for what are the odds, which option is
+  better, or is this broken. A bare dice expression goes to rpg-dice;
+  general explanations to rpg-mechanics-fundamentals.
 ---
 
 # Mechanic analysis
@@ -58,13 +49,8 @@ it directly, with a citation); designing a new mechanic to goals
    unchecked. Label rules as core, optional, variant, house or invented. Where
    a text is ambiguous or contradicts itself, list the readings, choose one,
    and say what changes under the others.
-3. **Write the dice in rpg-dice notation** (0.5.0 or later). Each term runs:
-   dice, `+N` per die, `=+N` total, success, then methods such as `kh`, `x`,
-   `f`, then a total check `t`. Terms add (`1d8+1d6`); parentheses group them
-   (`(1d10>=6)+(1d8>=6)`), and a total check across several terms needs a
-   group (`(1d20+1d4)t>=10`). Game meaning stays outside the notation: what a
-   face counts as, outcome bands, which dice a push rerolls.
-4. **Compute.** Run `scripts/dice_odds.py EXPR [EXPR ...]`. Figures are exact,
+3. **Write the dice in rpg-dice notation**, as the `rpg-dice` skill gives it.
+4. **Compute.** Run the `rpg-dice` skill's `scripts/dice_odds.py`. Figures are exact,
    explosions included; chains beyond the depth limit are reported, and each
    chance can be higher by up to that much. A seeded sample checks them. For outcome bands on a total, pass the band
    edges: `--bands 7,10` gives 6 or less, 7-9 and 10 or more. For rules that read individual faces
@@ -104,7 +90,7 @@ stress. With skill 4, what does a fifth die buy?"*
 
 - No rulebook needed: the description is the mechanic, a success-counting
   pool succeeding on 6 only.
-- Run `scripts/dice_odds.py "4d6>=6f<=1" "5d6>=6f<=1"`.
+- Run `dice_odds.py "4d6>=6f<=1" "5d6>=6f<=1"`.
 - Result (exact): the chance of any success rises from 51.8% to 59.8% (+8.0
   points). Sixes and ones are equally likely, so the chance of taking stress
   rises by the same amount, and expected stress per roll goes from 0.67 to
@@ -116,7 +102,7 @@ names a published game, so its rules are read and cited.
 - Rule: a D20 Test is 1d20 plus modifiers and succeeds at or above the target
   (SRD 5.2.1 p. 6, core). Advantage rolls two d20s and keeps the higher, and
   several sources still give two dice (pp. 7-8, core).
-- Run `scripts/dice_odds.py "1d20=+5t>=15" "2d20=+5kh1t>=15"`.
+- Run `dice_odds.py "1d20=+5t>=15" "2d20=+5kh1t>=15"`.
 - Result (exact): 11/20 = 0.55 without advantage, 319/400 = 0.7975 with it,
   so advantage adds 24.75 percentage points at this target.
 
@@ -169,10 +155,8 @@ mechanic.
 
 ## Resources
 
-- `scripts/dice_odds.py`: odds for one or more expressions, with comparison.
-  Needs rpg-dice 0.5.0 or later
-  (`pip install "git+https://github.com/pknull/rpg-dice.git@v0.5.0"`, or a
-  checkout on `PYTHONPATH`). Run with `--help`.
+- The `rpg-dice` skill: `scripts/dice_odds.py`, the notation and the library
+  requirements.
 - `scripts/rounds_until.py`: exact rounds until a running total reaches a
   target (fight length, clocks, stress), with rolled targets, critical hits,
   several actions a round, two-sided races and shared-roll races. Run with

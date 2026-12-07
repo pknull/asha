@@ -1,6 +1,6 @@
 # RPG Plugin
 
-**Version**: 0.2.1
+**Version**: 0.3.0
 
 Tabletop RPG tooling: managing the game library, and help with rules and
 mechanics for any system. The mechanics skills reason from how mechanics
@@ -31,12 +31,13 @@ Audit my DriveThruRPG library against the local RPG folder.
 | Skill | Purpose | Requirement |
 |---|---|---|
 | `router` | Picks the skills for an RPG request by kind of work, role and, where it matters, system and edition; answers rules lookups about a named game | — |
+| `dice` | Rolls, card draws and exact odds for dice expressions; owns the library requirement | rpg-dice, rpg-card |
 | `mechanics-fundamentals` | How resolution families, their add-ons and repeated rolls behave: what a +1 is worth, how swingy a mechanic is, where it breaks | — |
 | `mechanic-analysis` | Exact odds, variant impact, resource dynamics, fight length and races, and seeded fights between groups | rpg-dice, rpg-card |
 | `mechanic-design` | Designs or retunes a resolution mechanic and its pacing to goals, checked with exact rating ladders | rpg-dice, rpg-card |
-| `encounter-design` | Sizes a fight to goals: the party's chance to win, rounds, and the chance someone goes down | rpg-dice (via `mechanic-analysis`) |
-| `character-build` | Checks a character against a game's build rules and values each option in that game's odds; the player chooses | rpg-dice (via `mechanic-analysis`) |
-| `rulings` | Whether to roll, stakes, difficulty from intended odds, real rolls and card draws (open or hidden), recorded precedents | rpg-dice, rpg-card |
+| `encounter-design` | Sizes a fight to goals: the party's chance to win, rounds, and the chance someone goes down | rpg-dice (via `dice`, `mechanic-analysis`) |
+| `character-build` | Checks a character against a game's build rules and values each option in that game's odds; the player chooses | rpg-dice (via `dice`, `mechanic-analysis`) |
+| `rulings` | Whether to roll, stakes, difficulty from intended odds, rolls and draws through `dice`, recorded precedents | rpg-dice, rpg-card |
 | `oracle` | Graded yes-or-no answers and random tables, with each entry's exact chance | rpg-dice |
 | `dtrpg` | Audit a DriveThruRPG library against the curated local folder, fetch missing or updated files, place them, and find unclaimed comp copies | `drpg` uv tool, `DRPG_TOKEN` |
 

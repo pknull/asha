@@ -1,7 +1,7 @@
 # Valuing options over a fight
 
 Patterns for turning one roll's odds into an option's worth over a fight or
-a session. Each uses `rpg-mechanic-analysis`'s `scripts/dice_odds.py` (exact,
+a session. Each uses `rpg-dice`'s `scripts/dice_odds.py` (exact,
 rpg-dice 0.5.0 or later); the example numbers are exact for a d20+4 attack
 against 14 (55% to hit) dealing 1d8+3.
 

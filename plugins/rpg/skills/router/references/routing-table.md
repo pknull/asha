@@ -31,14 +31,15 @@ Adventures and settings: no separate skills (see Composition).
 
 | Skill | Status | Pick it when the request says |
 |---|---|---|
-| `rpg-rulings` | authored | "should this be a roll", "what DC should this be", "roll this for me", "make a hidden check", "draw a card to resolve this", "what happens on a partial", "the rules don't cover this", "keep the deck between draws" |
+| `rpg-dice` | authored | "roll this for me", "roll 3d6", "draw a card", "chances for this expression", a roll or draw with nothing to judge |
+| `rpg-rulings` | authored | "should this be a roll", "what DC should this be", "make a hidden check", "draw a card to resolve this", "what happens on a partial", "the rules don't cover this", "keep the deck between draws" |
 | `rpg-oracle` | authored | "ask the oracle", "is the bridge guarded", "roll on my encounter table", "random weather", "what's in the chest", "draw a tarot card for the scene", "how likely is each entry on this table", "make a random table from my list", solo or GM-less play |
 
 Keeping a running fight ("whose turn is it", "the ogre takes 9 damage",
 "mark her poisoned", "tick the alarm clock") and playing a character ("take
 Ivo's turn"): no skill. The table's VTT or bot keeps the tracker, or the GM's
 notes if there is none, and players play their characters. A one-off roll,
-initiative included, is `rpg-rulings`' "roll this for me"; this package also
+initiative included, is `rpg-dice`'s job; this package also
 answers the rules and odds questions around the fight (`rpg-rulings`,
 `rpg-mechanic-analysis`).
 

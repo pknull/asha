@@ -66,7 +66,7 @@ print(f"P(success) = {p:.4f} ± {math.sqrt(p * (1 - p) / n):.4f} (n={n}, seed=1)
   differences being reported. 20,000 gives about ±0.003 on a probability near
   0.5.
 - Check the simulation against an exact figure where one exists, such as
-  the no-push case from `scripts/dice_odds.py`, before trusting the rest.
+  the no-push case from the `rpg-dice` skill's `scripts/dice_odds.py`, before trusting the rest.
 - Put each reading behind a parameter (`lock_all_ones` above) and report every
   reading the question touches.
 - For resource loops, track the state per run and report the distribution of

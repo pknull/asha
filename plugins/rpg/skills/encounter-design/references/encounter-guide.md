@@ -19,7 +19,7 @@ invented starting points.
 - **Hit points:** fixed, or the stat block's dice as an rpg-dice expression
   (`hp=5d8=+10`), rolled for each simulated fight.
 - **Attacks:** one `attack=` per attack in a round. The chance is the attack
-  roll against a typical defence: `dice_odds.py "1d20=+5t>=15"` gives the
+  roll against a typical defence: `rpg-dice`'s `dice_odds.py "1d20=+5t>=15"` gives the
   chance against defence 15. When defences differ a lot, use the most likely
   target's, or run each.
 - **Criticals and extra effects:** add an outcome, such as

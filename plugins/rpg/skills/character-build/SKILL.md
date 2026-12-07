@@ -1,17 +1,11 @@
 ---
 name: rpg-character-build
 description: >-
-  Builds or checks a tabletop RPG character within a named game's rules, for
-  any system: whether each choice is legal (prerequisites, point or level
-  budgets, limits), what each option is worth in that game's numbers (the
-  change in the odds of the checks and attacks the character will make, and
-  over a fight or a session), and the trade-offs between options, while the
-  player keeps every choice and the concept stays theirs. Rules are cited by
-  edition and page or marked unchecked; odds come from rpg-mechanic-analysis
-  with rpg-dice (0.5.0 or later). Use for check my character, is this build
-  legal, should I take +1 or this feature, which option is better for my
-  concept, or how much does this item help. Designing a game's own
-  advancement system goes to rpg-mechanic-design.
+  Check or build a tabletop RPG character in a named game's rules:
+  legality, what each option is worth in odds, and the trade-offs, with
+  the player keeping every choice. Use for check my character, is this
+  build legal, or which option fits my concept. Designing advancement goes
+  to rpg-mechanic-design.
 ---
 
 # Character build
@@ -51,7 +45,7 @@ writing the character's story, which stays with the player.
    with its rule and page, or the GM's ruling, and the smallest change that
    fixes it.
 4. **Value the options.** Write the rolls the option changes in rpg-dice
-   notation and compare them with `rpg-mechanic-analysis`'s
+   notation and compare them with `rpg-dice`'s
    `scripts/dice_odds.py`, with and without the option. Then scale to how
    often the roll happens: per attack, per fight or per session, using the
    patterns in [references/option-values.md](references/option-values.md)
@@ -96,8 +90,8 @@ claimed; the player's description is the mechanic.
 
 - [references/option-values.md](references/option-values.md): turning one
   roll's odds into an option's worth over a fight. Read for step 4.
-- Scripts used, in `rpg-mechanic-analysis`: `scripts/dice_odds.py` for each
-  option's odds and `scripts/rounds_until.py` for fight length.
+- Scripts used: `rpg-dice`'s `scripts/dice_odds.py` for each option's odds and
+  `rpg-mechanic-analysis`'s `scripts/rounds_until.py` for fight length.
 - Related: `rpg-mechanics-fundamentals` for what a +1 or advantage is worth
   in general; `rpg-encounter-design` for how a party fares in a fight;
   `rpg-router` for rules lookups.

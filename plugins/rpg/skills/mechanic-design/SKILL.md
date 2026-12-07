@@ -1,18 +1,11 @@
 ---
 name: rpg-mechanic-design
 description: >-
-  Designs or tunes a tabletop RPG resolution mechanic to stated goals: target
-  success chances at each rating, how often partial or critical results occur,
-  how much a step of advancement should matter, how swingy it should feel and
-  how quick it is to read; and the pacing around it, such as hit points,
-  damage, armour and clock sizes set so fights and scenes take the intended
-  number of rounds or a race between clocks has the intended chance. Proposes candidate families, sets their parameters,
-  checks them with exact rating ladders from bundled scripts (rpg-dice 0.5.0
-  or later for dice, rpg-card 0.3.0 or later for cards), and reports
-  trade-offs and alternatives. Use to design a dice or card mechanic for a
-  game or hack, replace or retune an existing one, make a mechanic less
-  swingy, place band edges or target numbers, decide how ratings should
-  scale, or size damage, health and clocks to a pace.
+  Design or tune a tabletop RPG dice or card mechanic to goals: success,
+  partial and critical rates, advancement, swinginess, and damage, health
+  and clock pacing, checked with exact ladders. Use to create, replace or
+  retune a mechanic, place target numbers, or size a fight or clock to a
+  pace.
 ---
 
 # Mechanic design

@@ -1,20 +1,11 @@
 ---
 name: rpg-mechanics-fundamentals
 description: >-
-  Explains how tabletop RPG resolution mechanics behave as families, without
-  needing each game's rulebook: percentile roll-under, d20 against a target,
-  bell curves (2d6, 3d6, Fate dice), success-counting pools, highest-die
-  pools, step dice, card draws (standard decks and tarot), diceless
-  resolution, the layers on top such as advantage, rerolls, exploding dice,
-  opposed rolls, degrees of success and resource loops, and what happens over
-  a fight or scene: hit points, wounds, armour, stress, initiative, action
-  economy, clocks, countdowns and usage dice. Gives the
-  concepts, general figures and trade-offs; exact numbers for a particular
-  setup come from rpg-mechanic-analysis, and designing to goals from
-  rpg-mechanic-design. Use to explain why a kind of mechanic feels swingy or
-  what a bonus is generally worth, to compare families (d20 or 2d6, pool or
-  target number, hit points or wounds), to explain why fights drag or end too
-  fast, or to explain a mechanic to players.
+  Explain how families of tabletop RPG mechanics behave: d20, percentile,
+  bell curves, pools, step dice, cards, diceless, and layers such as
+  advantage or clocks. Use to compare families or explain why something
+  feels swingy or fights drag. Exact numbers go to rpg-mechanic-analysis;
+  design to rpg-mechanic-design.
 ---
 
 # Mechanics fundamentals

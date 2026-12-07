@@ -1,18 +1,11 @@
 ---
 name: rpg-rulings
 description: >-
-  Makes and applies rulings at the tabletop RPG table, for any system and
-  starting from a named game's own procedure: whether an action needs a roll, what success and failure will mean, how hard it is
-  (a target number set from the intended chance), rolling the dice or drawing
-  standard or tarot cards for real to resolve actions (open, or hidden and
-  GM-only, with a log and a deck kept between draws), reading the result into consequences without deciding for
-  player characters, and recording rulings so later ones agree. Uses rpg-dice
-  (0.5.0 or later) and rpg-card (0.3.0 or later). Serves a human GM's
-  assistant or an agent GM. Use for should I call for a roll, what DC should
-  this be, roll this for me, make a hidden check, draw a card to resolve
-  this, what happens on a partial success, or how to rule on something the rules do
-  not cover. Rules lookups go to rpg-router, odds for a mechanic to
-  rpg-mechanic-analysis, and designing a mechanic to rpg-mechanic-design.
+  Make and apply rulings at the RPG table: whether to roll, stakes and
+  difficulty, hidden and open checks, consequences, and a record of past
+  rulings. Use for what DC, make a hidden check, or what happens on a
+  partial. Plain rolls and draws go to rpg-dice; rules lookups to
+  rpg-router.
 ---
 
 # Rulings at the table
@@ -71,8 +64,9 @@ which stay with the GM.
    printed difficulty steps so their chances show too. Round to those steps,
    and say which step and chance result. If one goal
    needs several rolls, the chances multiply (see `rpg-mechanics-fundamentals`).
-5. **Roll or draw for real.** `scripts/roll.py EXPR --label WHAT` for dice,
-   `scripts/draw.py --deck DECK --state FILE` for cards kept between draws
+5. **Roll or draw for real** with the `rpg-dice` skill: `scripts/roll.py EXPR
+   --label WHAT` for dice, `scripts/draw.py --deck DECK --state FILE` for cards
+   kept between draws
    (say whether the session deck is new or continuing). Unseeded in play;
    `--hidden` for GM-only checks; `--log FILE` keeps a session record for
    both. `draw.py --odds COND` gives the exact chance for the next card from
@@ -102,7 +96,7 @@ and roll it."* Published rules are involved, so they are cited.
   Hard (20, 30%); pick one and say which.
 - Stakes before rolling: success reaches the balcony unseen; failure slides
   back down loudly enough for the guards to hear. No damage is claimed.
-- `scripts/roll.py "1d20=+5t>=15" --label "Athletics (climb)"` rolls it.
+- `roll.py "1d20=+5t>=15" --label "Athletics (climb)"` rolls it.
 
 *An invented 2d6 game: 10+ full success, 7-9 success at a cost, 6 or less the
 GM's move. The character has +1.*
@@ -110,18 +104,18 @@ GM's move. The character has +1.*
 - Stakes: 10+ picks the lock quietly; 7-9 picks it but the player chooses
   between making noise and breaking the pick; 6 or less, the door opens from
   the other side.
-- `scripts/roll.py "2d6=+1" --label "Pick the lock"`; read the bands on the
+- `roll.py "2d6=+1" --label "Pick the lock"`; read the bands on the
   total.
 
 *A hidden check: does the guard notice the thief?*
 
-- `scripts/roll.py "1d20=+2t>=13" --hidden --label "Guard notices"`. The
+- `roll.py "1d20=+2t>=13" --hidden --label "Guard notices"`. The
   result stays GM-only; the players learn only what their characters
   perceive, so a failure looks like nothing happening.
 
 *A card-driven game with one deck for the session (procedure invented).*
 
-- `scripts/draw.py --deck tarot --state campaign/session-deck.json` draws
+- `draw.py --deck tarot --state campaign/session-deck.json` draws
   and keeps the deck; drawn cards stay out until the game says to reshuffle.
   Add `--odds "suit in ('Cups', 'Pentacles') and value >= 6"` to report the
   chance of the card that matters before it is drawn, and use `--count 0
@@ -150,14 +144,8 @@ GM's move. The character has +1.*
 
 ## Resources
 
-- `scripts/roll.py`: roll rpg-dice expressions, open or `--hidden`, with an
-  optional `--log`. Run with `--help`.
-- `scripts/draw.py`: draw from standard or tarot decks, one-off or with a
-  `--state` file kept between draws, with exact `--odds` for the next card
-  and an optional `--log`. Exit 3 means the draw completed and any requested
-  state was saved, but logging failed: use the printed result, do not repeat
-  the draw, and inspect the log before repairing a missing/partial entry.
-  Run with `--help`.
+- The `rpg-dice` skill: `scripts/roll.py` and `scripts/draw.py`, and the
+  library requirements.
 - `scripts/difficulty.py`: the target number for an intended chance, for
   totals, roll-under and pools (`--need`), with the game's printed steps
   (`--steps`). Run with `--help`. Opposed checks are odds questions for

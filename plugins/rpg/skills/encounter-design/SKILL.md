@@ -1,20 +1,11 @@
 ---
 name: rpg-encounter-design
 description: >-
-  Sizes a tabletop RPG combat encounter to stated goals, for any system: how
-  likely the party is to win, how many rounds it should take, how likely
-  someone on the party side goes down, and how much it should cost. Turns
-  characters and foes into simple combatants (hit points, attacks as chance
-  and damage), runs exact fight-length figures and seeded fights through
-  rpg-mechanic-analysis's scripts with rpg-dice (0.5.0 or later), ladders the
-  number of foes, and reports the composition that meets the goals under
-  each tactic that matters; several fights in a row without a rest need a
-  custom simulation, and are flagged as such. A game's own encounter budget
-  is used as a starting point, cited or marked unchecked, and then checked.
-  Use for how many goblins for my party, is this fight too deadly, balance
-  this boss fight, or make this encounter last about four rounds. Computing
-  one fight's length or odds goes to rpg-mechanic-analysis; tuning a damage
-  system's pacing in general to rpg-mechanic-design.
+  Size a tabletop RPG combat to goals such as win chance, rounds, odds
+  someone drops and cost, using exact figures and seeded fights. Use for
+  how many goblins for my party, is this fight too deadly, or balance this
+  boss. One fight's odds go to rpg-mechanic-analysis; system pacing to
+  rpg-mechanic-design.
 ---
 
 # Encounter design
@@ -48,7 +39,7 @@ or bot).
    [references/encounter-guide.md](references/encounter-guide.md).
 2. **Turn everyone into combatants.** For each character and foe: hit
    points, and each attack as `CHANCE:AMOUNT` against a typical target. Work
-   the chance from the game's resolution (`rpg-mechanic-analysis`'s
+   the chance from the game's resolution (`rpg-dice`'s
    `dice_odds.py`, for example `1d20=+5t>=15`). Stat blocks from published
    games are cited or marked unchecked. Note what this leaves out (spells,
    healing, terrain, movement, reactions).

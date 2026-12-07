@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — rpg 0.3.0
+
+- Add the `rpg-dice` skill for rolls, card draws and exact odds. It takes `roll.py` and `draw.py` from `rpg-rulings` and `dice_odds.py` from `rpg-mechanic-analysis`, and states the library requirement; the other skills hand off to it.
+- Shorten the rpg skill descriptions so harness skill listings can hold them. Triggers and hand-offs between skills are kept.
+
 ## Unreleased — search 0.1.0, okf 0.4.2
 
 - Add a single-writer inotify daemon and read-only SQLite FTS5 search for RP

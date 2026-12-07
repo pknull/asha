@@ -1,21 +1,10 @@
 ---
 name: rpg-router
 description: >-
-  Routes tabletop RPG requests to the skill that fits:
-  rpg-mechanics-fundamentals for how kinds of mechanics behave,
-  rpg-mechanic-analysis for exact numbers on a particular mechanic,
-  rpg-mechanic-design for building or tuning a mechanic to goals,
-  rpg-encounter-design for sizing fights, rpg-character-build for checking
-  and valuing characters, and at the table rpg-rulings and rpg-oracle;
-  fight tracking stays with the table's VTT or bot, characters with players.
-  Use for rules lookups about a named game, which it answers itself, for
-  adventure and setting requests, where it offers the package's mechanical
-  help and leaves the writing to the author, and whenever an RPG request
-  does not clearly belong to one skill. It classifies the request as
-  research, building or play, notes whether it serves a researcher,
-  designer, GM or player, settles system and edition when the answer depends
-  on them, and applies shared ground rules: cite published rules or mark
-  them unchecked, compute numbers, keep GM-only material private.
+  Route tabletop RPG requests to the fitting rpg skill, and answer rules
+  lookups for a named game with citations. Use for rules questions,
+  adventure or setting requests, and any RPG request that does not clearly
+  belong to another rpg skill.
 ---
 
 # RPG router
@@ -72,9 +61,10 @@ when the request moves to a different system or kind of work.
 | Build: encounters | `rpg-encounter-design` | authored |
 | Build: characters | `rpg-character-build` | authored |
 | Build: adventures and settings | none: mechanical parts route to the oracle, analysis and encounter design | |
-| Play: rulings, difficulty, rolls and draws | `rpg-rulings` | authored |
+| Play: plain rolls, draws and odds | `rpg-dice` | authored |
+| Play: rulings, difficulty and checks | `rpg-rulings` | authored |
 | Play: oracles and random tables | `rpg-oracle` | authored |
-| Play: tracking initiative, hit points, conditions, clocks | none: the table's VTT or bot, or the GM's notes; one-off rolls such as initiative are `rpg-rulings`, odds such as "how bad is this hit" `rpg-mechanic-analysis` | |
+| Play: tracking initiative, hit points, conditions, clocks | none: the table's VTT or bot, or the GM's notes; one-off rolls such as initiative are `rpg-dice`, odds such as "how bad is this hit" `rpg-mechanic-analysis` | |
 | Play: playing a character | none: player characters are their players', NPCs the GM's | |
 
 The full table, with trigger phrases, is in

@@ -1,17 +1,11 @@
 ---
 name: rpg-oracle
 description: >-
-  Answers questions about the game world that nobody at the table has
-  decided, and rolls on random tables, for solo play, GM-less play and a GM
-  improvising: yes or no answers graded from yes-and to no-and at a stated
-  likelihood, random tables from a file or a list (plain lists or ranges covering complete finite dice distributions,
-  with each entry's exact chance), and standard or tarot card oracles
-  drawn with rpg-rulings' deck. Uses rpg-dice (0.5.0 or later); the oracle scheme is
-  invented, and published oracles are cited, never copied. Use for is the
-  bridge guarded, ask the oracle, roll on my encounter table, what is in the
-  chest, random weather, draw a tarot card for the scene, make a random
-  table from my list, or how likely is each entry on this table. Resolving
-  a character's action goes to rpg-rulings.
+  Answer undecided questions about the game world and roll on random
+  tables, for solo, GM-less or improvised play: graded yes or no, tables
+  with exact chances, card oracles. Use for ask the oracle, is the bridge
+  guarded, or roll on my table. Resolving a character's action goes to
+  rpg-rulings.
 ---
 
 # Oracle
@@ -71,7 +65,7 @@ the game's own mechanic); designing a table to a target distribution
    table cannot cover every possible roll, even when the missing chance is tiny.
    `--odds` shows each entry's exact chance before anyone relies on the
    table.
-5. **Cards as an oracle.** Draw with `rpg-rulings`' `scripts/draw.py`, with
+5. **Cards as an oracle.** Draw with `rpg-dice`'s `scripts/draw.py`, with
    `--state` for a deck kept through the session. Card meanings come from the
    user's game or chosen reading; label any interpretation as one.
 6. **Keep a record.** `--log FILE`, at a path the user names, appends each

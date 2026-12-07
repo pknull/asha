@@ -1,6 +1,10 @@
 ---
 name: rpg-dtrpg
-description: Audit a DriveThruRPG library against the user's hand-curated RPG folder, fetch missing or updated files through the drpg client, file them into the right folders, and find free backer copies emailed by publishers that were never claimed. Use when the user asks to sync, audit or update DriveThruRPG purchases, find missing RPG PDFs, or claim DriveThruRPG comp copies. Requires DRPG_TOKEN from the Asha secrets wrapper.
+description: >-
+  Audit, fetch and file a DriveThruRPG library against the local RPG
+  folder, and claim free backer copies from publisher emails. Use when
+  asked to sync or update DriveThruRPG purchases, find missing RPG PDFs,
+  or claim comp copies. Requires DRPG_TOKEN.
 metadata:
   triggers: "Sync or audit DriveThruRPG purchases | Find RPG PDFs missing from the local library | Download updated DriveThruRPG files | Claim free DriveThruRPG copies from backer emails | Any DTRPG library maintenance"
 ---
