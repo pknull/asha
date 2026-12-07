@@ -102,14 +102,17 @@ rescans a skipped directory or its descendants after an attribute change.
 
 ## MCP lookups
 
-Asha installs the `asha-search` stdio server for Claude Code and Codex.
+Asha registers the `asha-search` stdio server through the installed Claude
+Code or Codex CLI.
 Copilot, OpenCode and Pi registration is pending. Run the writer or build
 the index offline before using it. The server rechecks its configured roots
 on each call and reads a single SQLite publication. A stopped writer can
 serve its last publication. An absent or incompatible index returns an
 error until the writer publishes a compatible one. A cache with a pending
 WAL and missing shared memory needs the writer to recover it before readers
-can open it.
+can open it. The MCP server never writes the database. If the writer closes
+while a reader opens its connection, SQLite may recreate empty WAL sidecars
+(`-wal` and `-shm`).
 
 | Tool | Inputs | Results |
 | --- | --- | --- |

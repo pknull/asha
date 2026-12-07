@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -188,10 +189,16 @@ def open_writer(index, roots):
         raise SearchIndexError("place the search index outside every indexed root")
     index.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with os.fdopen(os.open(lock_path(index), os.O_CREAT | os.O_RDWR, 0o600), "rb+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise SearchIndexError("search daemon already running for this index") from exc
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise SearchIndexError("search daemon already running for this index") from exc
+                time.sleep(min(0.05, remaining))
         try:
             os.close(os.open(index, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         except FileExistsError:

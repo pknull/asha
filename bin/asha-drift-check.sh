@@ -62,6 +62,17 @@ warn() { echo "WARN  $1"; }          # non-failing observation
 info_line() { echo "INFO  $1"; }     # context, never a problem
 section() { echo ""; echo "── $1 ──"; }
 
+check_search_mcp() {
+  local output
+  if ! output="$(asha_search_mcp check "$1" 2>&1)"; then
+    nope "$output"
+  elif [[ "$output" == "[$1] search MCP not registered"* ]]; then
+    info_line "$output"
+  else
+    pass "$output"
+  fi
+}
+
 drift_include_plugin_dir() {
   [[ $WITH_CANARY -eq 1 ]] && return 0
   ONLY="" _include_plugin_dir "$1"
@@ -613,12 +624,7 @@ fi
 
 if [[ "$TARGET" == "claude" || "$TARGET" == "all" ]]; then
   section "claude harness"
-  search_mcp_out="$(asha_search_mcp check claude 2>&1)"
-  if [[ $? -eq 0 ]]; then
-    pass "$search_mcp_out"
-  else
-    nope "$search_mcp_out"
-  fi
+  check_search_mcp claude
 
   # Legacy enabledPlugins / installed_plugins.json / marketplaces symlink
   if [[ -f "$CLAUDE/settings.json" ]]; then
@@ -721,12 +727,7 @@ fi
 
 if [[ "$TARGET" == "codex" || "$TARGET" == "all" ]]; then
   section "codex harness"
-  search_mcp_out="$(asha_search_mcp check codex 2>&1)"
-  if [[ $? -eq 0 ]]; then
-    pass "$search_mcp_out"
-  else
-    nope "$search_mcp_out"
-  fi
+  check_search_mcp codex
 
   if [[ ! -d "$CODEX" ]]; then
     nope "Codex hook installation absent; no expected commands or ownership evidence"

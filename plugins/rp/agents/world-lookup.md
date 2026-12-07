@@ -53,8 +53,8 @@ source pointer under Missing.
 - **Answer**. State the relevant fact or conflict and identify each fact by a
   short label. Preserve qualifiers, knowledge limits, and applicability.
 - **Sources**. Give one actual note path per fact label. For a pending fact
-  give the scene file and beat number. Prefer project-relative paths for
-  use in `SOURCE_LOG`.
+  give the scene file and beat number. Copy each hit's absolute `file` value verbatim
+  into Sources. For fallback evidence, use the actual file you opened.
 - **Quotes**. Give the verbatim source line for each load-bearing fact, with
   its source label. Include the exact price, conditions and exceptions
   needed to rule. A quote from a stale record requires a fresh fallback read.

@@ -48,8 +48,8 @@ result. State contradictions and unknown dates explicitly.
 - **Answer**. Give the events, contradictions or other requested facts, each
   with a short label. Mark inference and identify historical material.
 - **Sources**. Give the scene file and beat number for every fact label,
-  or the note path for a curated canon fact. Prefer project-relative paths
-  for the GM's source log.
+  or the note path for a curated canon fact. Copy each hit's absolute `file` value verbatim
+  into Sources. For fallback evidence, use the actual file you opened.
 - **Quotes**. Give verbatim lines with their source labels. For a ruling,
   quote the GM DECISION or RULING and its qualifiers. Earlier play is
   historical evidence. A quote from a stale record requires a fresh

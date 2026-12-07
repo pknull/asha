@@ -190,17 +190,18 @@ workspace contains the checkout that `~/.local/bin/asha` points to.
 
 #### Installer preservation boundary
 
-Install, update and uninstall **never create, write, replace, remove, back up,
-rename or chmod Codex's shared `config.toml`.** Features, MCP, native hook
-trust, workspace trust, comments, line endings and trailing bytes remain
-native-owned. A concurrent native replacement or in-place save is not
-overwritten or restored from a snapshot. There is no TOML publisher, feature
-insertion, trust grant or migration. Install reads the file, following a
-dotfiles symlink, and refuses only when it is not a regular file, does not
-parse as TOML, or gives `features` or `hooks` a non-table value or
-`features.hooks` a non-boolean one. Uninstall does not read it. Inline hooks
-are not inspected: a leftover pre-JSON `asha:start` block is the user's to
-delete (INSTALLER.md).
+Codex owns `config.toml`. For the search MCP registration, Asha delegates
+config writes to `codex mcp add` and `codex mcp remove`. Codex may create or
+reformat the file. Asha records the intended entry before adding it and
+checks ownership against `codex mcp get asha-search --json` before changing
+or removing it. If the CLI is unavailable, install continues with search MCP
+reported as unregistered.
+
+Hook setup only reads `config.toml`, following a dotfiles symlink. It
+validates that the file is regular and parses as TOML, that `features` and
+`hooks` are tables when present, and that `features.hooks` is boolean when
+present. Features and trust settings are native-owned. A leftover pre-JSON
+`asha:start` block is the user's to delete (INSTALLER.md).
 
 Asha renders deterministic native `CODEX_HOME/hooks.json`, without
 `hooks.state`, and owns it through the generated-artifact ledger like every

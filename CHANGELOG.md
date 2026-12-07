@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — search 0.2.0
+
+- Serve read-only search, recent scene parts and source reads over stdio
+  MCP. Claude Code and Codex register the server through their native CLIs.
+- Keep an ownership receipt before registration and preserve user-managed
+  entries. The writer waits briefly for an active reader at startup.
+
+## Unreleased — rp 0.9.0
+
+- Delegate mid-turn canon and timeline lookups to agents that return bounded
+  digests with absolute source paths and verbatim quotes.
+- Batch independent lookups and character agents in one message. The GM
+  waits for every result before drafting.
+
 ## Unreleased — code 1.10.1, rp 0.8.2, write 1.15.1
 
 - validate-plugins Test 8 (`tests/check-references.py`) fails when an agent, command or skill names a bundled file that will not resolve where it is installed. Skills resolve inside themselves; agents and commands use `$ASHA_ROOT/plugins/...` or a skill's name.

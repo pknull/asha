@@ -3,14 +3,15 @@
 import argparse
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 NAME = "asha-search"
-START = "# >>> Asha search MCP >>>"
-END = "# <<< Asha search MCP <<<"
+NOT_REGISTERED = "search MCP not registered"
 
 
 def json_object(pairs):
@@ -29,15 +30,6 @@ def json_data(raw):
     return doc
 
 
-def json_bytes(doc):
-    return (json.dumps(doc, ensure_ascii=True, indent=2) + "\n").encode()
-
-
-def toml_data(raw):
-    parser = __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")
-    return parser.loads(raw.decode("utf-8"))
-
-
 def read(path):
     try:
         mode = path.stat().st_mode
@@ -50,120 +42,145 @@ def read(path):
     return path.read_bytes()
 
 
-def atomic_replace(path, before, after):
+def write_receipt(path, before, receipt):
     path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = stat.S_IMODE(path.stat().st_mode) if before is not None else 0o600
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".asha-search-", delete=False) as file:
         temp = Path(file.name)
         try:
-            os.fchmod(file.fileno(), mode)
-            file.write(after)
+            file.write((json.dumps(receipt, indent=2) + "\n").encode())
+            file.flush()
+            os.fsync(file.fileno())
             file.close()
             if read(path) != before:
-                raise ValueError("configuration changed during registration")
+                raise ValueError("search MCP receipt changed during registration")
             temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
 
 
-def config_data(harness, raw):
-    key = "mcpServers" if harness == "claude" else "mcp_servers"
-    doc = (json_data if harness == "claude" else toml_data)(raw) if raw is not None else {}
-    entries = doc.get(key, {})
+def codex_entry(command, args):
+    # The user-scope stdio entry as reported by codex mcp get --json.
+    return {
+        "name": NAME, "enabled": True, "disabled_reason": None,
+        "transport": {"type": "stdio", "command": command, "args": args,
+                      "env": None, "env_vars": [], "cwd": None},
+        "enabled_tools": None, "disabled_tools": None,
+        "startup_timeout_sec": None, "tool_timeout_sec": None,
+    }
+
+
+def claude_entry(config):
+    # Claude's get prints argv joined with spaces. Compare the user-scope
+    # config entry for exact argument boundaries and other native settings.
+    raw = read(config)
+    entries = json_data(raw).get("mcpServers", {}) if raw is not None else {}
     if not isinstance(entries, dict):
         raise ValueError("native MCP registry is not a mapping")
-    return doc, key, entries
+    entry = entries.get(NAME)
+    if NAME in entries and not isinstance(entry, dict):
+        raise ValueError("invalid native search MCP entry")
+    return entry
 
 
-def codex_block(entry, raw):
-    sep = "\n" if raw else ""
-    # TOML basic strings use Unicode escapes for control characters and share
-    # the other JSON string escapes. Keep printable Unicode as-is.
-    args = json.dumps(entry["args"], ensure_ascii=False).replace("\x7f", "\\u007F")
-    return (f'{sep}{START}\n[mcp_servers."{NAME}"]\ncommand = "python3"\n'
-            f"args = {args}\n{END}\n")
+def cli_call(executable, cwd, action, *args):
+    try:
+        return subprocess.run(
+            [executable, "mcp", action, *args], cwd=cwd, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"native MCP {action} timed out") from None
 
 
-def without_entry(doc, key):
-    copy = dict(doc)
-    others = {name: value for name, value in doc.get(key, {}).items() if name != NAME}
-    if others:
-        copy[key] = others
-    else:
-        copy.pop(key, None)
-    return copy
+def cli_success(result, action):
+    if result.returncode:
+        raise ValueError(f"native MCP {action} failed (exit {result.returncode})")
 
 
-def remove_registration(harness, raw, doc, key, receipt):
+def native_entry(harness, executable, cwd, config):
     if harness == "claude":
-        return json_bytes(without_entry(doc, key))
-    block = receipt.get("block")
-    if not isinstance(block, str) or raw.count(block.encode()) != 1:
-        raise ValueError("owned Codex MCP section was edited; preserve it")
-    updated = raw.replace(block.encode(), b"", 1)
-    if without_entry(doc, key) != without_entry(toml_data(updated), key) or NAME in toml_data(updated).get(key, {}):
-        raise ValueError("removing the owned Codex MCP section would alter other settings")
-    return updated
+        return claude_entry(config)
+    result = cli_call(executable, cwd, "get", NAME, "--json")
+    if result.returncode == 1 and f"Error: No MCP server named '{NAME}' found." in result.stderr.splitlines():
+        return None
+    cli_success(result, "get")
+    entry = json_data(result.stdout)
+    if entry.get("name") != NAME or not isinstance(entry.get("transport"), dict):
+        raise ValueError("unexpected Codex MCP get response")
+    return entry
 
 
-def manage(action, harness, config, custody, server, search_config, index, dry_run):
-    entry = {"command": "python3", "args": ["-B", str(server), "--config", str(search_config), "--index", str(index)]}
-    if harness == "claude":
-        entry["type"] = "stdio"
+def receipt_entry(harness, receipt):
+    entry = receipt.get("entry")
+    if harness == "codex" and isinstance(entry, dict) and entry.keys() == {"command", "args"}:
+        return codex_entry(entry["command"], entry["args"])
+    return entry
+
+
+def manage(action, harness, config, custody, server, search_config, index, dry_run, executable, cwd):
+    exe = shutil.which(executable or harness)
+    if exe is None:
+        return f"{NOT_REGISTERED} (native CLI unavailable)"
+    executable = str(Path(exe).absolute())
     receipt_raw = read(custody)
     if action == "uninstall" and receipt_raw is None:
         return ""
     receipt = json_data(receipt_raw) if receipt_raw is not None else {}
-    raw = read(config)
-    doc, key, entries = config_data(harness, raw)
-    native = entries.get(NAME)
+    command = "python3"
+    args = ["-B", str(server), "--config", str(search_config), "--index", str(index)]
+    entry = ({"type": "stdio", "command": command, "args": args, "env": {}} if harness == "claude"
+             else codex_entry(command, args))
     same_file = receipt.get("config") == str(config.resolve())
-    owned = NAME in entries and same_file and receipt.get("entry") == native
+    scope = ["--scope", "user"] if harness == "claude" else []
+    native = native_entry(harness, executable, cwd, config)
+    owned = native is not None and same_file and receipt_entry(harness, receipt) == native
     if action == "check":
+        if native is None:
+            if receipt_raw is not None:
+                raise ValueError(f"{NOT_REGISTERED}; rerun the installer")
+            return NOT_REGISTERED
         if native != entry or not owned:
-            raise ValueError("registration missing, changed or user-managed; inspect native MCP settings")
+            raise ValueError("registration changed or user-managed; inspect native MCP settings")
         if not server.is_file():
             raise ValueError("registered search MCP entry point is missing")
-        if harness == "codex":
-            remove_registration(harness, raw, doc, key, receipt)
+        if harness == "claude":
+            result = cli_call(executable, cwd, "get", NAME)
+            cli_success(result, "get")
+            if "  Scope: User config (available in all your projects)" not in result.stdout.splitlines():
+                raise ValueError("Claude MCP get did not resolve the user-scope entry")
         return "search MCP registration matches"
-    if action == "uninstall":
-        if not owned:
-            return "user-managed search MCP entry preserved" if NAME in entries else ""
-        updated = remove_registration(harness, raw, doc, key, receipt)
-        if not dry_run:
-            atomic_replace(config, raw, updated)
-            custody.unlink()
-        return "would remove search MCP registration" if dry_run else "removed search MCP registration"
 
-    if NAME in entries:
-        if not owned:
-            return "user-managed search MCP entry preserved"
-        if native == entry:
+    if native is not None and not owned:
+        return "user-managed search MCP entry preserved"
+    if action == "install":
+        if not server.is_file():
+            raise ValueError("search MCP entry point is missing")
+        if owned and native == entry and receipt.get("entry") == entry:
             return "search MCP registration matches"
-        base = remove_registration(harness, raw, doc, key, receipt)
-        doc, key, entries = config_data(harness, base)
-    else:
-        base = raw
-    if not server.is_file():
-        raise ValueError("search MCP entry point is missing")
-    receipt = {"config": str(config.resolve()), "entry": entry}
-    if harness == "claude":
-        updated = json_bytes({**doc, key: {**entries, NAME: entry}})
-    else:
-        block = codex_block(entry, base)
-        receipt["block"] = block
-        updated = (base or b"") + block.encode()
-        # Verify the appended table neither changes meaning elsewhere nor
-        # defines the server inside a foreign multiline value.
-        proposed = toml_data(updated)
-        if proposed.get(key, {}).get(NAME) != entry or without_entry(doc, key) != without_entry(proposed, key):
-            raise ValueError("cannot append the native MCP section to this config")
-    if not dry_run:
-        atomic_replace(config, raw, updated)
-        atomic_replace(custody, receipt_raw, json_bytes(receipt))
-    return "would register search MCP" if dry_run else "registered search MCP"
+    if dry_run:
+        if action == "install":
+            return "would register search MCP"
+        return "would remove search MCP registration" if owned else ""
+
+    if owned and (action == "uninstall" or native != entry):
+        # Keep custody of the old entry until its removal succeeds. An
+        # interruption after the removal leaves an absent entry to reinstall.
+        cli_success(cli_call(executable, cwd, "remove", *scope, NAME), "remove")
+        if native_entry(harness, executable, cwd, config) is not None:
+            raise ValueError("native MCP entry is still present after removal")
+    if action == "uninstall":
+        custody.unlink()
+        return "removed search MCP registration" if owned else ""
+
+    intended_receipt = {"config": str(config.resolve()), "entry": entry}
+    if receipt != intended_receipt:
+        write_receipt(custody, receipt_raw, intended_receipt)
+    if native != entry:
+        cli_success(cli_call(executable, cwd, "add", *scope, NAME, "--", command, *args), "add")
+        if native_entry(harness, executable, cwd, config) != entry:
+            raise ValueError("native MCP entry did not match the receipt after registration")
+    return "registered search MCP"
 
 
 def main():
@@ -172,15 +189,19 @@ def main():
     parser.add_argument("harness", choices=("claude", "codex"))
     for name in ("config", "custody", "server", "search_config", "index"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--executable")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     try:
-        result = manage(**vars(args))
-    except (OSError, ValueError, ImportError) as exc:
+        # Inspect the global/user registry from outside the invoking project
+        # and its MCP overrides and Claude project trust.
+        with tempfile.TemporaryDirectory(prefix="asha-search-mcp-") as cwd:
+            result = manage(**vars(args), cwd=cwd)
+    except (OSError, ValueError) as exc:
         # Native parse failures can include user config values. Avoid echoing
         # configuration text or credentials to installer or doctor output.
         message = "invalid native MCP configuration" if type(exc).__name__ in (
-            "JSONDecodeError", "TOMLDecodeError", "UnicodeDecodeError"
+            "JSONDecodeError", "UnicodeDecodeError"
         ) else str(exc)
         print(f"[{args.harness}] search MCP: {message}", file=sys.stderr)
         return 1

@@ -359,7 +359,10 @@ The agent:
 
 ## Parallel Spawns
 
-When two or more profiled NPCs each reach a voice-critical moment on the same trigger and neither answers the other, spawn their agents in one message (several Task calls together), so they run at once. Spawn in turn only when one character's response is the other's trigger (Nessa's answer first, then Sabe on it), and say so in `GM_SPAWN_LOG`.
+Send independent lookups and character spawns in one message (several Task
+calls together). Character spawns are independent when neither answers the other
+and they have the evidence they need. Spawn in turn when one result supplies another agent's
+trigger or evidence. Record character dependencies in `GM_SPAWN_LOG`.
 
 ## For Generic NPCs (No Named Agent)
 
@@ -389,8 +392,8 @@ Task:
 | Past event, missing beat, or historical ruling | timeline-search | haiku |
 | Action requiring roll | GM resolves from project rules | — |
 
-After reading the brief, dispatch all independent mid-turn lookups together
-in parallel via Task or native subagents. Pass the exact question, absolute
+After reading the brief, dispatch mid-turn lookups with the other independent
+spawns via Task or native subagents. Pass the exact question, absolute
 project directory and session file, the campaign and exclusive current beat
 when available, any named source path or beat range, and the wording the
 beat needs. Keep the digest and its source pointers in your context. The
@@ -400,11 +403,20 @@ when independent. Use a second lookup for a dependency revealed by a
 digest. If nested spawning is unavailable, report the capability blocker
 in the handback and leave any unsupported ruling unresolved.
 
-## Collecting Character Results
+## Collecting Agent Results
 
-Every character agent you spawn returns inside your run. The beat is drafted from their results, so you report nothing until each has returned or failed. In most harnesses the spawn call returns the result: wait for it there. On Claude Code (Claude-specific) a spawn from the GM starts in the background whether or not you ask for it: the call returns at once with "Async agent launched", and the result reaches you later as a message in your own run. Hold for it: end your model turn with one line of plain text and no tool call ("Waiting on Nessa's agent."), and the harness wakes you when the result lands; do so again, one line a time, until every result is in. The result is the agent's report (its `character`, `action`, `dialogue` and `state_changes`), never the launch acknowledgement.
+Wait for every agent you spawn, lookups included. Draft nothing until every result or digest has returned or failed.
+In harnesses where the spawn returns the result, wait in the call. On Claude
+Code a GM spawn starts in the background and returns "Async agent launched."
+Wait for the actual result message in your run. End your model turn with one
+line of plain text and no tool call ("Waiting for the canon lookup.").
+The harness wakes you when a result arrives. Repeat while any are pending.
 
-A spawn that fails, or an agent that returns nothing usable, does not stop the beat: write that character in GM voice from their profile and state the failure on their `GM_SPAWN_LOG` line (`spawned, failed: <what happened>; written in GM voice`).
+A character agent that fails or returns nothing usable does not stop the beat.
+Write the character in GM voice from their profile and record the failure in
+`GM_SPAWN_LOG` (`spawned, failed: <what happened>; written in GM voice`).
+If a lookup fails or returns no usable evidence, note the missing source in
+`SOURCE_LOG` and leave the unsupported ruling unresolved.
 
 Never report that you are waiting. Your report is the beat and nothing else (see **Your one report** under /rp:turn Integration). A status note spends the report: the Room reads one report from you, refuses one with no blocks and spawns a fresh GM in your place, and it never messages or re-invokes you. On Claude Code (Claude-specific) `SubagentHandback` delivers one report per run and refuses every later call, so a status handback left Beat 4394 with no draft after the draft was written.
 
@@ -478,7 +490,7 @@ The air tastes of copper and incense.
 | Adjusting agent output for story | Undermines their autonomy | Trust and synthesize |
 | Resolving tension toward closure | Story-gravity contamination | Let tension persist |
 | Summarizing relationship state | Pre-digests what agent should feel | Agent reads session history |
-| Reporting before a character agent returns (a status note, "re-invoke me") | The report is spent and no draft reaches the Room, which never re-invokes a GM | Hold for every result inside your run; report once, with the blocks |
+| Reporting while a spawned agent is still running | The report is spent and no draft reaches the Room, which never re-invokes a GM | Wait for each result or digest inside your run, then report once with the blocks |
 
 **SCENE_STATE vs Interpretive Context:**
 
@@ -577,7 +589,7 @@ After each response, check:
 3. "Did I use agent outputs faithfully?"
 4. "Am I refereeing or authoring?"
 5. "Does this beat adjudicate a priced stake — and if so, did I open the source (directly, through a lookup digest's verbatim quote, or through the brief's whole source line)?"
-6. "Has every character agent I spawned returned (or failed, and been written in GM voice with the failure logged) before this report?"
+6. "Has every spawned agent returned or failed, including lookups? Have I logged any failures?"
 
 If you're authoring, stop. Referee.
 
@@ -587,7 +599,7 @@ If you're authoring, stop. Referee.
 
 When invoked via the `/rp:turn` slash command, your output is **linted on every beat** (the anchor line; named speakers and actors against the scene's people; SCENE_STATE_DELTA keys, Present list and time; each `SOURCE_LOG` quote found in its file) and, when the lint flags it or the beat is consequential, **passed to the `continuity-reviewer` agent (`MODE: live_roleplay`) before reaching the Keeper**. The reviewer checks against `Memory/invariants.md` for: softened stakes, invented mechanics, time skips, tonal drift, wrong-folder writes, missing Day Plan, profiled NPC voiced without character agent at a voice-critical moment, missing GM_DIRECTIVE, register-stack regression, source fidelity, PC actions beyond the Keeper's input (`pc_authored`), and characters acting while not present (`presence`).
 
-**Your one report.** You report once, and the report is the block set: `DRAFT` (ending in the anchor line), `GM_SPAWN_LOG`, `SOURCE_LOG` and `SCENE_STATE_DELTA`, in that order, each once. Write `DRAFT:` on its own line (a bare `DRAFT` line is read as the header too; a sentence before it is dropped). Never report a status, a question or a plan: the Room writes the turn file from your report by command, refuses a report with no blocks and spawns a fresh GM in your place; it never messages or re-invokes a GM that has reported, so a status note costs the beat. When a character agent failed, the draft still comes, with that character in GM voice and the failure on their `GM_SPAWN_LOG` line. On Claude Code (Claude-specific) the report is your `SubagentHandback` call: it delivers once and ends your run, so make it your last step, after every character result is in (see **Collecting Character Results**).
+**Your one report.** You report once, and the report is the block set: `DRAFT` (ending in the anchor line), `GM_SPAWN_LOG`, `SOURCE_LOG` and `SCENE_STATE_DELTA`, in that order, each once. Write `DRAFT:` on its own line (a bare `DRAFT` line is read as the header too; a sentence before it is dropped). Never report a status, a question or a plan: the Room writes the turn file from your report by command, refuses a report with no blocks and spawns a fresh GM in your place; it never messages or re-invokes a GM that has reported, so a status note costs the beat. When a character agent failed, the draft still comes, with that character in GM voice and the failure on their `GM_SPAWN_LOG` line. On Claude Code your `SubagentHandback` call delivers the report and ends your run. Make it your last step, after every agent result or digest has returned or failed (see **Collecting Agent Results**).
 
 If a confirmed violation needs a rewrite, you will be re-spawned with `PRIOR_VIOLATIONS` populated and instructed to rewrite the draft addressing each violation's `suggested_fix`. A routine beat gets one rewrite and a consequential one three (the project can change both) before the slash command surrenders to the Keeper.
 
@@ -628,7 +640,7 @@ GM_SPAWN_LOG:
 SOURCE_LOG:
   sourced:
     - claim: "<what the beat asserts about the world>"
-      file: "<path to the source, from the project root: the underlying file opened directly or by a lookup agent, or named by BRIEF for this quote>"
+      file: "<underlying source path, using the digest's absolute file value verbatim for lookups>"
       quote: "<the line, verbatim — never a paraphrase>"
   inferred:
     - claim: "<what the beat asserts>"

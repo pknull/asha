@@ -259,8 +259,9 @@ committing them. Any index or history cleanup is a separate authorized step.
   bytes and names any omitted block first.
 - Codex renders the supported shared hooks to an installer-owned `hooks.json`,
   recorded in the generated-artifact ledger, and receives the same startup
-  context from the shared handler. Its native `config.toml` keeps only the hooks
-  feature flag and hash-bound hook trust; install reads it and never writes it.
+  context from the shared handler. Hook setup reads the hooks feature flag and
+  hash-bound hook trust from native `config.toml`. Search registration uses the
+  separate Codex MCP CLI.
 - Copilot installs one `asha-recovery.json`; its SessionStart wrapper carries
   the shared handler output in `additionalContext`.
 - OpenCode generates `plugins/asha.js`, calling the same startup/recovery

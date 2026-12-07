@@ -85,7 +85,7 @@ Launching with `asha <harness>` checks whether that target is installed and
 fresh. Interactive first use offers to configure it; non-interactive first use
 requires `asha --yes <harness>` or `ASHA_YES=1`. Claude must already have its harness-owned native config, created by running
 the plain harness once. Direct Codex installation also supports absent
-`config.toml`. The installer can create it with the search MCP entry. Wrapper
+`config.toml`. The Codex CLI can create it when registering search MCP. Wrapper
 bootstrap prerequisites are distinct from native hook registration.
 
 ### One-time migration from pre-manifest installs
@@ -136,7 +136,7 @@ successful removal whilst leaving live workflows behind.
 │                                       for coarse command approval fallback
 ├── hooks.json                       # generated native hooks, ledger-recorded
 │                                    # hooks.Event[].hooks[]; no hooks.state
-└── config.toml                      # native config plus the owned search MCP stanza
+└── config.toml                      # native config, including MCP entries
 ```
 
 **No persona overlay.** The `asha codex` launch path regenerates the capped hot
@@ -369,14 +369,14 @@ Claude settings edits back up the affected file with a timestamped suffix:
 - `~/.claude/settings.json` → `.bak-<YYYYMMDD-HHMMSS>`
 
 A full install, `--only rp`, or `--only search` registers
-`asha-search` at user scope for Claude Code and Codex. Claude Code uses
-the `mcpServers` entry in `~/.claude.json` (or the file under
-`CLAUDE_CONFIG_DIR`). Codex uses a marked stanza in `config.toml`.
-Both keep a per-harness ownership receipt. Reinstall updates an unchanged
-owned entry and preserves a user-managed entry even under `--force`.
-Uninstall removes entries that still match the receipt. The drift check
-reports missing or changed registrations. See [Search](plugins/search/README.md)
-for configuring the writer and index.
+`asha-search` at user scope through `claude mcp` or `codex mcp`. When
+the CLI is unavailable, installation continues and reports that search
+MCP is unregistered. Asha writes a per-harness receipt before adding
+the entry. Reinstall repairs a registration interrupted before the entry
+was added, and updates or removes only entries that match the receipt.
+User-managed entries survive `--force`. The drift check reports a missing
+entry with a receipt as drift and a wholly absent registration as INFO.
+Writer and index configuration are covered in [Search](plugins/search/README.md).
 
 ## Test plugin
 
@@ -436,8 +436,8 @@ carries `env ASHA_HARNESS=codex`. `--only` limits primitives, not the global
 nonoptional hook set; an explicitly selected canary joins that set.
 
 Hook registration reads `config.toml` for features and native hook trust.
-It publishes hooks in `hooks.json`. The search MCP registration owns its
-separately marked stanza in `config.toml`. Asha leaves the old inline hook
+It publishes hooks in `hooks.json`. Codex's MCP CLI manages search registration
+in its user config. Asha leaves the old inline hook
 blocks from before the native JSON form in place, fenced between `# ===== asha:start` and `# ===== asha:end`
 lines. If your `config.toml` still has such a block, delete it by hand;
 otherwise Codex registers those hooks as well as `hooks.json`. Foreign inline

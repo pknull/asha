@@ -6,9 +6,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.python.test_search_daemon import TOOLS, beat, note, rp_scene, tree_digest
 
@@ -77,6 +80,28 @@ class SearchMcpTest(unittest.TestCase):
         self.assertFalse(result["writer_running"])
         self.assertTrue(result["last_write"])
         self.assertEqual(tree_digest(self.base), before)
+
+    def test_writer_waits_for_published_reader_shared_lock(self):
+        from search_index import fcntl
+        from search_lookup import published_reader
+
+        blocked = threading.Event()
+        real_flock = fcntl.flock
+
+        def observe_contention(handle, operation):
+            try:
+                return real_flock(handle, operation)
+            except BlockingIOError:
+                if operation == fcntl.LOCK_EX | fcntl.LOCK_NB:
+                    blocked.set()
+                raise
+
+        with ThreadPoolExecutor(max_workers=1) as executor, patch.object(fcntl, "flock", observe_contention):
+            with published_reader(self.index):
+                rebuild = executor.submit(self.rebuild)
+                self.assertTrue(blocked.wait(2), "writer did not contend with the shared lock")
+            rebuild.result(timeout=3)
+        self.assertTrue(self.reader().search(text="oldnectar")["hits"])
 
     def test_missing_wal_shared_memory_requires_writer_recovery(self):
         from search_index import SearchIndexError

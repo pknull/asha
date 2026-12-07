@@ -170,18 +170,22 @@ LOOP:
 
       Delegate every other mid-turn lookup to world-lookup (canon, profiles,
       rules) or timeline-search (past events, omitted beats and rulings).
-      Send independent Task calls in parallel after BRIEF, with the precise
-      question, source or beat references, the project and session paths
-      and the exclusive beat cutoff. Batch independent direct Reads for
-      brief-listed canon notes with those calls. Use the digest's verbatim
-      quote and underlying source path in SOURCE_LOG. When a priced stake
+      Send independent lookups and character spawns in one message after
+      BRIEF so they run in parallel. Character spawns are independent when
+      neither answers the other and they have the evidence they need.
+      Give each lookup the precise question,
+      source or beat references, project and session paths and exclusive
+      beat cutoff. Batch independent direct Reads for brief-listed canon
+      notes with those calls. Copy the digest's absolute file value and
+      verbatim quote into SOURCE_LOG. When a priced stake
       rests on a digest, require the full rule and its qualifiers before
       making the ruling. The quote gate still verifies the underlying
-      source. Spawn character agents together when neither answers the other.
-      Every character agent returns inside your
-      run before you report; your one report is the block set, never
-      a status note (a character agent that failed is written in GM
-      voice, the failure on its GM_SPAWN_LOG line).
+      source. Draft nothing until every result or digest has returned or failed.
+      On Claude Code, wait for the background agent's actual result message
+      inside your run. Return the block set as your one report. For a failed
+      character agent, write the character in GM voice and log the failure
+      in GM_SPAWN_LOG. When a lookup fails, note the gap in SOURCE_LOG and
+      leave the unsupported ruling unresolved.
 
       Draft the GM response for this turn. If PRIOR_VIOLATIONS is present,
       the previous draft failed validation. Use the suggested_fix entries

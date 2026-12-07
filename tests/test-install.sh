@@ -677,10 +677,13 @@ grep -q '^  copilot: ok$' <<<"$isolation_out" \
 echo "--- test 3a: absent Codex config is a supported positive install ---"
 reset_sandbox
 absent_rc=0
-absent_out="$(run_install --target codex 2>&1)" || absent_rc=$?
+mkdir -p "$SANDBOX/native-bin"
+install -m 0700 "$REPO_ROOT/tests/fixtures/search-mcp-cli.py" "$SANDBOX/native-bin/codex"
+absent_out="$(ASHA_CODEX_CMD="$SANDBOX/native-bin/codex" CODEX_HOME="$SANDBOX/.codex" \
+  run_install --target codex 2>&1)" || absent_rc=$?
 if [[ $absent_rc -eq 0 && -f "$SANDBOX/.codex/config.toml" \
       && ! -L "$SANDBOX/.codex/config.toml" ]] \
-    && grep -Fxq '[mcp_servers."asha-search"]' "$SANDBOX/.codex/config.toml" \
+    && grep -Fxq '[mcp_servers.asha-search]' "$SANDBOX/.codex/config.toml" \
     && jq -e '.hooks.Stop | length > 0' "$SANDBOX/.codex/hooks.json" >/dev/null \
     && jq -e '[.artifacts[] | select(.type == "codex-hooks-json")] | length == 1' \
       "$SANDBOX/.asha/install-manifests/codex.json" >/dev/null; then

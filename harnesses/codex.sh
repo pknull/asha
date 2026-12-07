@@ -15,7 +15,7 @@
 #                                  plugins/<ns>/agents/<agent>.md
 #   hooks.json                   → native hook definitions, owned through the
 #                                  generated-artifact ledger
-#   config.toml                  → native config, owned search MCP stanza only
+#   config.toml                  → native config, search MCP managed through the CLI
 #   rules/asha.rules             → native Codex execution-policy prompts for
 #                                  coarse shell approvals where hooks cannot
 #                                  be relied upon as the enforcement boundary
@@ -612,7 +612,7 @@ _codex_build_hook_block() {
 }
 
 # Hook setup only reads config.toml. A malformed config refuses (Codex could
-# not load the hooks either). The search installer owns its separate stanza. The
+# not load the hooks either). The search installer uses the native MCP CLI. The
 # selected hooks render as native JSON; hooks.json ownership is the generic
 # generated-artifact ledger, so --force adopts it like any other artifact.
 _codex_hook_plan() {

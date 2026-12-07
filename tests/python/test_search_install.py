@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -18,25 +19,50 @@ class SearchInstallTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         home = Path(temp.name)
-        self.claude = home / ".claude.json"
+        self.claude = home / ".claude/.claude.json"
         self.codex = home / ".codex/config.toml"
         self.codex.parent.mkdir()
         settings = home / ".claude/settings.json"
         settings.parent.mkdir()
         settings.write_text("{}")
-        self.claude.write_text('{"projects":{"example":{"trusted":true}}}\n')
+        self.claude.write_text('{"projects":{"example":{"trusted":true}},"note":"café"}\n')
         self.codex.write_text('# leave this comment\n[features]\nhooks = false\n')
+        self.bin = home / "bin"
+        self.bin.mkdir()
+        for harness in ("claude", "codex"):
+            executable = self.bin / harness
+            shutil.copyfile(ROOT / "tests/fixtures/search-mcp-cli.py", executable)
+            executable.chmod(0o700)
+        self.log = home / "native-calls.jsonl"
         self.env = {
-            "PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8",
+            "PATH": f"{self.bin}:{os.environ['PATH']}", "HOME": str(home), "LANG": "C.UTF-8",
             "ASHA_HOME": str(home / "asha"), "ASHA_CONFIG": str(home / "asha/config.json"),
             "ASHA_ROOT": str(home / "root"), "XDG_CONFIG_HOME": str(home / "config"),
             "XDG_CACHE_HOME": str(home / "cache"), "CODEX_HOME": str(self.codex.parent),
+            "CLAUDE_CONFIG_DIR": str(self.claude.parent), "SEARCH_CLI_LOG": str(self.log),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
 
-    def asha(self, *args):
+    def asha(self, *args, check=True):
         return subprocess.run([str(ROOT / "bin/asha"), *args], cwd=ROOT, env=self.env,
-                              text=True, capture_output=True, check=True, timeout=100)
+                              text=True, capture_output=True, check=check, timeout=100)
+
+    def cli(self, harness, *args):
+        return subprocess.run([str(self.bin / harness), *args], cwd=ROOT, env=self.env,
+                              text=True, capture_output=True, check=True, timeout=5)
+
+    def registration(self, action, harness, *, check=True):
+        config = self.claude if harness == "claude" else self.codex
+        receipt = config.with_name(".asha-search-mcp.json")
+        return subprocess.run(
+            ["python3", "-B", str(ROOT / "lib/search_mcp_registration.py"), action, harness,
+             config, receipt, ROOT / "plugins/search/tools/search_mcp.py",
+             Path(self.env["ASHA_HOME"]) / "search.json", Path(self.env["XDG_CACHE_HOME"]) / "asha/search/index.sqlite3"],
+            cwd=ROOT, env=self.env, text=True, capture_output=True, check=check, timeout=10,
+        )
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def native(self, harness):
         if harness == "claude":
@@ -64,7 +90,9 @@ class SearchInstallTest(unittest.TestCase):
         self.asha("uninstall", "both")
         self.assertFalse(self.native("claude"))
         self.assertFalse(self.native("codex"))
-        self.assertEqual(json.loads(self.claude.read_text()), {"projects": {"example": {"trusted": True}}})
+        self.assertEqual(json.loads(self.claude.read_text()), {
+            "projects": {"example": {"trusted": True}}, "note": "café",
+        })
         self.assertEqual(self.codex.read_text(), '# leave this comment\n[features]\nhooks = false\n')
 
     def test_foreign_same_name_survives_force_and_uninstall(self):
@@ -86,3 +114,69 @@ class SearchInstallTest(unittest.TestCase):
         drifted = self.claude.read_bytes(), self.codex.read_bytes()
         self.asha("uninstall", "both")
         self.assertEqual((self.claude.read_bytes(), self.codex.read_bytes()), drifted)
+
+    def test_codex_owns_entry_after_native_config_edits(self):
+        self.asha("install", "codex", "--only", "search")
+        self.cli("codex", "features", "enable", "hooks")
+        self.cli("codex", "mcp", "add", "other", "--", "/bin/echo", "hi")
+        doctor = self.asha("doctor", "codex", check=False)
+        search_checks = [line for line in doctor.stdout.splitlines() if "[codex] search MCP" in line]
+        self.assertIn("PASS  [codex] search MCP registration matches", search_checks)
+        self.asha("uninstall", "codex")
+        self.assertEqual(self.native("codex"), {"other": {"command": "/bin/echo", "args": ["hi"]}})
+        self.asha("install", "codex", "--only", "search")
+        self.assertIn("registration matches", self.registration("check", "codex").stdout)
+        self.assertTrue(tomllib.loads(self.codex.read_text())["features"]["hooks"])
+        self.assertIn(["codex", "mcp", "get", KEY, "--json"], self.calls())
+        self.assertIn(["codex", "mcp", "remove", KEY], self.calls())
+        self.assertTrue(any(call[:5] == ["codex", "mcp", "add", KEY, "--"] for call in self.calls()))
+
+    def test_claude_uses_user_scope_cli(self):
+        self.registration("install", "claude")
+        self.assertIn("registration matches", self.registration("check", "claude").stdout)
+        self.registration("uninstall", "claude")
+        self.assertIn("café", self.claude.read_text())
+        self.assertIn(["claude", "mcp", "get", KEY], self.calls())
+        self.assertIn(["claude", "mcp", "remove", "--scope", "user", KEY], self.calls())
+        self.assertTrue(any(call[:7] == ["claude", "mcp", "add", "--scope", "user", KEY, "--"]
+                            for call in self.calls()))
+
+    def test_receipt_covers_cli_interruption_before_and_after_publication(self):
+        for harness, config in (("codex", self.codex), ("claude", self.claude)):
+            receipt = config.with_name(".asha-search-mcp.json")
+            for when in ("before", "after"):
+                with self.subTest(harness=harness, when=when):
+                    self.env["SEARCH_CLI_INTERRUPT"] = when
+                    result = self.registration("install", harness, check=False)
+                    self.assertNotEqual(result.returncode, 0, (result.stdout, result.stderr))
+                    self.assertTrue(receipt.is_file(), "native CLI ran before Asha published the receipt")
+                    self.assertTrue(json.loads(receipt.read_text())["entry"])
+                    self.assertEqual(KEY in self.native(harness), when == "after")
+                    self.env.pop("SEARCH_CLI_INTERRUPT")
+                    report = self.registration("check", harness, check=False)
+                    self.assertIn("registration matches" if when == "after" else "not registered",
+                                  report.stdout + report.stderr)
+                    self.registration("install", harness)
+                    self.assertIn("registration matches", self.registration("check", harness).stdout)
+                    self.registration("uninstall", harness)
+                    self.assertFalse(receipt.exists())
+
+    def test_doctor_reports_intentionally_absent_search_at_info_level(self):
+        self.asha("install", "both", "--only", "code")
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                doctor = self.asha("doctor", harness, check=False)
+                search_checks = [line for line in doctor.stdout.splitlines() if f"[{harness}] search MCP" in line]
+                self.assertEqual(search_checks, [f"INFO  [{harness}] search MCP not registered"])
+
+    def test_absent_native_cli_leaves_native_config_and_receipt_alone(self):
+        self.env["PATH"] = str(self.bin)
+        (self.bin / "python3").symlink_to(shutil.which("python3"))
+        for harness, config in (("claude", self.claude), ("codex", self.codex)):
+            with self.subTest(harness=harness):
+                (self.bin / harness).unlink()
+                before = config.read_bytes()
+                for action in ("install", "check", "uninstall"):
+                    self.assertIn("not registered", self.registration(action, harness).stdout)
+                self.assertEqual(config.read_bytes(), before)
+                self.assertFalse(config.with_name(".asha-search-mcp.json").exists())
