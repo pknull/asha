@@ -177,9 +177,9 @@ else
     FAILED=$((FAILED + 1))
 fi
 
-# Test 2c: Every agent follows docs/agent-frontmatter.md. The tool vocabulary
-# and per-harness enforcement facts come from the capability registry rather
-# than a second list embedded in this validator.
+# Test 2c: Every agent follows docs/agent-frontmatter.md. The tool vocabulary,
+# MCP tool-name pattern and per-harness enforcement facts come from the
+# capability registry rather than a second list embedded in this validator.
 echo -n "Test 2c: Agent files match the documented frontmatter schema... "
 if AGENT_RESULT="$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
 import json
@@ -195,8 +195,9 @@ try:
     capabilities = json.loads(capabilities_path.read_text(encoding="utf-8"))
     contract = capabilities["agent_frontmatter"]
     vocabulary_values = contract["tool_vocabulary"]
+    mcp_tool = re.compile(contract["mcp_tool_pattern"])
     enforcement = contract["tool_allowlist_enforced"]
-except (OSError, ValueError, KeyError, TypeError) as exc:
+except (OSError, ValueError, KeyError, TypeError, re.error) as exc:
     print(f"harnesses/capabilities.json: invalid agent_frontmatter contract: {exc}")
     raise SystemExit(1)
 
@@ -286,7 +287,9 @@ for path in agent_files:
             tools = []
         if len(tools) != len(set(tools)):
             errors.append(f"{display}: tools contains duplicate entries")
-        unknown_tools = sorted(set(tools) - vocabulary)
+        unknown_tools = sorted(
+            tool for tool in set(tools) - vocabulary if not mcp_tool.fullmatch(tool)
+        )
         if unknown_tools:
             errors.append(f"{display}: unknown tool(s): {', '.join(unknown_tools)}")
 

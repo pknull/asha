@@ -41,6 +41,7 @@
       "type": "object",
       "required": [
         "tool_vocabulary",
+        "mcp_tool_pattern",
         "tool_allowlist_enforced"
       ],
       "additionalProperties": false,
@@ -53,6 +54,10 @@
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9]*$"
           }
+        },
+        "mcp_tool_pattern": {
+          "type": "string",
+          "minLength": 1
         },
         "tool_allowlist_enforced": {
           "type": "object",

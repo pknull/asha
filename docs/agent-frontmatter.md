@@ -17,7 +17,7 @@ enforces it for every agent in the repository.
 |---|---|---|
 | `name` | required | Non-empty string matching `^[a-z0-9]+(-[a-z0-9]+)*$`. Colons are forbidden. |
 | `description` | required | Non-empty string describing the role and its deployment boundary. |
-| `tools` | required | `[]` or a comma-separated list of names from `harnesses/capabilities.json` at `agent_frontmatter.tool_vocabulary`. A YAML sequence containing those names is also accepted. |
+| `tools` | required | `[]` or a comma-separated list of names, each from `harnesses/capabilities.json` at `agent_frontmatter.tool_vocabulary` or an [MCP tool name](#mcp-tool-names). A YAML sequence containing those names is also accepted. |
 | `model` | optional | One of `haiku`, `sonnet`, or `opus`. |
 | `memory` | optional | Harness-specific memory metadata. |
 | `trigger` | optional | Dispatch trigger metadata. |
@@ -46,9 +46,9 @@ tools: []
 
 ## Tool vocabulary and enforcement
 
-`harnesses/capabilities.json` is the machine-readable authority for both the
-tool vocabulary and whether a target enforces the `tools` allowlist. The
-current contract is:
+`harnesses/capabilities.json` is the machine-readable authority for the tool
+vocabulary, the MCP tool-name pattern and whether a target enforces the `tools`
+allowlist. The current contract is:
 
 | Harness | `tools` enforcement |
 |---|---|
@@ -61,6 +61,16 @@ Agent instructions may still impose a read-only role on every harness, but
 must not present that role as a harness-enforced capability boundary. Any prose
 that describes allowlist enforcement must say that enforcement is **Claude
 Code only** and that the same boundary is advisory elsewhere.
+
+### MCP tool names
+
+MCP servers are configured outside this repository, so their tools are matched
+by form, at `agent_frontmatter.mcp_tool_pattern`, instead of being listed.
+Two forms are accepted: `mcp__<server>__<tool>` for one tool and
+`mcp__<server>__*` for every tool of one server. `<server>` and `<tool>` are
+non-empty runs of letters, digits, hyphens and single underscores that neither
+start nor end with an underscore. The check covers the form only, not whether
+the server or tool exists.
 
 ## Rendered names
 

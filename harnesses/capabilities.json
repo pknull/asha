@@ -15,8 +15,10 @@
       "Bash",
       "WebFetch",
       "WebSearch",
-      "AskUserQuestion"
+      "AskUserQuestion",
+      "ToolSearch"
     ],
+    "mcp_tool_pattern": "^mcp__[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*__(?:\\*|[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)$",
     "tool_allowlist_enforced": {
       "claude": true,
       "codex": false,
