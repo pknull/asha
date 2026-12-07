@@ -39,6 +39,8 @@ source "$MARKET_ROOT/lib/imported-skills.sh"
 source "$HARNESSES_DIR/registry.sh"
 # shellcheck source=../harnesses/generated-artifacts.sh
 source "$HARNESSES_DIR/generated-artifacts.sh"
+# shellcheck source=lib/search-mcp.sh
+source "$MARKET_ROOT/lib/search-mcp.sh"
 
 # ---------------------------------------------------------------------------
 # Shared helpers (used by all harness implementations)
@@ -670,7 +672,16 @@ asha_install_main() {
       # untagged duplicates are collapsed and the test canary is excluded.
       if [[ "$t" == "claude" ]]; then
         register_hooks
+        local hook_rc=$?
+        [[ $hook_rc -eq 0 ]] || exit "$hook_rc"
       fi
+      case "$t" in
+        claude|codex)
+          case ",${ONLY:-}," in
+            ,,|*,rp,*|*,search,*) asha_search_mcp install "$t" || exit $? ;;
+          esac
+          ;;
+      esac
     )
     local rc=$?
     [[ $had_e -eq 1 ]] && set -e

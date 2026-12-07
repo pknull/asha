@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2]
 for source in ("rp", "okf"):
@@ -13,7 +13,8 @@ for source in ("rp", "okf"):
 import rp_gate
 import rp_scene
 from okf_io import is_excluded, read_scalars, split_frontmatter
-from okf_links import Resolver
+from okf_links import Resolver, decode_target, wikilinks
+from okf_common import extract_links, is_external, path_part
 
 
 class IncompleteRecord(ValueError):
@@ -60,8 +61,9 @@ def rp_record(path, text):
     if path.name == rp_scene.STATE_NAME:
         if not frontmatter or not text.endswith("\n"):
             raise IncompleteRecord("incomplete campaign state")
-        return {"day": None, "scene": None, "part": None, "beat_range": None,
-                "first_anchor": None, "last_anchor": None, "frontmatter": data}, "\n".join(live_lines(body)), "", ""
+        metadata = {"day": None, "scene": None, "part": None, "beat_range": None,
+                    "first_anchor": None, "last_anchor": None, "frontmatter": data}
+        return metadata, "\n".join(live_lines(body)), "", "", frontmatter, []
 
     day, scene, part = scene_numbers(path.name)
     if not text.endswith("\n") or text.startswith("---") and frontmatter is None:
@@ -81,7 +83,11 @@ def rp_record(path, text):
             raise IncompleteRecord("beat missing its closing anchor")
         metadata.update(beat_range=[units[0]["beat"], units[-1]["beat"]],
                         first_anchor=anchor(fields[0]), last_anchor=anchor(fields[-1]))
-    return metadata, "\n".join(live_lines(body)) if frontmatter is not None else "\n".join(lines), "", ""
+    beats = [(int(unit["beat"]), "\n".join(lines[unit["start"] - 1:unit["end"]])) for unit in units]
+    if any(number >= 2**63 for number, _ in beats):
+        raise IncompleteRecord("beat number outside SQLite integer range")
+    body = "\n".join(live_lines(body) if frontmatter is not None else lines)
+    return metadata, body, "", "", "", beats
 
 
 def canon_links(root, resolver, path, body):
@@ -95,6 +101,21 @@ def canon_links(root, resolver, path, body):
             unresolved.add((name, problem.kind))
     return {"resolved": sorted(resolved),
             "unresolved": [{"target": name, "kind": kind} for name, kind in sorted(unresolved)]}
+
+
+def link_keys(body, grammar):
+    """Conservative dependency keys, including missing and ambiguous targets."""
+    for raw in extract_links(body):
+        if not is_external(raw) and not raw.startswith("#"):
+            target = decode_target(path_part(raw))
+            if target.endswith(".md"):
+                yield PurePosixPath(target).stem.lower()
+    if grammar == "obsidian":
+        for raw, _ in wikilinks(body):
+            name = raw.strip().rstrip("\\")
+            if name.lower().endswith(".md"):
+                name = name[:-3]
+            yield PurePosixPath(name).name.lower()
 
 
 def canon_status(path, root, pending):

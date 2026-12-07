@@ -209,7 +209,10 @@ class SearchDaemonTest(unittest.TestCase):
         self.assertIn("caf\ufffd", hit["snippet"])
         self.assertEqual(hit["frontmatter"]["log_dir"], "headerzircon")
         self.assertEqual(self.hits("statecitrine")[0]["frontmatter"], {"run": "headerfeldspar"})
-        self.assertEqual(self.hits("headerzircon headerfeldspar"), [])
+        self.assertEqual(self.hits("headerzircon"), [])
+        header, = self.hits("headerfeldspar")
+        self.assertEqual(header["path"], rp_scene.STATE_NAME)
+        self.assertIn("<mark>headerfeldspar</mark>", header["snippet"])
 
     def test_search_reports_writer_lock_with_and_without_hits(self):
         process = self.daemon()
@@ -580,6 +583,109 @@ class SearchDaemonTest(unittest.TestCase):
         path = alias / "record.md"
         with self.assertRaisesRegex(IncompleteRecord, "opened path differs"):
             read_stable(path, path.lstat())
+
+    def test_bad_ignore_blocks_bundle_and_recovers(self):
+        from search_index import read_stable
+
+        rules = self.canon / ".okfignore"
+        rules.write_text("private/\n")
+        private = self.canon / "private"
+        private.mkdir()
+        (private / "note.md").write_text(note("Restricted", "privatesaffron"))
+        (self.canon / "open.md").write_text(note("Public", "publiccumin"))
+
+        def unreadable(path, observed):
+            if path == rules:
+                raise PermissionError(errno.EACCES, "fixture")
+            return read_stable(path, observed)
+
+        with patch("search_index.read_stable", side_effect=unreadable):
+            self.in_process_daemon()
+        self.assertEqual(self.hits("publiccumin privatesaffron"), [])
+        self.assertEqual(self.run_cli("status")["failure_count"], 1)
+        rules.write_text("private/\n")
+        self.until(lambda: self.hits("publiccumin"))
+        rules.unlink()
+        target = self.base / "ignore.txt"
+        target.write_text("private/\n")
+        rules.symlink_to(target)
+        self.until(lambda: self.run_cli("status")["skip_reasons"].get("rules:ELOOP"))
+        self.assertEqual(self.hits("publiccumin privatesaffron"), [])
+        rules.unlink()
+        rules.write_text("private/\n")
+        self.until(lambda: self.hits("publiccumin"))
+        self.assertEqual(self.run_cli("status")["out_of_scope_count"], 1)
+
+    def test_parent_attribute_rechecks_skipped_descendant(self):
+        from search_index import read_stable
+        from search_watch import ATTRIB, ISDIR, Event
+
+        parent = self.canon / "parent"
+        parent.mkdir()
+        child = parent / "note.md"
+        child.write_text(note("Archive", "recoveredthyme"))
+
+        def unreadable(path, observed):
+            if path == child:
+                raise PermissionError(errno.EACCES, "fixture")
+            return read_stable(path, observed)
+
+        with patch("search_index.read_stable", side_effect=unreadable):
+            self.in_process_daemon()
+        self.assertEqual(self.hits("recoveredthyme"), [])
+        self.local_daemon.apply([Event(parent, ATTRIB | ISDIR)])
+        self.assertTrue(self.hits("recoveredthyme"))
+        self.assertEqual(self.run_cli("status")["failure_count"], 0)
+
+    def test_per_file_read_failure_keeps_previous_record_and_publishes_other_file(self):
+        from search_index import read_stable
+
+        failing = self.canon / "failing.md"
+        healthy = self.canon / "healthy.md"
+        failing.write_text(note("Archive", "oldlavender"))
+        self.in_process_daemon()
+
+        def unreadable(path, observed):
+            if path == failing:
+                raise PermissionError(errno.EACCES, "fixture")
+            return read_stable(path, observed)
+
+        failing.write_text(note("Archive", "newlavender"))
+        healthy.write_text(note("Archive", "healthyrosemary"))
+        with patch("search_index.read_stable", side_effect=unreadable):
+            self.local_daemon.step(1)
+        self.assertTrue(self.hits("oldlavender")[0]["stale"])
+        self.assertFalse(self.hits("newlavender"))
+        self.assertTrue(self.hits("healthyrosemary"))
+        result = self.run_cli("status")
+        self.assertEqual(result["skip_reasons"], {"read:EACCES": 1})
+        self.assertEqual(result["failure_count"], 1)
+        self.assertEqual(result["out_of_scope_count"], 0)
+
+    def test_only_dependent_links_refresh_on_membership_change(self):
+        from search_index import canon_links
+
+        related = self.canon / "related.md"
+        innocent = self.canon / "innocent.md"
+        related.write_text(note("Archive", "relatedbasil [missing](./target.md)"))
+        innocent.write_text(note("Archive", "innocentmint [other](./something.md)"))
+        self.in_process_daemon()
+        (self.canon / "target.md").write_text(note("Archive", "targetoregano"))
+        with patch("search_index.canon_links", wraps=canon_links) as relink:
+            self.local_daemon.step(1)
+        self.assertEqual([call.args[2] for call in relink.call_args_list], [related])
+        self.assertEqual(self.hits("relatedbasil")[0]["links"]["resolved"], ["target.md"])
+
+    def test_query_limit_and_snippet_favors_distinct_evidence(self):
+        from search_index import MAX_QUERY_TERMS, match_expression
+
+        path = self.canon / "archive.md"
+        path.write_text(note("Archive", "the " + "filler " * 120 + "the cobalt instrument"))
+        self.run_cli("rebuild")
+        hit, = self.hits("the cobalt instrument", "--kind", "canon")
+        self.assertIn("<mark>cobalt</mark>", hit["snippet"])
+        query = " ".join(f"field{i}" for i in range(MAX_QUERY_TERMS * 3))
+        self.assertEqual(len(match_expression(query).split(" OR ")), MAX_QUERY_TERMS)
 
     def test_bundle_controls_do_not_read_outside_root(self):
         (self.canon / "record.md").write_text(note("Archive", "inventarium [[Signal]]"))

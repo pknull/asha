@@ -15,7 +15,7 @@
 #                                  plugins/<ns>/agents/<agent>.md
 #   hooks.json                   → native hook definitions, owned through the
 #                                  generated-artifact ledger
-#   config.toml                  → native user config, read, never written
+#   config.toml                  → native config, owned search MCP stanza only
 #   rules/asha.rules             → native Codex execution-policy prompts for
 #                                  coarse shell approvals where hooks cannot
 #                                  be relied upon as the enforcement boundary
@@ -508,7 +508,7 @@ codex_install_rules() {
 }
 
 # ---------------------------------------------------------------------------
-# Hooks (native owned JSON; config.toml is read-only)
+# Hooks (native owned JSON; hooks never edit config.toml)
 # ---------------------------------------------------------------------------
 
 _codex_emit_hooks_for_plugin() {
@@ -611,8 +611,8 @@ _codex_build_hook_block() {
   printf '%s' "$emitted"
 }
 
-# Codex's config.toml is read, never written: a malformed config refuses (Codex
-# could not load the hooks either) and its bytes feed only the doctor. The
+# Hook setup only reads config.toml. A malformed config refuses (Codex could
+# not load the hooks either). The search installer owns its separate stanza. The
 # selected hooks render as native JSON; hooks.json ownership is the generic
 # generated-artifact ledger, so --force adopts it like any other artifact.
 _codex_hook_plan() {

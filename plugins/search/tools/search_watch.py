@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from search_index import (Rules, configure_root, last_write, open_writer, refresh_canon_links, reject_record,
-                          remove_records, skip_reasons, stamp_write, update_record, visible_directory)
+                          remove_records, skip_counts, stamp_write, update_record, visible_directory)
 from search_records import IncompleteRecord, rp_file
 from okf_io import CONFIG_FILE, IGNORE_FILE
 from okf_links import Resolver
@@ -157,6 +157,8 @@ def read_directory(rules, start, watch, skips):
     """Watch before enumerating. Canon also collects excluded Markdown for link resolution."""
     paths = set()
     blocked = set()
+    if rules.blocked:
+        return paths, blocked
     todo = [start]
     while todo:
         directory = todo.pop()
@@ -233,12 +235,12 @@ class Daemon:
     def publish_root(self, rules, files, current, changed, unavailable, skips, *, force=False, relink=False):
         root = rules.root
         before = self.inventory.get(root.name, set())
-        relink = relink or before != current or self.files.get(root.name) != files
+        membership = (before ^ current) | (self.files.get(root.name, set()) ^ files)
         configured = configure_root(self.db, rules)
         deleted = remove_records(self.db, root.name, (path.relative_to(root.path).as_posix() for path in before - current))
         written = configured or deleted
         resolver = self.resolvers.get(root.name)
-        if root.kind == "canon" and (relink or configured or resolver is None):
+        if root.kind == "canon" and (membership or relink or configured or resolver is None):
             resolver = Resolver(root.path, sorted(current & files), rules.grammar, all_files=sorted(files))
             self.resolvers[root.name] = resolver
         for path in sorted((changed - unavailable) - self.dirty):
@@ -256,8 +258,9 @@ class Daemon:
         for path in unavailable:
             updated = reject_record(self.db, root.name, path.relative_to(root.path).as_posix(), discard=self.rebuild)
             written = written or updated
-        if resolver is not None and (relink or configured) and before:
-            refreshed = refresh_canon_links(self.db, rules, resolver, skips, rebuild=self.rebuild)
+        if resolver is not None and (membership or relink or configured) and before:
+            keys = None if relink or configured else {path.stem.lower() for path in membership}
+            refreshed = refresh_canon_links(self.db, rules, resolver, skips, keys=keys, rebuild=self.rebuild)
             written = written or refreshed
         self.rules[root.name] = rules
         self.inventory[root.name] = current
@@ -267,8 +270,11 @@ class Daemon:
 
     def publish_summary(self, written):
         reasons = Counter(reason for skips in self.skips.values() for reason in skips.values())
-        if written or last_write(self.db) is None or reasons != skip_reasons(self.db):
-            stamp_write(self.db, reasons)
+        excluded = sum(len(files - self.inventory[name]) for name, files in self.files.items())
+        counts = skip_counts(self.db)
+        if (written or last_write(self.db) is None or reasons != counts["skip_reasons"]
+                or excluded != counts["out_of_scope_count"]):
+            stamp_write(self.db, reasons, excluded)
 
     def retain_blocked(self, before, blocked, rules):
         if self.rebuild or not blocked:
@@ -321,7 +327,8 @@ class Daemon:
                         self.dirty = {file for file in self.dirty if not file.is_relative_to(path)}
                 continue
             if mask & ISDIR:
-                if mask & ATTRIB and any(path in skips for skips in self.skips.values()):
+                if mask & ATTRIB and any(skipped.is_relative_to(path)
+                                         for skips in self.skips.values() for skipped in skips):
                     directories.add(path)
                 continue
             if not (path.name in CONTROLS or path.suffix == ".md"):
@@ -375,7 +382,7 @@ class Daemon:
                     changed.update(admitted)
                     unavailable.update(retained)
                 for path in touched:
-                    if not path.is_relative_to(root.path) or not source_file(rules, path):
+                    if rules.blocked or not path.is_relative_to(root.path) or not source_file(rules, path):
                         continue
                     try:
                         present = path.parent in self.watch.descriptors and regular_file(path)

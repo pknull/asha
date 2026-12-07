@@ -678,12 +678,13 @@ echo "--- test 3a: absent Codex config is a supported positive install ---"
 reset_sandbox
 absent_rc=0
 absent_out="$(run_install --target codex 2>&1)" || absent_rc=$?
-if [[ $absent_rc -eq 0 && ! -e "$SANDBOX/.codex/config.toml" \
+if [[ $absent_rc -eq 0 && -f "$SANDBOX/.codex/config.toml" \
       && ! -L "$SANDBOX/.codex/config.toml" ]] \
+    && grep -Fxq '[mcp_servers."asha-search"]' "$SANDBOX/.codex/config.toml" \
     && jq -e '.hooks.Stop | length > 0' "$SANDBOX/.codex/hooks.json" >/dev/null \
     && jq -e '[.artifacts[] | select(.type == "codex-hooks-json")] | length == 1' \
       "$SANDBOX/.asha/install-manifests/codex.json" >/dev/null; then
-  ok "absent config installs owned JSON successfully without creating config.toml"
+  ok "absent config installs owned MCP and separate native hook JSON"
 else
   fail "absent config positive install (rc=$absent_rc; output: $absent_out)"
 fi

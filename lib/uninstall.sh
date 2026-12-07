@@ -41,6 +41,8 @@ NAMESPACES_FILE="$MARKET_ROOT/namespaces.json"
 source "$HARNESSES_DIR/registry.sh"
 # shellcheck source=../harnesses/generated-artifacts.sh
 source "$HARNESSES_DIR/generated-artifacts.sh"
+# shellcheck source=lib/search-mcp.sh
+source "$MARKET_ROOT/lib/search-mcp.sh"
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -241,6 +243,9 @@ asha_uninstall_main() {
       "${t}_uninstall"
       local adapter_rc=$?
       [[ $adapter_rc -eq 0 ]] || exit "$adapter_rc"
+      case "$t" in
+        claude|codex) asha_search_mcp uninstall "$t" || exit $? ;;
+      esac
       echo "${!var:-0}" > "$total_file" 2>/dev/null || true
     )
     local rc=$?

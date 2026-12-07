@@ -1,11 +1,12 @@
 # Search
 
-**Version**: 0.1.0
+**Version**: 0.2.0
 
 Search configured RP scene logs and OKF concepts with SQLite FTS5. The
 foreground daemon is the single writer. Search and status open the index in
 read-only mode and use a WAL snapshot. The tools run directly from the
-checkout and need Linux, Python 3.10 or newer and SQLite 3.35 or newer with FTS5.
+checkout and need Linux, Python 3.10 or newer and SQLite 3.35 or newer
+with FTS5 and JSON functions.
 
 ## Configuration
 
@@ -34,7 +35,8 @@ checkout. Use distinct root names and absolute or home-relative paths.
 An RP root is the campaign's log directory. Its parent directory supplies the
 campaign label. Each scene part is a hit, and the campaign state file is a
 separate hit. Struck drafts are skipped. The `frontmatter` field holds the
-parsed RP header. Search matches the body and anchors. Anchor metadata carries
+parsed RP header. Search matches scene bodies and anchors. The campaign
+state record has its own searchable header field. Anchor metadata carries
 the original scene time, Place and Location at each end. Older anchors can
 have a null Place.
 
@@ -74,8 +76,10 @@ The same query is available from `plugins/search/tools/search_index.py` as
 Search, status and rebuild produce JSON. Search includes `writer_running` at
 the top level and on each hit. The field reflects whether the writer lock was
 held when the query began. Status reports the same probe as `daemon_running`.
-Both commands include `skipped_count` and `skip_reasons` from the index
-snapshot. Reasons map to counts for the entries skipped at their last attempt.
+Both commands report `failure_count` and `out_of_scope_count` from the index
+snapshot. Failures have counts by reason in `skip_reasons`. Out-of-scope counts
+cover discovered Markdown rejected by scope rules. Pruned directories are
+outside this count. `skipped_count` is their combined total.
 The writer runs in the foreground.
 
 The cache defaults to `${XDG_CACHE_HOME:-$HOME/.cache}/asha/search/index.sqlite3`.
@@ -92,7 +96,40 @@ decoded with replacement for invalid UTF-8 bytes.
 
 `rebuild` rehashes all candidates offline and drops rows it cannot read or
 validate. Stop the running writer first. The writer resets a recognized index
-when its schema version differs.
+when its schema version differs. An unreadable or symlinked `.okfignore`
+blocks publication for the bundle until its rules are readable. The watcher
+rescans a skipped directory or its descendants after an attribute change.
+
+## MCP lookups
+
+Asha installs the `asha-search` stdio server for Claude Code and Codex.
+Copilot, OpenCode and Pi registration is pending. Run the writer or build
+the index offline before using it. The server rechecks its configured roots
+on each call and reads a single SQLite publication. A stopped writer can
+serve its last publication. An absent or incompatible index returns an
+error until the writer publishes a compatible one. A cache with a pending
+WAL and missing shared memory needs the writer to recover it before readers
+can open it.
+
+| Tool | Inputs | Results |
+| --- | --- | --- |
+| `search` | Literal text, optional kind, campaign, root, project, limit and exclusive `before` | Ranked pointers, snippets, link lists, stale status and snapshot state. With `before`, ranks eligible beats and returns one hit per scene part. |
+| `recent` | Campaign, optional root, limit and exclusive `before` | Scene parts ordered by their latest eligible beat, with beat bounds and pointers. |
+| `read` | Root plus relative Markdown path, or campaign plus inclusive start and end beats | Source text and pointers. For a scene path, `before` restricts the read to earlier beats. Pass any returned continuation as the next call's arguments. |
+
+`root` accepts the configured name or exact absolute path. `project` restricts
+search to configured roots under the supplied absolute directory. The tools
+return up to ten hits. Search uses the first 32 distinct literal terms from
+at most 8,192 characters. Snippets prioritize a window with distinct matches.
+Search and recent flag when their byte budget cuts the hit list, and search
+flags cut link lists. A read page has up to 7,200 bytes of text and eight
+units. Every tool caps its JSON payload at 14,000 bytes. A continuation pins
+the publication and scope. Restart the read if either changes.
+
+Search snippets identify evidence to open. A `stale` hit or read may come
+from the last good publication after a source changed. Read the applicable
+source before quoting it. The index serves canon and live scene text only
+from the writer's admitted records.
 
 ## User service
 

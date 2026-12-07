@@ -613,6 +613,12 @@ fi
 
 if [[ "$TARGET" == "claude" || "$TARGET" == "all" ]]; then
   section "claude harness"
+  search_mcp_out="$(asha_search_mcp check claude 2>&1)"
+  if [[ $? -eq 0 ]]; then
+    pass "$search_mcp_out"
+  else
+    nope "$search_mcp_out"
+  fi
 
   # Legacy enabledPlugins / installed_plugins.json / marketplaces symlink
   if [[ -f "$CLAUDE/settings.json" ]]; then
@@ -715,6 +721,12 @@ fi
 
 if [[ "$TARGET" == "codex" || "$TARGET" == "all" ]]; then
   section "codex harness"
+  search_mcp_out="$(asha_search_mcp check codex 2>&1)"
+  if [[ $? -eq 0 ]]; then
+    pass "$search_mcp_out"
+  else
+    nope "$search_mcp_out"
+  fi
 
   if [[ ! -d "$CODEX" ]]; then
     nope "Codex hook installation absent; no expected commands or ownership evidence"
