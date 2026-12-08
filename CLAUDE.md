@@ -190,7 +190,8 @@ The direct install path discovers primitives by convention.
   (validate-plugins Test 7, and a local git pre-push hook) checks this against a
   local, never-committed list. Install the hook once per clone with
   `cp tests/hooks/pre-push .git/hooks/pre-push` (a copy, not a symlink); push
-  asha with `git push`, since `jj git push` runs no git hooks.
+  asha with `git push`, since `jj git push` runs no git hooks. The hook also runs
+  the Python suite and can be bypassed with `--no-verify`.
 - Search for existing helpers before creating another implementation.
 - Make targeted fixes surgically; do not reformat unrelated code.
 - Treat symlink resolution as a portability concern. Bootstrap scripts may

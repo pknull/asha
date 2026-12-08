@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — pre-push gate
+
+- The pre-push hook runs the Python suite (scrubbed, stopping at the first
+  failure) after the private-names check, so a red master cannot reach origin
+  unnoticed. Bypass once with `git push --no-verify`. Reinstall the copy:
+  `cp tests/hooks/pre-push .git/hooks/pre-push`.
+
 ## Unreleased — rp 0.9.1, doctor
 
 - `asha doctor` compares the live search index's schema with the installed

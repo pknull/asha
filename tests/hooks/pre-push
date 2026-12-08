@@ -1,6 +1,7 @@
 #!/bin/sh
 # asha is public: refuse a push whose commits name a private project of the
-# owner's. Install once per clone, as a copy (a symlink vanishes on an old checkout):
+# owner's, then run the checked-out Python suite, which takes several minutes.
+# Install once per clone, as a copy (a symlink vanishes on an old checkout):
 #   cp tests/hooks/pre-push .git/hooks/pre-push
 # The guard runs from the checked-out working copy, else origin/master: pushing a
 # fetched branch that is not checked out runs none of its code.
@@ -17,4 +18,23 @@ if [ -z "$code" ]; then
     echo "pre-push: no trusted tests/check-private-names.py (working copy or origin/master); check skipped" >&2
     exit 0
 fi
-printf '%s\n' "$input" | python3 -I -c "$code" --root "$top" --pre-push --remote "$1" --url "$2"
+printf '%s\n' "$input" | python3 -I -c "$code" --root "$top" --pre-push --remote "$1" --url "$2" || exit $?
+
+cd "$top" || exit 1
+set -- "PATH=$PATH" "HOME=$HOME" "LANG=C.UTF-8"
+if [ "${ASDF_DATA_DIR+x}" = x ]; then
+    set -- "$@" "ASDF_DATA_DIR=$ASDF_DATA_DIR"
+fi
+if [ "${ASDF_NODEJS_VERSION+x}" = x ]; then
+    set -- "$@" "ASDF_NODEJS_VERSION=$ASDF_NODEJS_VERSION"
+fi
+
+if ! env -i "$@" python3 -c 'import pytest' >/dev/null 2>&1; then
+    echo 'pre-push: pytest unavailable; Python suite skipped' >&2
+    exit 0
+fi
+
+if ! env -i "$@" python3 -m pytest -q -x -p no:cacheprovider tests/python; then
+    echo 'pre-push: Python suite failed; fix it, or bypass once with git push --no-verify' >&2
+    exit 1
+fi
