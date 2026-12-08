@@ -46,6 +46,7 @@ class InitSkillTemplateTests(unittest.TestCase):
         ignore = shutil.ignore_patterns("__pycache__", "node_modules")
         (self.root / "tests").mkdir()
         shutil.copy2(REPO_ROOT / "tests/validate-plugins.sh", self.root / "tests")
+        shutil.copy2(REPO_ROOT / "tests/check-references.py", self.root / "tests")
         shutil.copy2(REPO_ROOT / "namespaces.json", self.root)
         shutil.copytree(REPO_ROOT / "plugins", self.root / "plugins", symlinks=True, ignore=ignore)
         shutil.copytree(REPO_ROOT / "harnesses", self.root / "harnesses", symlinks=True, ignore=ignore)

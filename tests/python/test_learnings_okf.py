@@ -407,6 +407,12 @@ class WriterTests(FixtureCase):
         readme = (ROOT / "plugins/session/README.md").read_text()
         self.assertIn(f"**Version**: {lm.SESSION_PLUGIN_VERSION}\n", readme)
         self.assertEqual(f"asha/{lm.SESSION_PLUGIN_VERSION}", lm.GENERATED_BY)
+        # The README is the sole version authority: a literal copy in the writer
+        # drifted on the first bump after it was written (3.11.0 against 3.11.2).
+        import re
+        source = (TOOLS / "learnings_manager.py").read_text()
+        self.assertIsNone(re.search(r'SESSION_PLUGIN_VERSION\s*=\s*["\']\d', source),
+                          "learnings_manager.py must read the version from the README, not hold a copy")
 
     def test_a_foreign_module_with_a_tool_name_is_a_collision_not_a_reuse(self):
         import types

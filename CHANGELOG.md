@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — session 3.12.1
+
+- The learnings writer reads its `asha/<version>` actor from the session README
+  instead of holding a copy, which had drifted to 3.11.0 (records written since
+  3.11.2 named the wrong version). A test now refuses a literal copy.
+- The skill-creator test copies `tests/check-references.py` into its scratch
+  repository, so validate-plugins Test 8 runs there instead of failing.
+
 ## Unreleased — session 3.12.0
 
 - Remove the policy guard's `override_env` escape hatch. No environment

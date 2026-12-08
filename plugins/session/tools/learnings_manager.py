@@ -23,10 +23,20 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from path_safety import secure_path, secure_project_root
 
-# The session plugin's own version, mirrored from plugins/session/README.md and
-# asserted equal by tests: it is the `generated.by` actor of every record this
-# writer emits (`asha/<version>`), so it must never read "unknown".
-SESSION_PLUGIN_VERSION = "3.11.0"
+def _session_plugin_version() -> str:
+    """The session plugin's version, read from its README: the sole version authority.
+
+    It is the `generated.by` actor of every record this writer emits
+    (`asha/<version>`), so a missing line fails loudly rather than reading "unknown".
+    """
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    match = re.search(r"^\*\*Version\*\*: (\d+\.\d+\.\d+)$", readme.read_text(encoding="utf-8"), re.M)
+    if match is None:
+        raise RuntimeError(f"{readme} declares no **Version**: X.Y.Z line")
+    return match.group(1)
+
+
+SESSION_PLUGIN_VERSION = _session_plugin_version()
 GENERATED_BY = f"asha/{SESSION_PLUGIN_VERSION}"
 # The OKF v0.2 record shape is emitted only once the migration script has
 # written this marker; until then the writer keeps the legacy shape so a
