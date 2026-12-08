@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — session 3.11.1
+
+- Skill creator asks, for each tool a skill would use, whether the tool should be its own skill.
+
 ## Unreleased — rpg 0.3.0
 
 - Add the `rpg-dice` skill for rolls, card draws and exact odds. It takes `roll.py` and `draw.py` from `rpg-rulings` and `dice_odds.py` from `rpg-mechanic-analysis`, and states the library requirement; the other skills hand off to it.
