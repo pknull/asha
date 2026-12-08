@@ -90,12 +90,12 @@ class SearchInstallTest(unittest.TestCase):
         self.asha("uninstall", "both")
         self.assertFalse(self.native("claude"))
         self.assertFalse(self.native("codex"))
-        self.assertEqual(json.loads(self.claude.read_text()), {
-            "projects": {"example": {"trusted": True}}, "note": "café",
-        })
-        # Codex owns the layout and comments of config.toml: hold values, not bytes.
         # JSON text keeps false/0 and 1/1.0 apart, which == does not.
         typed = lambda doc: json.dumps(doc, sort_keys=True, default=repr)
+        self.assertEqual(typed(json.loads(self.claude.read_text())), typed({
+            "projects": {"example": {"trusted": True}}, "note": "café",
+        }))
+        # Codex owns the layout and comments of config.toml: hold values, not bytes.
         self.assertEqual(typed(tomllib.loads(self.codex.read_text())), typed({"features": {"hooks": False}}))
 
     def test_foreign_same_name_survives_force_and_uninstall(self):
