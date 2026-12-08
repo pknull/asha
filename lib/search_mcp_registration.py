@@ -60,7 +60,7 @@ def write_receipt(path, before, receipt):
 
 
 def codex_entry(command, args):
-    # The user-scope stdio entry as reported by codex mcp get --json.
+    # Preserve the existing Codex receipt format.
     return {
         "name": NAME, "enabled": True, "disabled_reason": None,
         "transport": {"type": "stdio", "command": command, "args": args,
@@ -72,7 +72,7 @@ def codex_entry(command, args):
 
 def claude_entry(config):
     # Claude's get prints argv joined with spaces. Compare the user-scope
-    # config entry for exact argument boundaries and other native settings.
+    # config entry for exact argument boundaries.
     raw = read(config)
     entries = json_data(raw).get("mcpServers", {}) if raw is not None else {}
     if not isinstance(entries, dict):
@@ -118,9 +118,24 @@ def receipt_entry(harness, receipt):
     return entry
 
 
+def registration_fields(harness, entry):
+    if not isinstance(entry, dict):
+        return None
+    if harness == "claude":
+        return entry.get("type"), entry.get("command"), entry.get("args")
+    transport = entry.get("transport")
+    if not isinstance(transport, dict):
+        return None
+    return entry.get("enabled"), transport.get("type"), transport.get("command"), transport.get("args")
+
+
 def manage(action, harness, config, custody, server, search_config, index, dry_run, executable, cwd):
     exe = shutil.which(executable or harness)
     if exe is None:
+        if action != "install" and custody.exists():
+            if action == "check":
+                raise ValueError("registered by Asha; native CLI unavailable to verify")
+            raise ValueError("registered by Asha; native CLI unavailable, entry left in place")
         return f"{NOT_REGISTERED} (native CLI unavailable)"
     executable = str(Path(exe).absolute())
     receipt_raw = read(custody)
@@ -134,13 +149,17 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
     same_file = receipt.get("config") == str(config.resolve())
     scope = ["--scope", "user"] if harness == "claude" else []
     native = native_entry(harness, executable, cwd, config)
-    owned = native is not None and same_file and receipt_entry(harness, receipt) == native
+    native_fields = registration_fields(harness, native)
+    expected_fields = registration_fields(harness, entry)
+    recorded_fields = registration_fields(harness, receipt_entry(harness, receipt))
+    owned = native_fields is not None and same_file and recorded_fields == native_fields
+    matches = native_fields == expected_fields
     if action == "check":
         if native is None:
             if receipt_raw is not None:
                 raise ValueError(f"{NOT_REGISTERED}; rerun the installer")
             return NOT_REGISTERED
-        if native != entry or not owned:
+        if not matches or not owned:
             raise ValueError("registration changed or user-managed; inspect native MCP settings")
         if not server.is_file():
             raise ValueError("registered search MCP entry point is missing")
@@ -156,14 +175,14 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
     if action == "install":
         if not server.is_file():
             raise ValueError("search MCP entry point is missing")
-        if owned and native == entry and receipt.get("entry") == entry:
+        if owned and matches:
             return "search MCP registration matches"
     if dry_run:
         if action == "install":
             return "would register search MCP"
         return "would remove search MCP registration" if owned else ""
 
-    if owned and (action == "uninstall" or native != entry):
+    if owned and (action == "uninstall" or not matches):
         # Keep custody of the old entry until its removal succeeds. An
         # interruption after the removal leaves an absent entry to reinstall.
         cli_success(cli_call(executable, cwd, "remove", *scope, NAME), "remove")
@@ -173,12 +192,13 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
         custody.unlink()
         return "removed search MCP registration" if owned else ""
 
-    intended_receipt = {"config": str(config.resolve()), "entry": entry}
-    if receipt != intended_receipt:
+    if not same_file or recorded_fields != expected_fields:
+        intended_receipt = {"config": str(config.resolve()), "entry": entry}
         write_receipt(custody, receipt_raw, intended_receipt)
-    if native != entry:
+    if not matches:
         cli_success(cli_call(executable, cwd, "add", *scope, NAME, "--", command, *args), "add")
-        if native_entry(harness, executable, cwd, config) != entry:
+        published = native_entry(harness, executable, cwd, config)
+        if registration_fields(harness, published) != expected_fields:
             raise ValueError("native MCP entry did not match the receipt after registration")
     return "registered search MCP"
 

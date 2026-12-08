@@ -26,6 +26,7 @@ else:
     entries = doc.setdefault("mcpServers", {})
 
 receipt = home / ".asha-search-mcp.json"
+extra_fields = os.environ.get("SEARCH_CLI_EXTRA_FIELDS") == "1"
 if area == "features" and harness == "codex":
     assert action == "enable" and len(args) == 1
     doc.setdefault("features", {})[args[0]] = True
@@ -41,13 +42,16 @@ elif area == "mcp" and action == "get":
         sys.exit(f'No MCP server named "{name}". Run `claude mcp add` to add one.')
     entry = entries[name]
     if harness == "codex":
-        print(json.dumps({
+        response = {
             "name": name, "enabled": entry.get("enabled", True), "disabled_reason": None,
             "transport": {"type": "stdio", "command": entry["command"], "args": entry.get("args", []),
                           "env": entry.get("env"), "env_vars": [], "cwd": None},
             "enabled_tools": None, "disabled_tools": None, "startup_timeout_sec": None,
             "tool_timeout_sec": None,
-        }))
+        }
+        if extra_fields:
+            response["required"] = False
+        print(json.dumps(response))
     else:
         print(f"{name}:\n  Scope: User config (available in all your projects)")
     sys.exit(0)
@@ -64,6 +68,8 @@ elif area == "mcp" and action in ("add", "remove"):
         entries[name] = {"command": command, "args": argv}
         if harness == "claude":
             entries[name].update(type="stdio", env={})
+            if extra_fields:
+                entries[name]["alwaysLoad"] = False
     else:
         assert not rest
         del entries[name]

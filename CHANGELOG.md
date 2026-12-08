@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — search MCP registration
+
+- Ownership of the search MCP entry is decided on the fields Asha sets (Codex
+  enabled, transport type, command and args; Claude type, command and args),
+  so a CLI that reports one more field no longer makes Asha disown its own
+  entry (#13, N1).
+- With the native CLI off `PATH` and a receipt on disk, the drift check and
+  uninstall now fail instead of reporting "not registered"; uninstall leaves
+  the entry and receipt in place (#13, N2).
+
 ## Unreleased — agent frontmatter
 
 - Agent `tools` accept MCP names with leading, trailing or repeated

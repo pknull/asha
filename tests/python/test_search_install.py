@@ -118,6 +118,59 @@ class SearchInstallTest(unittest.TestCase):
         self.asha("uninstall", "both")
         self.assertEqual((self.claude.read_bytes(), self.codex.read_bytes()), drifted)
 
+    def test_changed_arguments_are_user_managed(self):
+        for harness, config in (("claude", self.claude), ("codex", self.codex)):
+            with self.subTest(harness=harness):
+                self.registration("install", harness)
+                config.write_text(config.read_text().replace('"--index"', '"--other"'))
+                drifted = config.read_bytes()
+                result = self.registration("check", harness, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("registration changed or user-managed", result.stderr)
+                for action in ("install", "uninstall"):
+                    result = self.registration(action, harness)
+                    self.assertIn("user-managed search MCP entry preserved", result.stdout)
+                    self.assertEqual(config.read_bytes(), drifted)
+
+    def test_existing_registration_matches_with_extra_native_fields(self):
+        for harness in ("claude", "codex"):
+            self.registration("install", harness)
+        self.env["SEARCH_CLI_EXTRA_FIELDS"] = "1"
+        data = json.loads(self.claude.read_text())
+        data["mcpServers"][KEY]["alwaysLoad"] = False
+        self.claude.write_text(json.dumps(data))
+
+        for harness, config in (("claude", self.claude), ("codex", self.codex)):
+            with self.subTest(harness=harness):
+                receipt = config.with_name(".asha-search-mcp.json")
+                before = config.read_bytes(), receipt.read_bytes()
+                for action in ("check", "install"):
+                    self.assertIn("registration matches", self.registration(action, harness).stdout)
+                self.assertEqual((config.read_bytes(), receipt.read_bytes()), before)
+                self.assertIn("removed search MCP registration", self.registration("uninstall", harness).stdout)
+                self.assertNotIn(KEY, self.native(harness))
+                self.assertFalse(receipt.exists())
+
+    def test_fresh_install_accepts_extra_native_fields(self):
+        self.env["SEARCH_CLI_EXTRA_FIELDS"] = "1"
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                self.assertIn("registered search MCP", self.registration("install", harness).stdout)
+                self.assertIn("registration matches", self.registration("check", harness).stdout)
+
+    def test_legacy_codex_receipt_still_owns_the_entry(self):
+        self.registration("install", "codex")
+        receipt = self.codex.with_name(".asha-search-mcp.json")
+        data = json.loads(receipt.read_text())
+        data["entry"] = self.native("codex")[KEY]
+        receipt.write_text(json.dumps(data))
+        self.env["SEARCH_CLI_EXTRA_FIELDS"] = "1"
+        for action in ("check", "install"):
+            self.assertIn("registration matches", self.registration(action, "codex").stdout)
+        self.assertIn("removed search MCP registration", self.registration("uninstall", "codex").stdout)
+        self.assertNotIn(KEY, self.native("codex"))
+        self.assertFalse(receipt.exists())
+
     def test_codex_owns_entry_after_native_config_edits(self):
         self.asha("install", "codex", "--only", "search")
         self.cli("codex", "features", "enable", "hooks")
@@ -180,6 +233,32 @@ class SearchInstallTest(unittest.TestCase):
                 (self.bin / harness).unlink()
                 before = config.read_bytes()
                 for action in ("install", "check", "uninstall"):
-                    self.assertIn("not registered", self.registration(action, harness).stdout)
+                    result = self.registration(action, harness)
+                    self.assertEqual(result.stdout.strip(), f"[{harness}] search MCP not registered (native CLI unavailable)")
                 self.assertEqual(config.read_bytes(), before)
                 self.assertFalse(config.with_name(".asha-search-mcp.json").exists())
+
+    def test_absent_native_cli_fails_check_and_uninstall_with_receipt(self):
+        path = self.env["PATH"]
+        (self.bin / "python3").symlink_to(shutil.which("python3"))
+        for harness, config in (("claude", self.claude), ("codex", self.codex)):
+            with self.subTest(harness=harness):
+                self.registration("install", harness)
+                receipt = config.with_name(".asha-search-mcp.json")
+                before = config.read_bytes(), receipt.read_bytes()
+                (self.bin / harness).unlink()
+                self.env["PATH"] = str(self.bin)
+                install = self.registration("install", harness)
+                self.assertIn("search MCP not registered (native CLI unavailable)", install.stdout)
+                message = f"[{harness}] search MCP: registered by Asha; native CLI unavailable"
+                for action, detail in (("check", " to verify"), ("uninstall", ", entry left in place")):
+                    result = self.registration(action, harness, check=False)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr.strip(), message + detail)
+                self.assertEqual((config.read_bytes(), receipt.read_bytes()), before)
+
+                self.env["PATH"] = path
+                self.env[f"ASHA_{harness.upper()}_CMD"] = str(self.bin / harness)
+                doctor = self.asha("doctor", harness, check=False)
+                self.assertEqual(doctor.returncode, 1)
+                self.assertIn(f"FAIL  {message} to verify", doctor.stdout.splitlines())

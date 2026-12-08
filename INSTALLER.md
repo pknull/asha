@@ -376,6 +376,10 @@ the entry. Reinstall repairs a registration interrupted before the entry
 was added, and updates or removes only entries that match the receipt.
 User-managed entries survive `--force`. The drift check reports a missing
 entry with a receipt as drift and a wholly absent registration as INFO.
+If the CLI is unavailable and a receipt exists, the drift check fails because
+it cannot verify the registration. Uninstall also fails and leaves the entry
+and receipt in place. Without a receipt, both succeed and report that search
+MCP is unregistered.
 Writer and index configuration are covered in [Search](plugins/search/README.md).
 
 A `codex` on `PATH` that cannot run is not the unavailable case: when it
