@@ -140,6 +140,15 @@ To establish the skill's contents, analyze each concrete example to create a lis
 
 Prefer small, discrete skills. For each tool the skill would use (a script, a library, a CLI), ask whether that tool should be its own skill that others can use by name. Split it out when another skill needs it or someone would ask for it on its own; keep it bundled when it serves only this skill.
 
+Stack skills in two layers:
+
+- A **foundation skill** owns one tool: installing it, authenticating, finding its commands, and the safety rules that hold wherever it is used.
+- A **workflow skill** owns a process that uses foundation skills. It adds only its own policy, steps and checks, and never repeats a foundation's procedure.
+
+A workflow skill declares what it builds on in a `## Required Foundation Skills` section after its opening paragraph: one line per skill, naming it, when to load it and what it owns. Mark alternatives as alternatives and conditional skills with their condition. Harnesses choose skills from their descriptions and do not load these automatically, so say what the workflow skill does when a foundation is missing.
+
+For example, a `jira-cli` skill covers the CLI; a team's ticket skill lists it as a foundation and adds the team's conventions.
+
 When the skill reaches a system outside the working tree (a service, an account, a binary the harness does not ship), read `references/tool-access.md` and plan its route: built-in or MCP first, then a CLI it can install, then the official API, with secrets from the `asha` wrapper.
 
 ### Step 3: Initializing the Skill

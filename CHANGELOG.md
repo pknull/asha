@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased — session 3.11.1
+## Unreleased — session 3.11.2
 
 - Skill creator asks, for each tool a skill would use, whether the tool should be its own skill.
+- Skill creator stacks skills in two layers: foundation skills own a tool, workflow skills own a process and list what they build on in a `## Required Foundation Skills` section.
 
 ## Unreleased — rpg 0.3.0
 
