@@ -53,6 +53,7 @@ reading it.
 root skips dot-directories and `node_modules`. Restart the writer after
 editing `search.json`. The writer
 reacts to bundle-level `.okfconfig` and `.okfignore` changes while running.
+`asha doctor` reports a search index schema mismatch and prints the writer restart command.
 
 ## CLI
 

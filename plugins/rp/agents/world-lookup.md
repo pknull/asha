@@ -43,6 +43,8 @@ price, condition, exception, or limit, get the full governing wording.
    so and use the documented conventional locations in the RP README.
    If a configured bundle's exclusion rules are unreadable, report that the
    bundle is unavailable. Omit `[!struck]` callouts and rejected drafts.
+   If an MCP call returns an error, put `Search unavailable: <error text>` on
+   one line in the digest before the fallback evidence.
 
 Return one digest of at most **3,200 UTF-8 bytes**, including headings. Use the
 following order. Preserve full quote wording and shorten the answer and

@@ -73,6 +73,27 @@ check_search_mcp() {
   fi
 }
 
+check_search_index() {
+  local tools_dir="$ASHA/plugins/search/tools"
+  local output error schema expected
+  if [[ ! -f "${ASHA_HOME:-$HOME/.asha}/search.json" ]]; then
+    info_line "search index not configured (no search.json)"
+  elif ! output="$(PYTHONDONTWRITEBYTECODE=1 python3 "$tools_dir/search.py" status 2>&1)"; then
+    error="$(jq -r '.error // empty' <<<"$output" 2>/dev/null)" || error=""
+    warn "search index status failed (${error:-$output})"
+  elif ! schema="$(jq -er '.schema_version | tostring' <<<"$output" 2>&1)"; then
+    warn "search index status failed ($schema)"
+  elif [[ "$schema" == null ]]; then
+    info_line "search index absent"
+  elif ! expected="$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from search_index import SCHEMA_VERSION; print(SCHEMA_VERSION)' "$tools_dir" 2>&1)"; then
+    warn "search index schema version unavailable ($expected)"
+  elif [[ "$schema" == "$expected" ]]; then
+    pass "search index schema version $schema matches"
+  else
+    nope "search index schema mismatch (index $schema, expected $expected) — restart the writer: systemctl --user restart asha-search"
+  fi
+}
+
 drift_include_plugin_dir() {
   [[ $WITH_CANARY -eq 1 ]] && return 0
   ONLY="" _include_plugin_dir "$1"
@@ -574,6 +595,8 @@ if check_rp_helpers; then
 else
   nope "rp plugin has incomplete bundled helpers"
 fi
+
+check_search_index
 
 declare_pass_tool="$ASHA/plugins/session/tools/declare-pass.sh"
 verify_pass_handler="$ASHA/plugins/session/hooks/handlers/verify-pass-complete.sh"

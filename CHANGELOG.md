@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — rp 0.9.1, doctor
+
+- `asha doctor` compares the live search index's schema with the installed
+  reader's and fails on a mismatch, naming both versions and the restart
+  command. After an update, a writer left running on the old schema made
+  every MCP lookup fail while the lookup agents fell back silently (#16).
+- `world-lookup` and `timeline-search` name `Search unavailable: <error>` in
+  their digest before any fallback evidence.
+
 ## Unreleased — search MCP registration
 
 - Ownership of the search MCP entry is decided on the fields Asha sets (Codex

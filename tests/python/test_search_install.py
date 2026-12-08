@@ -1,9 +1,11 @@
 """Install, inspect and remove the search MCP registration under isolated homes."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import tomllib
@@ -43,8 +45,8 @@ class SearchInstallTest(unittest.TestCase):
             "PYTHONDONTWRITEBYTECODE": "1",
         }
 
-    def asha(self, *args, check=True):
-        return subprocess.run([str(ROOT / "bin/asha"), *args], cwd=ROOT, env=self.env,
+    def asha(self, *args, check=True, cwd=ROOT):
+        return subprocess.run([str(ROOT / "bin/asha"), *args], cwd=cwd, env=self.env,
                               text=True, capture_output=True, check=check, timeout=100)
 
     def cli(self, harness, *args):
@@ -224,6 +226,41 @@ class SearchInstallTest(unittest.TestCase):
                 doctor = self.asha("doctor", harness, check=False)
                 search_checks = [line for line in doctor.stdout.splitlines() if f"[{harness}] search MCP" in line]
                 self.assertEqual(search_checks, [f"INFO  [{harness}] search MCP not registered"])
+
+    def test_doctor_checks_search_schema_once_and_reports_restart(self):
+        def assert_status(expected, *, target="copilot", returncode=0):
+            doctor = self.asha("doctor", target, check=False, cwd=self.env["HOME"])
+            checks = [line for line in doctor.stdout.splitlines() if "  search index " in line]
+            self.assertEqual(checks, [expected], doctor.stdout + doctor.stderr)
+            self.assertEqual(doctor.returncode, returncode, doctor.stdout + doctor.stderr)
+
+        config = Path(self.env["ASHA_HOME"]) / "search.json"
+        config.parent.mkdir()
+        for name in ("soul", "voice", "keeper"):
+            (config.parent / f"{name}.md").write_text(f"# {name.title()} fixture\n")
+        assert_status("INFO  search index not configured (no search.json)")
+        root = Path(self.env["HOME"]) / "notes"
+        root.mkdir()
+        config.write_text(json.dumps({"roots": [{"name": "notes", "kind": "canon", "path": str(root)}]}))
+        assert_status("INFO  search index absent")
+
+        rebuilt = subprocess.run(["python3", str(ROOT / "plugins/search/tools/search.py"), "rebuild"],
+                                 env=self.env, text=True, capture_output=True, check=True, timeout=10)
+        current = json.loads(rebuilt.stdout)["schema_version"]
+        assert_status(f"PASS  search index schema version {current} matches")
+
+        index = Path(self.env["XDG_CACHE_HOME"]) / "asha/search/index.sqlite3"
+        stale = current - 1
+        with closing(sqlite3.connect(index)) as db:
+            db.execute(f"PRAGMA user_version = {stale}")
+        mismatch = (f"FAIL  search index schema mismatch (index {stale}, expected {current}) — "
+                    "restart the writer: systemctl --user restart asha-search")
+        assert_status(mismatch, returncode=1)
+        assert_status(mismatch, target="all", returncode=1)
+
+        with closing(sqlite3.connect(index)) as db:
+            db.execute("PRAGMA application_id = 0")
+        assert_status("WARN  search index status failed (database is not an Asha search index)")
 
     def test_absent_native_cli_leaves_native_config_and_receipt_alone(self):
         self.env["PATH"] = str(self.bin)
