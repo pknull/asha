@@ -649,16 +649,19 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
     env = {'HOME':directory, 'PATH':os.environ['PATH'], 'USER':os.environ.get('USER','test'),
            'PYTHONPATH':site.getusersitepackages()}
     env.update({key: os.environ[key] for key in ('ASHA_CLAUDE_CMD', 'ASHA_CODEX_CMD')})
-    with tempfile.TemporaryDirectory(dir=work) as tools:
-        codex = pathlib.Path(tools)/'codex'
-        shutil.copy(root/'tests/fixtures/codex-mcp-rewrite.py', codex)
-        codex.chmod(0o700)
-        writing = dict(env, PATH=tools + os.pathsep + env['PATH'])
-        del writing['ASHA_CODEX_CMD']
-        installed = subprocess.run([str(root/'install.sh'),'--target','codex'], cwd=root,
-            env=writing, capture_output=True, timeout=180)
+    # The stub CLI outlives the install: doctor needs it to verify the receipted
+    # search MCP entry, and fails (#13) when a receipted entry cannot be checked.
+    tools = tempfile.mkdtemp(dir=work)
+    codex = pathlib.Path(tools)/'codex'
+    shutil.copy(root/'tests/fixtures/codex-mcp-rewrite.py', codex)
+    codex.chmod(0o700)
+    writing = dict(env, PATH=tools + os.pathsep + env['PATH'])
+    del writing['ASHA_CODEX_CMD']
+    installed = subprocess.run([str(root/'install.sh'),'--target','codex'], cwd=root,
+        env=writing, capture_output=True, timeout=180)
     assert installed.returncode == 0, installed.stderr.decode()
-    after = config.read_bytes().decode()
+    installed_config = config.read_bytes()
+    after = installed_config.decode()
     parsed = tomllib.loads(after)
     assert parsed['mcp_servers'].pop('asha-search', {}).get('command') == 'python3', 'no registration'
     # JSON text keeps false/0 and 1/1.0 apart, which == does not.
@@ -681,7 +684,7 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
                    for group in groups[event] for h in group['hooks']) == 1
 
     for case in ('healthy', 'Stop', 'PostToolUse', 'disabled', 'malformed'):
-        config.write_bytes(raw.replace(b'hooks = false', b'hooks = true'))
+        config.write_bytes(installed_config.replace(b'hooks = false', b'hooks = true'))
         hooks.write_bytes(hook_bytes)
         ledger.write_bytes(ledger_bytes)
         if case in ('Stop', 'PostToolUse'):
@@ -697,12 +700,12 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
                 if row['destination'] == str(hooks):
                     row['sha256'] = hashlib.sha256(hooks.read_bytes()).hexdigest()
             ledger.write_text(json.dumps(rows))
-        elif case == 'disabled': config.write_bytes(raw)
+        elif case == 'disabled': config.write_bytes(installed_config)
         elif case == 'malformed': config.write_bytes(b'bad = [')
         before = snapshot(home)
         probe = codex_hooks_probe(home/'.codex', home/'.asha', user_home=home, root=root)
         checked = subprocess.run([str(root/'bin/asha-drift-check.sh'),'--target','codex'],
-            cwd=root, env=env, capture_output=True, timeout=180)
+            cwd=root, env=writing, capture_output=True, timeout=180)
         assert checked.returncode == (0 if case == 'healthy' else 1), checked.stdout.decode()+checked.stderr.decode()
         assert snapshot(home) == before
         assert probe.detail.encode() in checked.stdout, (probe, checked.stdout)
