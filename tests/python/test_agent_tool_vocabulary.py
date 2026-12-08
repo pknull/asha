@@ -18,6 +18,11 @@ ACCEPTED = (
     "mcp__asha-search__*",
     "mcp__asha-search__search",
     "mcp__claude_ai_Docs__create_page",
+    "mcp___server__search",
+    "mcp___server__tool",
+    "mcp__my__server__search",
+    "mcp__server___tool",
+    "mcp__server__tool__extra",
 )
 
 REJECTED = (
@@ -30,9 +35,6 @@ REJECTED = (
     "mcp__*__tool",
     "mcp__server__tool*",
     "mcp__server__**",
-    "mcp__server__tool__extra",
-    "mcp___server__tool",
-    "mcp__server___tool",
     "mcp__ser ver__tool",
     "xmcp__server__tool",
     "mcp__server__tool\n",

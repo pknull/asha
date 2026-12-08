@@ -18,7 +18,7 @@
       "AskUserQuestion",
       "ToolSearch"
     ],
-    "mcp_tool_pattern": "^mcp__[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*__(?:\\*|[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)$",
+    "mcp_tool_pattern": "^mcp__[A-Za-z0-9_-]+__(?:[A-Za-z0-9_-]+|\\*)$",
     "tool_allowlist_enforced": {
       "claude": true,
       "codex": false,

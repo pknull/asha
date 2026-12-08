@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — agent frontmatter
+
+- Agent `tools` accept MCP names with leading, trailing or repeated
+  underscores in the server or tool segment (`mcp__my__server__search`), as
+  Claude Code allows (#15). `mcp__bad` and `mcp____x` still fail Test 2c.
+
 ## Unreleased — test suite and Control config
 
 - Fix the Python suite's collection error (#14): `test_rp_scene_files.py`

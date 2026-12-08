@@ -68,9 +68,9 @@ MCP servers are configured outside this repository, so their tools are matched
 by form, at `agent_frontmatter.mcp_tool_pattern`, instead of being listed.
 Two forms are accepted: `mcp__<server>__<tool>` for one tool and
 `mcp__<server>__*` for every tool of one server. `<server>` and `<tool>` are
-non-empty runs of letters, digits, hyphens and single underscores that neither
-start nor end with an underscore. The check covers the form only, not whether
-the server or tool exists.
+non-empty runs of ASCII letters, digits, hyphens and underscores. Underscores
+may appear anywhere in either segment, including consecutively. The check
+covers the form only, not whether the server or tool exists.
 
 ## Rendered names
 
