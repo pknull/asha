@@ -16,6 +16,16 @@ proposal is checked with exact numbers and labelled as invented material. When
 a design adapts a published game's mechanic, that mechanic is cited or marked
 unchecked.
 
+## Required Foundation Skills
+
+- `rpg-dice`: load before writing a template or running the ladder scripts; it
+  owns the notation and the rpg-dice and rpg-card requirements.
+- `rpg-mechanic-analysis`: load when sizing health, damage or clocks to a
+  pace; it owns `rounds_until.py`.
+
+If `rpg-dice` or its libraries are missing, say so and label any figure as an
+estimate.
+
 ## When to use
 
 - "Design a resolution mechanic for my game or hack."
@@ -136,14 +146,10 @@ half the time.*
 
 ## Resources
 
-- `scripts/ladder.py`: exact rating ladders from a template with `R`. Needs
-  rpg-dice 0.5.0 or later
-  (`pip install "git+https://github.com/pknull/rpg-dice.git@v0.5.0"`, or a
-  checkout on `PYTHONPATH`). Run with `--help`.
-- `scripts/card_ladder.py`: exact rating ladders for card draws. Needs
-  rpg-card 0.3.0 or later
-  (`pip install "git+https://github.com/pknull/rpg-card.git@v0.3.0"`, or a
-  checkout on `PYTHONPATH`). Run with `--help`.
+- `scripts/ladder.py`: exact rating ladders from a template with `R`. Run
+  with `--help`.
+- `scripts/card_ladder.py`: exact rating ladders for card draws. Run with
+  `--help`.
 - [references/goals-and-levers.md](references/goals-and-levers.md): the goal
   sheet, family properties for design, levers and their effects, and the
   pre-recommendation checklist. Read at steps 1, 2 and 4.

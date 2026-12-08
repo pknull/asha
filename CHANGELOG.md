@@ -5,8 +5,9 @@
 - Skill creator asks, for each tool a skill would use, whether the tool should be its own skill.
 - Skill creator stacks skills in two layers: foundation skills own a tool, workflow skills own a process and list what they build on in a `## Required Foundation Skills` section.
 
-## Unreleased — rpg 0.3.0
+## Unreleased — rpg 0.3.1
 
+- Skills that run `rpg-dice` or `rpg-mechanic-analysis` tools list them under `## Required Foundation Skills`, with what to do when one is missing; duplicated install steps removed.
 - Add the `rpg-dice` skill for rolls, card draws and exact odds. It takes `roll.py` and `draw.py` from `rpg-rulings` and `dice_odds.py` from `rpg-mechanic-analysis`, and states the library requirement; the other skills hand off to it.
 - Shorten the rpg skill descriptions so harness skill listings can hold them. Triggers and hand-offs between skills are kept.
 

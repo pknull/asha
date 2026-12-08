@@ -18,6 +18,14 @@ published game says, and then the rule is cited or marked unchecked. Worked
 examples come from Basic Roleplaying (2023 ORC), the D&D SRD 5.2.1, the Fate
 Core SRD and the Year Zero Engine SRD 1.0.
 
+## Required Foundation Skills
+
+- `rpg-dice`: load before writing notation or running `dice_odds.py`; it owns
+  the notation and the rpg-dice and rpg-card requirements.
+
+If `rpg-dice` or its libraries are missing, say so and label any figure as an
+estimate.
+
 ## When to use
 
 - "What are the odds of ...", "how likely", "how swingy", "is advantage worth
@@ -155,8 +163,6 @@ mechanic.
 
 ## Resources
 
-- The `rpg-dice` skill: `scripts/dice_odds.py`, the notation and the library
-  requirements.
 - `scripts/rounds_until.py`: exact rounds until a running total reaches a
   target (fight length, clocks, stress), with rolled targets, critical hits,
   several actions a round, two-sided races and shared-roll races. Run with
@@ -170,8 +176,6 @@ mechanic.
 - [references/simulation.md](references/simulation.md): seeded simulation for
   multi-roll rules and resource loops.
 - [references/cards.md](references/cards.md): exact card odds and seeded
-  dealing with rpg-card 0.3.0 or later
-  (`pip install "git+https://github.com/pknull/rpg-card.git@v0.3.0"`). Read
-  whenever the mechanic uses cards.
+  dealing with rpg-card. Read whenever the mechanic uses cards.
 - Related: `rpg-mechanics-fundamentals` for how each family behaves in
   general; `rpg-router` picks skills.

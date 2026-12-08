@@ -1,6 +1,6 @@
 # RPG Plugin
 
-**Version**: 0.3.0
+**Version**: 0.3.1
 
 Tabletop RPG tooling: managing the game library, and help with rules and
 mechanics for any system. The mechanics skills reason from how mechanics
@@ -44,8 +44,10 @@ Audit my DriveThruRPG library against the local RPG folder.
 Each skill is self-contained under `skills/<name>/SKILL.md`, and its installed
 name carries the namespace (`rpg-mechanic-analysis`). Skills keep that `rpg-`
 prefix so they stay distinct when other skill sets are installed alongside.
-Skills name each other's scripts by skill name; installed side by side, they
-find each other as sibling folders.
+Skills stack: `dice` and `mechanic-analysis` own the tools, and each skill that
+runs them lists them under `## Required Foundation Skills`. Skills name each
+other's scripts by skill name; installed side by side, they find each other as
+sibling folders.
 
 ## Requirements
 

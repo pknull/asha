@@ -18,6 +18,14 @@ the world; what characters do stays with their players. The grading scheme
 here is invented for this package. Published oracles and tables are cited by
 edition and page, or marked unchecked, and never reproduced.
 
+## Required Foundation Skills
+
+- `rpg-dice`: load before rolling an answer or a table, or drawing a card
+  oracle; it owns the notation and the rpg-dice and rpg-card requirements.
+
+If `rpg-dice` is missing, say so and let the table roll; never invent a
+result.
+
 ## When to use
 
 - "Is the bridge guarded?", "ask the oracle", "does the merchant know her?"
@@ -121,6 +129,6 @@ toll bridge on a trade road makes guards likely.
 - [references/oracle-guide.md](references/oracle-guide.md): choosing a
   likelihood, reading each grade, building tables, and keeping answers
   consistent. Read for steps 2, 3 and 4.
-- Related: `rpg-rulings` for actions and card draws; `rpg-mechanic-design`
+- Related: `rpg-rulings` for actions; `rpg-mechanic-design`
   to shape a table's distribution; `rpg-mechanics-fundamentals` for why a
   2d6 table favours its middle entries.

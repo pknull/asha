@@ -17,6 +17,14 @@ unchecked; where the rules are silent, the ruling is labelled house. Dice and
 cards are rolled for real with rpg-dice and rpg-card, and target numbers come
 from exact odds, not guesses.
 
+## Required Foundation Skills
+
+- `rpg-dice`: load before rolling or drawing for real, or running
+  `difficulty.py`; it owns the notation and the rpg-dice and rpg-card
+  requirements.
+
+If `rpg-dice` is missing, say so and let the GM roll; never invent a result.
+
 ## When to use
 
 - "Should this be a roll?", "what DC is this?", "roll Stealth for her",
@@ -144,8 +152,6 @@ GM's move. The character has +1.*
 
 ## Resources
 
-- The `rpg-dice` skill: `scripts/roll.py` and `scripts/draw.py`, and the
-  library requirements.
 - `scripts/difficulty.py`: the target number for an intended chance, for
   totals, roll-under and pools (`--need`), with the game's printed steps
   (`--steps`). Run with `--help`. Opposed checks are odds questions for

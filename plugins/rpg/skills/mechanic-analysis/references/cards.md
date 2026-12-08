@@ -1,10 +1,9 @@
 # Card odds with rpg-card
 
 Exact card odds come from rpg-card 0.3.0 or later (`Odds`), and multi-step
-procedures from seeded dealing with its decks and hands. Install with
-`pip install "git+https://github.com/pknull/rpg-card.git@v0.3.0"`, or put a
-checkout on `PYTHONPATH`. Every example below runs as written and asserts its
-own result.
+procedures from seeded dealing with its decks and hands. The `rpg-dice` skill
+gives the install. Every example below runs as written and asserts its own
+result.
 
 ## Decks and card attributes
 

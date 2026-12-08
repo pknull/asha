@@ -18,6 +18,16 @@ feature is worth what it changes in the rolls that matter for this
 character. The player chooses; the concept, name, story and personality are
 theirs.
 
+## Required Foundation Skills
+
+- `rpg-dice`: load before valuing an option with `dice_odds.py`; it owns the
+  notation and the rpg-dice and rpg-card requirements.
+- `rpg-mechanic-analysis`: load only when an option's worth depends on fight
+  length; it owns `rounds_until.py`.
+
+If `rpg-dice` or its libraries are missing, say so and label any figure as an
+estimate.
+
 ## When to use
 
 - "Check my character", "is this build legal?"

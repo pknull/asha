@@ -19,6 +19,16 @@ and how often someone drops. Characters and foes become simple combatants
 has one, is only a starting point: it is cited or marked unchecked, and the
 roster is checked anyway. Every recommended encounter is labelled invented.
 
+## Required Foundation Skills
+
+- `rpg-mechanic-analysis`: load before modelling the fight; it owns
+  `skirmish.py` and `rounds_until.py`.
+- `rpg-dice`: load before working an attack's chance with `dice_odds.py`; it
+  owns the notation and the rpg-dice and rpg-card requirements.
+
+If either is missing, say so; do not size the fight from estimates presented
+as computed.
+
 ## When to use
 
 - "How many goblins for my party?", "is this fight too deadly?"
