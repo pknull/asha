@@ -621,13 +621,12 @@ else
 fi
 
 echo ""
-# Install writes config.toml through `codex mcp add`, so Codex owns its layout and
-# mode: foreign values and comment lines must survive, not bytes. Codex 0.172.0
-# drops comments beside foreign mcp_servers tables, so the fixture has none there.
+# Install writes config.toml through `codex mcp add`, so Codex owns its layout,
+# comments and mode: foreign values must survive, not bytes.
 # The doctor remains read-only: it diagnoses preserved explicit hooks=false
 # rather than granting trust or flipping the user's feature flag on their behalf.
 if env "${NO_NATIVE_CLI[@]}" python3 - "$REPO_ROOT" "$SANDBOX" <<'PY_U8_DOCTOR'
-import collections, hashlib, json, os, pathlib, shlex, shutil, site, subprocess, sys, tempfile
+import hashlib, json, os, pathlib, shlex, shutil, site, subprocess, sys, tempfile
 tomllib = __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")
 root, work = map(pathlib.Path, sys.argv[1:])
 sys.dont_write_bytecode = True
@@ -666,10 +665,6 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
     typed = lambda text: json.dumps(text, sort_keys=True, default=repr)
     original = tomllib.loads(raw.decode())
     assert typed(parsed) == typed(original), f'foreign values changed: {parsed} != {original}'
-    comments = lambda text: collections.Counter(
-        line.strip() for line in text.splitlines() if line.lstrip().startswith('#'))
-    lost = comments(raw.decode()) - comments(after)
-    assert not lost, f'comment lines lost: {sorted(lost)}'
     assert config.stat().st_mode & 0o777 & ~0o640 == 0, 'config.toml mode widened'
     config.chmod(0o640)
 
@@ -729,8 +724,8 @@ with tempfile.TemporaryDirectory(dir=work) as directory:
             assert b'explicit features.hooks=false' in checked.stdout
         print(f'U8 doctor {case}: rc={checked.returncode}, outcome={probe.outcome}, {probe.detail}')
 PY_U8_DOCTOR
-then ok "U8 install keeps foreign values and comments; read-only doctor preserves bytes, trust, modes and artifacts"
-else fail "U8 install keeps foreign values and comments; read-only doctor preserves bytes, trust, modes and artifacts"
+then ok "U8 install keeps foreign values; read-only doctor preserves bytes, trust, modes and artifacts"
+else fail "U8 install keeps foreign values; read-only doctor preserves bytes, trust, modes and artifacts"
 fi
 
 # ---------------------------------------------------------------------------
