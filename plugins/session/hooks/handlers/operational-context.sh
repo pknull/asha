@@ -25,6 +25,7 @@ PYTHON_CMD="$(get_python_cmd "$PROJECT_DIR" 2>/dev/null || true)"
 
 ASHA_CONTEXT_LABELS=() ASHA_CONTEXT_BLOCKS=()
 # shellcheck disable=SC2317  # called by asha_append_operational_context
+# shellcheck disable=SC2329  # invoked indirectly: called from sourced operational-budget.sh
 append_context() { [[ -z "$2" ]] || { ASHA_CONTEXT_LABELS+=("$1"); ASHA_CONTEXT_BLOCKS+=("$2"); }; }
 asha_append_operational_context
 

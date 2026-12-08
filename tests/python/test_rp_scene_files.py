@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_rp_rotation import rp_gate
+from tests.python.test_rp_rotation import rp_gate
 import migrate_scene_logs
 
 TOOLS = Path(__file__).resolve().parents[2] / "plugins/rp/tools"

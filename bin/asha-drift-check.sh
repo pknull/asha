@@ -111,6 +111,7 @@ version_at_least() {
 _FIX_CODEX_SOURCED=0
 # Invoked indirectly through the fix callback selected by the audit helper.
 # shellcheck disable=SC2317,SC2034
+# shellcheck disable=SC2329  # invoked indirectly: passed to check_command_skills as a callback
 fix_regen_command_skill() {
   local cmd="$1" skill_md="$2" mode="${3:-fix}"
   if [[ $_FIX_CODEX_SOURCED -eq 0 ]]; then
@@ -135,6 +136,7 @@ fix_regen_command_skill() {
 _FIX_CODEX_AGENT_SOURCED=0
 # Invoked indirectly through the fix callback selected by the audit helper.
 # shellcheck disable=SC2317,SC2034
+# shellcheck disable=SC2329  # invoked indirectly: passed to check_generated_agents as a callback
 fix_regen_codex_agent() {
   local agent="$1" dest="$2" mode="${3:-fix}"
   if [[ $_FIX_CODEX_AGENT_SOURCED -eq 0 ]]; then
@@ -161,6 +163,7 @@ fix_regen_codex_agent() {
 _FIX_COPILOT_SOURCED=0
 # Invoked indirectly through the fix callback selected by the audit helper.
 # shellcheck disable=SC2317,SC2034
+# shellcheck disable=SC2329  # invoked indirectly: passed to check_command_skills as a callback
 fix_regen_copilot_command_skill() {
   local cmd="$1" skill_md="$2" mode="${3:-fix}"
   if [[ $_FIX_COPILOT_SOURCED -eq 0 ]]; then
@@ -184,6 +187,7 @@ fix_regen_copilot_command_skill() {
 _FIX_COPILOT_AGENT_SOURCED=0
 # Invoked indirectly through the fix callback selected by the audit helper.
 # shellcheck disable=SC2317,SC2034
+# shellcheck disable=SC2329  # invoked indirectly: passed to check_generated_agents as a callback
 fix_regen_copilot_agent() {
   local agent="$1" dest="$2" mode="${3:-fix}"
   if [[ $_FIX_COPILOT_AGENT_SOURCED -eq 0 ]]; then

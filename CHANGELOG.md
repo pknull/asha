@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — test suite and Control config
+
+- Fix the Python suite's collection error (#14): `test_rp_scene_files.py`
+  imported `test_rp_rotation` by bare name, so pytest stopped at collection
+  and ran no Python test since c2f6840a.
+- Control refuses an `ASHA_CONFIG` nested deeper than 64 levels before
+  parsing it. Python 3.14's decoder no longer raises `RecursionError` on deep
+  input, so the old guard never fired.
+- Clear five shellcheck SC2329 notes on functions called indirectly.
+
 ## Unreleased — session 3.12.1
 
 - The learnings writer reads its `asha/<version>` actor from the session README

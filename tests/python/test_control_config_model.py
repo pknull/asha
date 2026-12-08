@@ -10,6 +10,7 @@ from unittest import mock
 
 from lib.control.config import (
     ConfigError,
+    _read_json,
     load_config,
 )
 from lib.control.model import (
@@ -553,6 +554,41 @@ class ControlConfigTests(unittest.TestCase):
             message = str(caught.exception)
             self.assertIn("nesting", message)
             self.assertNotIn("[[[", message)
+
+    def test_config_accepts_json_nesting_at_limit(self) -> None:
+        value = {}
+        for _ in range(63):
+            value = {"nested": value}
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td) / "config.json"
+            write_config(config, json.dumps(value))
+            self.assertEqual(_read_json(config), value)
+
+    def test_config_rejects_json_nesting_one_past_limit(self) -> None:
+        value = []
+        for _ in range(64):
+            value = {"nested": value}
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td) / "config.json"
+            write_config(config, json.dumps(value))
+            with self.assertRaises(ConfigError) as caught:
+                _read_json(config)
+            self.assertEqual(
+                str(caught.exception),
+                "invalid ASHA_CONFIG JSON: nesting exceeds supported limit",
+            )
+
+    def test_config_ignores_brackets_in_json_strings_when_counting_depth(self) -> None:
+        value = {
+            "brackets": "[" * 200,
+            "escaped_quote": '"' + "[{" * 100,
+            "escaped_backslash": "\\",
+            "nested": {"array": []},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td) / "config.json"
+            write_config(config, json.dumps(value))
+            self.assertEqual(_read_json(config), value)
 
 
 class ControlModelTests(unittest.TestCase):

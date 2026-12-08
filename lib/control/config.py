@@ -15,6 +15,7 @@ from typing import Mapping, Any
 
 HARNESSES = frozenset({"claude", "codex", "copilot", "opencode", "pi"})
 MAX_CONFIG_BYTES = 64 * 1024
+MAX_CONFIG_NESTING = 64
 _PERCENT = re.compile(r"(?:[1-9][0-9]?|100)%")
 _SESSION_PREFIX = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30})?")
 _CONFIG_FLAGS = (
@@ -161,6 +162,28 @@ def _open_config_file(path: Path) -> tuple[int, os.stat_result] | None:
     return fd, metadata
 
 
+def _check_json_nesting(text: str) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_CONFIG_NESTING:
+                raise ConfigError("invalid ASHA_CONFIG JSON: nesting exceeds supported limit")
+        elif char in "]}":
+            depth -= 1
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     opened = _open_config_file(path)
     if opened is None:
@@ -180,7 +203,9 @@ def _read_json(path: Path) -> dict[str, Any]:
         raw = b"".join(chunks)
         if len(raw) > MAX_CONFIG_BYTES:
             raise ConfigError(f"ASHA_CONFIG exceeds {MAX_CONFIG_BYTES} bytes")
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_strict_object)
+        text = raw.decode("utf-8")
+        _check_json_nesting(text)
+        value = json.loads(text, object_pairs_hook=_strict_object)
     except _DuplicateJsonKey as exc:
         raise ConfigError("invalid ASHA_CONFIG JSON: duplicate JSON key") from exc
     except RecursionError as exc:
