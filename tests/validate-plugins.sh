@@ -620,6 +620,31 @@ else
     fi
 fi
 
+# Test 8: Paths in installed primitives resolve where they are installed (plugin
+# rule 8). A skill is linked whole, so its relative paths resolve inside it;
+# agents and commands are single files and name plugin files as
+# $ASHA_ROOT/plugins/... or name another skill. A fixture proves it fails closed.
+echo -n "Test 8: Primitive file references resolve when installed... "
+REFS_CHECK="$REPO_ROOT/tests/check-references.py"
+refs_rc=0
+refs_out="$(python3 -I "$REFS_CHECK" --root "$REPO_ROOT" 2>&1)" || refs_rc=$?
+REFS_FIXTURE="$(mktemp -d)"
+mkdir -p "$REFS_FIXTURE/plugins/demo/agents" "$REFS_FIXTURE/plugins/demo/modules"
+printf 'x\n' > "$REFS_FIXTURE/plugins/demo/modules/rule.md"
+printf 'Follow `modules/rule.md`.\n' > "$REFS_FIXTURE/plugins/demo/agents/demo.md"
+fixture_rc=0
+python3 -I "$REFS_CHECK" --root "$REFS_FIXTURE" >/dev/null 2>&1 || fixture_rc=$?
+rm -rf "$REFS_FIXTURE"
+if [[ $refs_rc -eq 0 && $fixture_rc -eq 1 ]]; then
+    echo -e "${GREEN}PASS${NC}"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}FAIL${NC}"
+    [[ $refs_rc -eq 0 ]] || printf '%s\n' "$refs_out" | sed 's/^/  /'
+    [[ $fixture_rc -eq 1 ]] || echo "  an agent path that resolves only from the plugin root was accepted"
+    FAILED=$((FAILED + 1))
+fi
+
 echo ""
 echo "=== Test Summary ==="
 echo -e "Passed: ${GREEN}$PASSED${NC}"

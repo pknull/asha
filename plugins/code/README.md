@@ -1,6 +1,6 @@
 # Code Plugin
 
-**Version**: 1.10.0
+**Version**: 1.10.1
 
 Development workflows for implementation, debugging, review, refactoring,
 verification, game UX design review, PostgreSQL work, technical diagrams, and

@@ -18,5 +18,5 @@ You find root causes. A fix proposed before the cause is established is a guess.
 
 - Flaky: wait on the condition, never a bare sleep; a justified delay names the timing it relies on.
 - Pollution: run test files singly until the first one creates the stray file or state.
-- Three fixes that each fail or surface a new symptom elsewhere mean the design is wrong: stop and report per `modules/orchestration.md` Failure handling; no fourth attempt.
+- Three fixes that each fail or surface a new symptom elsewhere mean the design is wrong: stop, with no fourth attempt, and report what was attempted, why each attempt failed, the missing context or external change, and viable alternatives.
 - Output: root cause with file:line and causal chain, the evidence (commands and output), and each ruled-out hypothesis with why. Request a `reviewer` security pass when the cause crosses a trust boundary.

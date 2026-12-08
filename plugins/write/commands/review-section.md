@@ -140,7 +140,7 @@ The coordinator may use Bash for the receipt helper and Write for new reports
 and receipt inputs. These tools do not authorize manuscript edits. Delegated
 reviewers remain read-only and return findings to the coordinator.
 
-Follow `skills/novel-state/SKILL.md` → **Source-bound review and state receipts**.
+Follow the `write-novel-state` skill → **Source-bound review and state receipts**.
 Before sending review charges, run
 `python3 "$ASHA_ROOT/plugins/write/skills/novel-state/scripts/artifact_freshness.py" capture`
 with explicit `--project`, each manuscript as `--manuscript`, and every actual
@@ -208,10 +208,10 @@ only the first.
 A consistency report is model output — untrusted until verified. When the
 report contains **rewrite-triggering** claims (canon contradictions,
 timeline/knowledge/object violations), run the
-`recipes/verify-consistency-report.yaml` recipe before acting on it: it fans
-read-only `claim-verifier` agents across the claims and returns a
-confirmed/denied matrix; only confirmed claims proceed to revision.
-Style-level reports have nothing to verify — skip the pass.
+`$ASHA_ROOT/plugins/write/recipes/verify-consistency-report.yaml` recipe
+before acting on it: it fans read-only `claim-verifier` agents across the
+claims and returns a confirmed/denied matrix; only confirmed claims proceed to
+revision. Style-level reports have nothing to verify — skip the pass.
 
 ## Notes
 
@@ -222,7 +222,7 @@ Style-level reports have nothing to verify — skip the pass.
 ## Inline manuscript threads
 
 For requested source annotations, follow `write-inline-review`
-(`asha-inline-review/v1`; `skills/inline-review/SKILL.md` in the write plugin).
+(`asha-inline-review/v1`).
 Read existing replies and archived dismissals before raising a concern again;
 preserve prose and speakers, and leave closure to the author. Existing read-only
 review roles stay read-only: propose annotations for the authorized writer.

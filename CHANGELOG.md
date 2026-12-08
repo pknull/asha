@@ -1,12 +1,19 @@
 # Changelog
 
+## Unreleased — code 1.10.1, rp 0.8.2, write 1.15.1
+
+- validate-plugins Test 8 (`tests/check-references.py`) fails when an agent, command or skill names a bundled file that will not resolve where it is installed. Skills resolve inside themselves; agents and commands use `$ASHA_ROOT/plugins/...` or a skill's name.
+- Fix the paths it found: the debugger states its stop rule inline (its standalone component no longer ships `modules/orchestration.md`); `extract-invariants` and `review-section` name their template and recipe under `$ASHA_ROOT`; write agents and commands name `write-novel-state` and `write-inline-review` by skill.
+
 ## Unreleased — session 3.11.2
 
+- `/session:save` and `memory-maintenance` name their tools under `$ASHA_ROOT/plugins/session/tools/`.
 - Skill creator asks, for each tool a skill would use, whether the tool should be its own skill.
 - Skill creator stacks skills in two layers: foundation skills own a tool, workflow skills own a process and list what they build on in a `## Required Foundation Skills` section.
 
 ## Unreleased — rpg 0.3.1
 
+- `rpg-character-build` names `rounds_until.py` as `rpg-mechanic-analysis`'s.
 - Skills that run `rpg-dice` or `rpg-mechanic-analysis` tools list them under `## Required Foundation Skills`, with what to do when one is missing; duplicated install steps removed.
 - Add the `rpg-dice` skill for rolls, card draws and exact odds. It takes `roll.py` and `draw.py` from `rpg-rulings` and `dice_odds.py` from `rpg-mechanic-analysis`, and states the library requirement; the other skills hand off to it.
 - Shorten the rpg skill descriptions so harness skill listings can hold them. Triggers and hand-offs between skills are kept.

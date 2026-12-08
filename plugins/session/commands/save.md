@@ -16,7 +16,8 @@ compare-and-swap and no Git seam; see `docs/session-hub.md`.
 
 ## Contract
 
-1. Resolve the effective plane through `tools/save_scope.py resolve`, passing
+1. Resolve the effective plane through
+   `"$ASHA_ROOT/plugins/session/tools/save_scope.py" resolve`, passing
    `--scope` only when the user supplied it. For bare and explicit `none`
    saves, the resolver checks a strict `.asha/control-task.json` marker before
    repository or Git discovery; a malformed marker fails closed. Bare save in

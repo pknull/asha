@@ -40,5 +40,6 @@ mean damage (take the mean from `dice_odds.py "1d8=+3"`).
   game's rule; report whether the ranking changes.
 - **Defences:** rerun at the lowest and highest defences the character
   usually faces.
-- **Foes' hit points:** when known, use `scripts/rounds_until.py` with the
-  option applied, since extra damage can cut the hits a foe needs.
+- **Foes' hit points:** when known, use `rpg-mechanic-analysis`'s
+  `scripts/rounds_until.py` with the option applied, since extra damage can
+  cut the hits a foe needs.

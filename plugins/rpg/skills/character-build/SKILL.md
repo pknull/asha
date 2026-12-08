@@ -55,14 +55,14 @@ writing the character's story, which stays with the player.
    with its rule and page, or the GM's ruling, and the smallest change that
    fixes it.
 4. **Value the options.** Write the rolls the option changes in rpg-dice
-   notation and compare them with `rpg-dice`'s
-   `scripts/dice_odds.py`, with and without the option. Then scale to how
-   often the roll happens: per attack, per fight or per session, using the
-   patterns in [references/option-values.md](references/option-values.md)
-   (hits over n attacks, once-per-fight effects, rerolls), or fight length
-   against a known foe with `scripts/rounds_until.py`. Report the measures
-   the player's concept points to (hits for a precise character, damage for
-   a brutal one), and say when the answer depends on play style.
+   notation and compare them with `rpg-dice`'s `scripts/dice_odds.py`, with
+   and without the option. Then scale to how often the roll happens: per
+   attack, per fight or per session, using the patterns in
+   [references/option-values.md](references/option-values.md) (hits over n
+   attacks, once-per-fight effects, rerolls), or fight length against a known
+   foe with `rpg-mechanic-analysis`'s `scripts/rounds_until.py`. Report the
+   measures the player's concept points to (hits for a precise character,
+   damage for a brutal one), and say when the answer depends on play style.
 5. **Report.** The legality findings with citations; each option's value in
    plain numbers, labelled exact; the trade-offs; and the choice, left to the
    player.

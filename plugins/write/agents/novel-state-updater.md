@@ -20,7 +20,7 @@ Run after the section has passed the review stages selected for the project, typ
 Extract section identifier from filename or heading. Use for directory naming (sanitize if needed).
 
 Before extracting state, follow the source-receipt procedure in
-`skills/novel-state/SKILL.md`. Resolve `ASHA_ROOT` and the explicit manuscript
+the `write-novel-state` skill. Resolve `ASHA_ROOT` and the explicit manuscript
 `PROJECT_ROOT`. Check any previous state's receipt before relying on it;
 missing legacy receipts mean unknown applicability and require reading live
 sources. Capture the section with `--manuscript`, plus every actual voice,

@@ -213,7 +213,7 @@ class ExportTests(Workspace):
         result, out = self.export(self.source(), "debugger-guidance")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("obra/superpowers", (out / "plugins/code/agents/debugger.md").read_text())
-        self.assertTrue((out / "plugins/code/modules/orchestration.md").is_file())
+        self.assertFalse((out / "plugins/code/modules/orchestration.md").exists())
         self.assertIn("obra/superpowers", (out / "STANDALONE.md").read_text())
 
     def test_refusals_write_nothing(self):

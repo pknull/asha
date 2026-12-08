@@ -901,7 +901,7 @@ None mandatory - author may review parallel construction choice
 ## Inline manuscript threads
 
 For requested source annotations, follow `write-inline-review`
-(`asha-inline-review/v1`; `skills/inline-review/SKILL.md` in the write plugin).
+(`asha-inline-review/v1`).
 Read existing replies and archived dismissals before raising a concern again;
 preserve prose and speakers, and leave closure to the author. Existing read-only
 review roles stay read-only: propose annotations for the authorized writer.

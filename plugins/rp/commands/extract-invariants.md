@@ -38,9 +38,11 @@ file and the run's state file instead, and warns when the projection carries it
 
 ### Step 1: Discover and read the sources
 
-1. Read `Memory/canon-layout.md` when present. Resolve only the project-relative
-   globs declared there. If it is absent, use the defaults documented in the RP
-   plugin's `templates/canon-layout.md` and say that the fallback was used.
+1. Read `Memory/canon-layout.md` when present. Resolve only the
+   project-relative globs declared there. If it is absent, use the defaults
+   documented in the RP plugin's
+   `$ASHA_ROOT/plugins/rp/templates/canon-layout.md` and say that the fallback
+   was used.
 2. Read project-level instruction and canon-register files first, then authored
    canon, curated session material, raw session records, and finally derived
    memory or feedback. Within a tier, current files on disk outrank summaries

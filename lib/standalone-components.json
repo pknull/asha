@@ -181,10 +181,9 @@
     {
       "id": "debugger-guidance",
       "class": "adapter-required",
-      "summary": "Root-cause debugging procedure (the debugger agent) and the failure-handling module it cites.",
+      "summary": "Root-cause debugging procedure (the debugger agent).",
       "files": [
-        "plugins/code/agents/debugger.md",
-        "plugins/code/modules/orchestration.md"
+        "plugins/code/agents/debugger.md"
       ],
       "license": "MIT",
       "license_files": [
