@@ -205,9 +205,9 @@ Candidates and retired records are never injected as instructions. Claude receiv
 and OpenCode through the wrapper-scoped instructions array. Files are generated
 by `identity/operational-merge.sh` with the same budgets.
 
-**Hook surfaces are harness-native.** Claude uses JSON in `settings.json`; Codex uses an owned `hooks.json` (its native `config.toml` keeps only the hooks feature flag and hook trust); Copilot uses dedicated hook JSON; OpenCode uses `plugins/asha.js`. Prompt/tool hooks update bounded recovery state, whilst policy adapters bridge each real-time hook contract to the shared rules.
+**Hook surfaces are harness-native.** Claude uses JSON in `settings.json`; Codex uses an owned `hooks.json` (its native `config.toml` keeps the hooks feature flag, hook trust and the `asha-search` MCP entry, which the installer registers through `codex mcp add` and Codex writes); Copilot uses dedicated hook JSON; OpenCode uses `plugins/asha.js`. Prompt/tool hooks update bounded recovery state, whilst policy adapters bridge each real-time hook contract to the shared rules.
 
-**First launch requires the harness's own config to already exist** for Claude and Codex. Their installers deliberately refuse to fabricate `settings.json` / `config.toml` (the harness owns that file's format). Copilot and OpenCode use additive Asha-owned files and have no such precondition.
+**First launch requires the harness's own config to already exist** for Claude and Codex. `asha claude` / `asha codex` will not configure a harness whose `settings.json` / `config.toml` is missing, and the Claude installer refuses too; direct `asha install codex` accepts a missing `config.toml`, which Codex creates if the installer registers search MCP. Copilot and OpenCode use additive Asha-owned files and have no such precondition.
 
 ### Policy guardrails (PreToolUse deny/ask)
 
