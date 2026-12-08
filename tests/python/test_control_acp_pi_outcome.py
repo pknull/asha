@@ -195,7 +195,7 @@ class CodecOutcomeTests(unittest.TestCase):
         self.assertEqual(events[1][1]["summary"], "Retry finished, resuming.")
 
 
-DENY = "BLOCKED by Asha policy [no-broad-home-scans]: Scope the search. (override: ASHA_ALLOW_HOME_SCAN=1)"
+DENY = "BLOCKED by Asha policy [no-broad-home-scans]: Scope the search."
 ROOT = Path(__file__).resolve().parents[2]
 # The Pi extension's own text when the guard printed nothing (read from its source, so the two cannot drift).
 FALLBACK = re.search(r"result\.stderr\.trim\(\) \|\| '([^']+)'", (ROOT / "harnesses/pi-extension.ts").read_text()).group(1)
@@ -309,8 +309,8 @@ class GuardDenyOutcomeTests(unittest.TestCase):
         warn = {"id": "warn/one", "tool": "Bash|Read", "command_regex": "zzq-guard-probe",
                 "file_path_regex": "zzq-dir", "action": "warn", "reason": "first\nsecond"}
         cases = {
-            "deny, any rule id, a reason over two lines, an override": (
-                [{**deny, "id": "custom/rule", "reason": "first\nsecond", "override_env": "ZZQ_GUARD_OK"}], "bash", probe,
+            "deny, any rule id, a reason over two lines": (
+                [{**deny, "id": "custom/rule", "reason": "first\nsecond"}], "bash", probe,
                 "BLOCKED by Asha policy [custom/rule]: first", "custom/rule"),
             "warnings over two lines, then a deny": (
                 [warn, {**deny, "id": "no-scan", "reason": "no"}], "bash", probe,

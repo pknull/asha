@@ -675,6 +675,35 @@ policy_case rp-invariants-edit '{"tool_name":"Write","tool_input":{"file_path":"
 policy_case rp-canon-layout-edit '{"tool_name":"Edit","tool_input":{"file_path":"/p/Memory/canon-layout.md"}}' allow
 [[ $POLICY_OK -eq 1 ]] && ok "policy matrix preserves destructive guards and v2 Memory boundary"
 
+# No environment variable switches a rule off: a session-wide override had to be
+# tracked across projects and lifted the rule for every command in the session.
+# A denial instead asks the agent to hand the exact command to the user.
+NO_OVERRIDE_OK=1
+for pair in \
+  'ASHA_ALLOW_DESTRUCTIVE_GIT|{"tool_name":"Bash","tool_input":{"command":"git push --force"}}' \
+  'ASHA_ALLOW_BROAD_SCAN|{"tool_name":"Bash","tool_input":{"command":"find /home -name x"}}' \
+  'ASHA_ALLOW_DESTRUCTIVE_DELETE|{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' \
+  'ASHA_ALLOW_MEMORY_EDIT|{"tool_name":"Write","tool_input":{"file_path":"/p/Memory/decisions.md"}}'; do
+  var="${pair%%|*}" payload="${pair#*|}" rc=0
+  err="$(printf '%s' "$payload" | env "$var=1" HOME="$HOME_DIR" CLAUDE_PROJECT_DIR="$PROJECT" \
+    CLAUDE_PLUGIN_ROOT="$REPO_ROOT/plugins/session" ASHA_HARNESS=claude \
+    "$HANDLERS/policy-guard.sh" 2>&1 >/dev/null)" || rc=$?
+  [[ $rc -eq 2 ]] || { NO_OVERRIDE_OK=0; fail "$var=1 no longer lifts its rule (rc $rc)"; }
+  [[ "$err" != *ASHA_ALLOW_* && "$err" != *'(override:'* ]] || { NO_OVERRIDE_OK=0; fail "denial names no override: $err"; }
+  [[ "$err" == *'the exact command'* ]] || { NO_OVERRIDE_OK=0; fail "denial hands the command to the user: $err"; }
+done
+cat > "$HOME_DIR/.asha/policies.json" <<'JSON'
+{"rules":[{"id":"user-deny","tool":"Bash","command_regex":"\\buser-verb\\b","action":"deny","reason":"no","override_env":"ASHA_TEST_USER_OVERRIDE"}]}
+JSON
+rc=0
+printf '%s' '{"tool_name":"Bash","tool_input":{"command":"user-verb now"}}' | HOME="$HOME_DIR" \
+  ASHA_HARNESS=claude ASHA_TEST_USER_OVERRIDE=1 "$HANDLERS/policy-guard.sh" >/dev/null 2>&1 || rc=$?
+[[ $rc -eq 2 ]] || { NO_OVERRIDE_OK=0; fail "a user rule's override_env is ignored (rc $rc)"; }
+rm -f "$HOME_DIR/.asha/policies.json"
+jq -e '[.rules[] | has("override_env")] | any | not' "$REPO_ROOT/plugins/session/hooks/policies/rules.json" >/dev/null \
+  || { NO_OVERRIDE_OK=0; fail "no shipped rule declares override_env"; }
+[[ $NO_OVERRIDE_OK -eq 1 ]] && ok "no environment variable lifts a policy rule; denials hand the command to the user"
+
 # #133: delete guidance points at the desktop trash (gio trash), keeping a dated
 # .trash/ staging directory only where gio cannot trash (tmpfs, remote hosts).
 # A plain ~/.trash folder is invisible to the file manager's Empty Trash.

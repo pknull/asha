@@ -6,10 +6,10 @@
 #   <plugin>/hooks/policies/rules.json   (repo defaults)
 #   ~/.asha/policies.json                (optional user layer; merged by id, user wins)
 # and emits a decision:
-#   - allow  -> exit 0  (no match, or a rule's override_env is set to 1)
+#   - allow  -> exit 0  (no match)
 #   - deny   -> exit 2 + stderr reason   (hard block; honored by Claude AND Codex)
 #   - ask    -> Claude (or unknown harness): JSON permissionDecision="ask" + reason, exit 0
-#               Codex: degrade to deny (exit 2) with the override hint. FINDING
+#               Codex: degrade to deny (exit 2). FINDING
 #               from Codex hooks docs (2026-09-02): PreToolUse ask is "parsed but not supported yet. Codex marks the hook run as failed, reports the error, and continues the tool call".
 #               "PermissionRequest accepts only allow|deny."
 #
@@ -18,7 +18,9 @@
 # matched tool call — strictly worse than the gap it closes.
 #
 # Harness is read from ASHA_HARNESS (set by the asha dispatcher); absent => claude.
-# Rule schema: {id, tool, command_regex|file_path_regex, exclude_regex?, action: deny|ask|warn, reason, override_env?, require_env?}
+# Rule schema: {id, tool, command_regex|file_path_regex, exclude_regex?, action: deny|ask|warn, reason, require_env?}
+#   No environment variable lifts a rule: an operation a rule blocks is handed to
+#   the user to run. A legacy override_env field is ignored.
 #   require_env: the rule is evaluated only when that variable is non-empty in the session.
 # action=warn => awareness-only; this guard does not block.
 
@@ -90,7 +92,6 @@ while [[ $i -lt $COUNT ]]; do
   r_filere="$(printf '%s' "$rule" | jq -r '.file_path_regex // empty' 2>/dev/null || true)"
   r_action="$(printf '%s' "$rule" | jq -r '.action // "deny"' 2>/dev/null || echo deny)"
   r_reason="$(printf '%s' "$rule" | jq -r '.reason // "blocked by policy"' 2>/dev/null || echo "blocked by policy")"
-  r_oenv="$(printf '%s' "$rule" | jq -r '.override_env // empty' 2>/dev/null || true)"
   r_reqenv="$(printf '%s' "$rule" | jq -r '.require_env // empty' 2>/dev/null || true)"
   r_exclude="$(printf '%s' "$rule" | jq -r '.exclude_regex // empty' 2>/dev/null || true)"
 
@@ -118,29 +119,20 @@ while [[ $i -lt $COUNT ]]; do
   fi
   [[ $matched -eq 1 ]] || continue
 
-  # Override escape hatch.
-  if [[ -n "$r_oenv" ]]; then
-    oval="$(printenv "$r_oenv" 2>/dev/null || true)"
-    [[ "$oval" == "1" ]] && continue
-  fi
-
-  ohint=""
-  [[ -n "$r_oenv" ]] && ohint=" (override: ${r_oenv}=1)"
-
   case "$r_action" in
     warn|log)
       # Awareness-only, but not silent. Hook stderr is the portable advisory
       # channel; exit 0 preserves the requested operation.
-      printf 'WARNING by Asha policy [%s]: %s%s\n' "$r_id" "$r_reason" "$ohint" >&2
+      printf 'WARNING by Asha policy [%s]: %s\n' "$r_id" "$r_reason" >&2
       continue
       ;;
     ask)
-      pretooluse_policy_ask "$r_id" "$r_reason" "$ohint"
+      pretooluse_policy_ask "$r_id" "$r_reason"
       exit $?
       ;;
     *)
       # deny (and the deny-by-default fail-safe for an unset action).
-      pretooluse_policy_deny "$r_id" "$r_reason" "$ohint"
+      pretooluse_policy_deny "$r_id" "$r_reason"
       exit $?
       ;;
   esac

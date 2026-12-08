@@ -107,13 +107,12 @@ pretooluse_deny() {
 pretooluse_policy_ask() {
     local policy_id="$1"
     local reason="$2"
-    local override_hint="${3:-}"
     case "$(asha_harness)" in
         codex|opencode|pi)
-            pretooluse_deny "BLOCKED by Asha policy [$policy_id]: ${reason}${override_hint}"
+            pretooluse_deny "BLOCKED by Asha policy [$policy_id]: ${reason}"
             ;;
         *)
-            pretooluse_ask "${reason}${override_hint}"
+            pretooluse_ask "${reason}"
             ;;
     esac
 }
@@ -121,6 +120,5 @@ pretooluse_policy_ask() {
 pretooluse_policy_deny() {
     local policy_id="$1"
     local reason="$2"
-    local override_hint="${3:-}"
-    pretooluse_deny "BLOCKED by Asha policy [$policy_id]: ${reason}${override_hint}"
+    pretooluse_deny "BLOCKED by Asha policy [$policy_id]: ${reason}"
 }

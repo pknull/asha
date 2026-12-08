@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — session 3.12.0
+
+- Remove the policy guard's `override_env` escape hatch. No environment
+  variable lifts a rule any more: the five `ASHA_ALLOW_*` variables worked only
+  when exported before launch, lifted the rule for the whole session and had to
+  be tracked across projects. A denial now asks the agent to give the user the
+  exact command to run themselves. An `override_env` field in
+  `~/.asha/policies.json` is ignored.
+
 ## Unreleased — search 0.2.0
 
 - Serve read-only search, recent scene parts and source reads over stdio
