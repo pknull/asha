@@ -94,7 +94,9 @@ class SearchInstallTest(unittest.TestCase):
             "projects": {"example": {"trusted": True}}, "note": "café",
         })
         # Codex owns the layout and comments of config.toml: hold values, not bytes.
-        self.assertEqual(tomllib.loads(self.codex.read_text()), {"features": {"hooks": False}})
+        # JSON text keeps false/0 and 1/1.0 apart, which == does not.
+        typed = lambda doc: json.dumps(doc, sort_keys=True, default=repr)
+        self.assertEqual(typed(tomllib.loads(self.codex.read_text())), typed({"features": {"hooks": False}}))
 
     def test_foreign_same_name_survives_force_and_uninstall(self):
         self.claude.write_text('{"mcpServers":{"asha-search":{"type":"http","url":"https://example.invalid"}}}\n')
