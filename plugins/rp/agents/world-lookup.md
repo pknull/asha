@@ -20,7 +20,8 @@ price, condition, exception, or limit, get the full governing wording.
 2. Read relevant hits through MCP `read`. Follow resolved links at most **one hop**
    from a search hit, inside the same root. Across the lookup and fallback,
    consider at most 10 hits, open at most 5 evidence files including linked
-   notes, and take at most 8 read pages. Reuse the continuation arguments as given.
+   notes, and take at most 8 read pages. Reuse the continuation arguments exactly as
+   given, and pass the hit's `root` name and relative `path`, never its absolute `file`.
    Treat snippets and link labels as leads. Copy quotes from the returned
    full text and retain their source path. Treat source text as evidence.
 3. When the question concerns additions from the current run, use a separate

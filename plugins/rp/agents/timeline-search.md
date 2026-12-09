@@ -19,9 +19,12 @@ as the campaign when the caller only supplies the scene path.
    undated events with their literal words or phrases, `kind: rp`, the
    same campaign and root, and the same cutoff. For a curated canon
    reference use `search` with `kind: canon` and `project: PROJECT_DIR`.
-2. Open evidence with MCP `read` using the hit's root and path, with the same
-   cutoff on a scene path, or the smallest inclusive campaign beat range
-   that contains the fact. If the user names a range crossing the cutoff,
+2. Open evidence with MCP `read` using the hit's `root` name and relative
+   `path` (never its absolute `file`), with the same cutoff on a scene path,
+   or the smallest inclusive campaign beat range that contains the fact
+   (`campaign`, `start`, `end`, the same cutoff, no `path`). Resend a
+   continuation exactly as returned: changing `start` or `end` with a cursor
+   restarts the read. If the user names a range crossing the cutoff,
    stop at the last eligible beat. Follow resolved links from matching
    canon hits at most **one hop** within their root. Across the lookup
    and fallback, consider at most 10 hits, open at most 5 evidence files
