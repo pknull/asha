@@ -119,7 +119,7 @@ while a reader opens its connection, SQLite may recreate empty WAL sidecars
 | --- | --- | --- |
 | `search` | Literal text, optional kind, campaign, root, project, limit and exclusive `before` | Ranked pointers, snippets, link lists, stale status and snapshot state. With `before`, ranks eligible beats and returns one hit per scene part. |
 | `recent` | Campaign, optional root, limit and exclusive `before` | Scene parts ordered by their latest eligible beat, with beat bounds and pointers. |
-| `read` | Root plus relative Markdown path, or campaign plus inclusive start and end beats | Source text and pointers. For a scene path, `before` restricts the read to earlier beats. Pass any returned continuation as the next call's arguments. |
+| `read` | Root plus relative Markdown path, or campaign plus inclusive start and end beats | Source text and pointers. `before` restricts a scene path or a range to earlier beats; a range ending at or after it stops at the last eligible beat. Pass any returned continuation as the next call's arguments, unchanged. |
 
 `root` accepts the configured name or exact absolute path. `project` restricts
 search to configured roots under the supplied absolute directory. The tools

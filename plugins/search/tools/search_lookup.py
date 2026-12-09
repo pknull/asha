@@ -383,9 +383,11 @@ class SearchTools:
             text_arg(campaign, "campaign")
             number(start, "start", 1)
             number(end, "end", start)
-            if before is not None:
-                raise ValueError("bound a range using start and end")
             selectors = {"campaign": campaign, "start": start, "end": end}
+            if before is not None:
+                # The exclusive cutoff clamps the range, as it does for search and recent.
+                selectors["before"] = number(before, "before", 1)
+                end = min(end, before - 1)
             if root is not None:
                 selectors["root"] = root
         position = offset = 0

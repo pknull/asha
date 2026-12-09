@@ -41,7 +41,7 @@ TOOLS = [
     tool("recent", "List the newest published scene parts in a campaign by their newest eligible beat.",
          {"campaign": STRING, "root": ROOT, "limit": LIMIT, "before": BEFORE}, ["campaign"]),
     tool("read", "Return source text for root/path or an inclusive campaign/start/end range. Pass continuation as "
-         "the next call's arguments. Pass before with a scene path to read only eligible beats.",
+         "the next call's arguments unchanged. Pass before with a scene path or a range to read only eligible beats.",
          {"root": ROOT, "path": STRING, "campaign": STRING, "start": BEAT, "end": BEAT, "before": BEFORE,
           "cursor": {"type": "array", "minItems": 3, "maxItems": 3}}, []),
 ]

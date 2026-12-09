@@ -225,6 +225,29 @@ class SearchMcpTest(unittest.TestCase):
             collected.extend(part["beats"][0] for part in result["parts"])
         self.assertEqual(collected, list(range(1, 16)))
 
+    def test_range_read_honors_before_as_an_exclusive_cutoff(self):
+        # The lookup agents pass the same exclusive cutoff to every call.
+        self.scene.write_text("".join(beat(number, f"line {number}") for number in range(1, 16)))
+        self.rebuild()
+        reader = self.reader()
+
+        def beats(**selectors):
+            result = reader.read(campaign="campaign", **selectors)
+            collected = [part["beats"][0] for part in result["parts"]]
+            while result["continuation"]:
+                self.assertEqual(result["continuation"]["before"], selectors["before"])
+                result = reader.read(**result["continuation"])
+                collected.extend(part["beats"][0] for part in result["parts"])
+            return collected, json.dumps(result)
+
+        self.assertEqual(beats(start=3, end=12, before=8)[0], [3, 4, 5, 6, 7])
+        self.assertEqual(beats(start=3, end=5, before=8)[0], [3, 4, 5])
+        self.assertNotIn("line 8", beats(start=3, end=12, before=8)[1])
+        # Nothing is eligible when the whole range lies at or after the cutoff.
+        self.assertEqual(reader.read(campaign="campaign", start=8, end=12, before=8)["parts"], [])
+        with self.assertRaisesRegex(ValueError, "before must be an integer"):
+            reader.read(campaign="campaign", start=3, end=12, before=0)
+
     def test_pipe_discovery_bounded_results_errors_and_recovery(self):
         requests = [
             {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
