@@ -23,8 +23,8 @@ as the campaign when the caller only supplies the scene path.
    `path` (never its absolute `file`), with the same cutoff on a scene path,
    or the smallest inclusive campaign beat range that contains the fact
    (`campaign`, `start`, `end`, the same cutoff, no `path`). Resend a
-   continuation exactly as returned: changing `start` or `end` with a cursor
-   restarts the read. If the user names a range crossing the cutoff,
+   continuation exactly as returned: a cursor resent with a changed `start`,
+   `end` or cutoff fails and the read must be restarted. If the user names a range crossing the cutoff,
    stop at the last eligible beat. Follow resolved links from matching
    canon hits at most **one hop** within their root. Across the lookup
    and fallback, consider at most 10 hits, open at most 5 evidence files

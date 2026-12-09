@@ -227,26 +227,34 @@ class SearchMcpTest(unittest.TestCase):
 
     def test_range_read_honors_before_as_an_exclusive_cutoff(self):
         # The lookup agents pass the same exclusive cutoff to every call.
-        self.scene.write_text("".join(beat(number, f"line {number}") for number in range(1, 16)))
+        self.scene.write_text("".join(beat(number, f"line {number}") for number in range(1, 21)))
         self.rebuild()
         reader = self.reader()
 
-        def beats(**selectors):
+        def pages(**selectors):
             result = reader.read(campaign="campaign", **selectors)
-            collected = [part["beats"][0] for part in result["parts"]]
+            found = [result]
             while result["continuation"]:
                 self.assertEqual(result["continuation"]["before"], selectors["before"])
                 result = reader.read(**result["continuation"])
-                collected.extend(part["beats"][0] for part in result["parts"])
-            return collected, json.dumps(result)
+                found.append(result)
+            beats = [part["beats"][0] for page in found for part in page["parts"]]
+            return found, beats, json.dumps(found)
 
-        self.assertEqual(beats(start=3, end=12, before=8)[0], [3, 4, 5, 6, 7])
-        self.assertEqual(beats(start=3, end=5, before=8)[0], [3, 4, 5])
-        self.assertNotIn("line 8", beats(start=3, end=12, before=8)[1])
+        found, beats, text = pages(start=2, end=20, before=14)
+        self.assertGreater(len(found), 1)  # more than one page: the cursor carries the cutoff
+        self.assertEqual(beats, list(range(2, 14)))
+        self.assertNotIn("line 14", text)
+        _, beats, _ = pages(start=3, end=5, before=14)
+        self.assertEqual(beats, [3, 4, 5])
         # Nothing is eligible when the whole range lies at or after the cutoff.
-        self.assertEqual(reader.read(campaign="campaign", start=8, end=12, before=8)["parts"], [])
+        self.assertEqual(reader.read(campaign="campaign", start=14, end=18, before=14)["parts"], [])
         with self.assertRaisesRegex(ValueError, "before must be an integer"):
             reader.read(campaign="campaign", start=3, end=12, before=0)
+        cursor = found[0]["continuation"]
+        for changed in ({"before": 15}, {"before": None}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "restart"):
+                reader.read(**{**cursor, **changed})
 
     def test_pipe_discovery_bounded_results_errors_and_recovery(self):
         requests = [
