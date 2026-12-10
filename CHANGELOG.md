@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — search 0.2.1, rp 0.9.2
+
+- A search `read` over a campaign range now accepts the `before` cutoff and
+  ends the range just before it, as `search` and `recent` already did; the
+  cutoff also rides in the continuation. It used to refuse the cutoff, which
+  the `timeline-search` prompt tells agents to pass on every call.
+- The `world-lookup` and `timeline-search` prompts say to pass a hit's
+  relative `path` (not its absolute `file`) and to resend a cursor unchanged.
+
 ## Unreleased — admin 0.8.0, asha 3.3.0, code 1.11.0, devops 0.2.0, session 3.12.2
 
 - New skills: `code-release-check` (base-relative version and evidence checks

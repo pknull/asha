@@ -1,6 +1,6 @@
 # Search
 
-**Version**: 0.2.0
+**Version**: 0.2.1
 
 Search configured RP scene logs and OKF concepts with SQLite FTS5. The
 foreground daemon is the single writer. Search and status open the index in

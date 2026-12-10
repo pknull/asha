@@ -14,7 +14,7 @@ from search_lookup import MAX_PATH, MAX_RESULTS, SearchTools, wire_json
 
 
 SERVER = "asha-search"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_REQUEST_BYTES = 65536
 
