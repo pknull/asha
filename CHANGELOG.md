@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — admin 0.9.0, personal 0.4.0
+
+- New skill `admin-at`: run a command once at a set time through the `at`
+  queue, and list and cancel jobs. It schedules from a clean environment,
+  because `at` saves the caller's environment, tokens included, with the job.
+- New skill `admin-notify`: show a desktop popup, from the session or from a
+  background job that has no desktop session of its own.
+- New skill `personal-remind`: "remind me" goes to the calendar for an
+  appointment, a desktop popup for a timed nudge, and a task otherwise.
+
 ## Unreleased — search 0.2.1, rp 0.9.2
 
 - A search `read` over a campaign range now accepts the `before` cutoff and

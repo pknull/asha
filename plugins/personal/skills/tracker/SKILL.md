@@ -7,7 +7,7 @@ description: "Track what the Keeper needs to do and follow up on, across tasks, 
 
 Answer on demand from live data. Nothing here runs on a schedule or watches in
 the background; the task manager's reminders and the calendar's notifications
-handle alerts.
+handle alerts, and `personal-remind` sets a one-off nudge.
 
 ## Views
 

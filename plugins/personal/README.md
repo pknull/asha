@@ -1,10 +1,10 @@
 # Personal Plugin
 
-**Version**: 0.3.0
+**Version**: 0.4.0
 
 Skills that work with the Keeper's own life rather than a single service:
 open conversation, walking through a system until the Keeper can state how it
-works, and tracking what needs doing or following up. They sit above the
+works, tracking what needs doing or following up, and setting reminders. They sit above the
 `admin` integrations and may call them; `admin` stays service plumbing.
 
 ## How to use it
@@ -18,6 +18,7 @@ Walk me through how the backup job works.
 What's on my plate today?
 Who am I waiting on?
 Let's do the weekly review.
+Remind me at 3 to call the bank.
 ```
 
 The same request form works on Claude, Codex, Copilot, and OpenCode.
@@ -28,6 +29,7 @@ The same request form works on Claude, Codex, Copilot, and OpenCode.
 |---|---|---|
 | `chat` | Open conversation about the Keeper, philosophy and current events, with a private OKF index of conversations, threads and observations | Asha identity files; `okf-bundle`; a grounded-search skill or web search for current events |
 | `walkthrough` | One system or question: the live thing is read, the Keeper explains first, one missing piece per message, and the picture ends in their words with one "what would break" check. Offered or asked for, never automatic | Read access to the system in question; `chat`'s private bundle and `okf-bundle` for notes |
+| `remind` | Set, list and cancel reminders in the right place: appointments on the calendar, timed nudges as desktop popups, the rest as tasks | `admin-at` and `admin-notify` for popups; `gws` for Calendar; `admin-todoist` for tasks |
 | `tracker` | On-demand views of what needs doing (today, close of day, weekly review) and follow-ups in both directions, ranked by time and importance; task, draft and invite changes only on the Keeper's word | `admin-todoist`; `gws` for Calendar and Gmail; optional `admin-proton-mail`; optional `PERSONAL_WEATHER_LOCATION` |
 
 Each skill is self-contained under `skills/<name>/SKILL.md`.
@@ -45,7 +47,8 @@ strictly validate each update. `walkthrough` keeps one record per topic in the
 same bundle, under `walkthroughs/`: what is solid and shaky for the Keeper,
 dated, with the sources read, written under the same storage rules. `tracker`
 keeps no state of its own: follow-ups it tracks, and ones the Keeper
-dismisses, live as tasks in the task manager.
+dismisses, live as tasks in the task manager. `remind` keeps none either:
+popups wait in the `at` queue.
 
 ## Configuration
 
