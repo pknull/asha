@@ -90,6 +90,10 @@ class ClaudeProtocol:
         if not isinstance(value, dict):
             raise StoreError("native protocol frame must be an object")
         kind = value.get("type")
+        # Plugin interface frames (seen on 2.1.346) carry no model work and can
+        # arrive in any phase, the handshake included.
+        if kind == "system" and value.get("subtype") in ("ui_invalidate", "ui_log"):
+            return []
         if self.terminal:
             if kind == "rate_limit_event":
                 return list(decode_claude(value))

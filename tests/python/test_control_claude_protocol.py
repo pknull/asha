@@ -33,6 +33,24 @@ class ClaudeProtocolTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             protocol.feed({"type": "assistant", "message": {"content": []}})
 
+    def test_interface_frames_are_ignored_in_every_phase(self):
+        # Claude 2.1.346 with a plugin loaded sends these before the handshake ends.
+        frames = [{"type": "system", "subtype": "ui_invalidate", "event": "x", "instances": []},
+                  {"type": "system", "subtype": "ui_log", "plugin": "p", "text": "loaded"}]
+        protocol = ClaudeProtocol("Assignment", message_id="message-1")
+        for frame in frames:
+            self.assertEqual(protocol.feed(frame), [])
+        self.assertFalse(protocol.initialized)
+        self.assertEqual(len(protocol.outbound), 1)
+        protocol = self.protocol()
+        for frame in frames:
+            self.assertEqual(protocol.feed(frame), [])
+        protocol.feed({"type": "result", "subtype": "success"})
+        for frame in frames:
+            self.assertEqual(protocol.feed(frame), [])
+        with self.assertRaises(StoreError):
+            ClaudeProtocol("Assignment").feed({"type": "system", "subtype": "init"})
+
     def test_duplicate_permission_does_not_create_two_requests(self):
         calls = []
         protocol = self.protocol(open_request=lambda *args: calls.append(args))

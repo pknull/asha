@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — personal 0.5.0
+
+- New skill `personal-errand`: send a worker to do one thing now or at a set
+  time and hear how it went in a desktop popup. `run_errand.py`, started by an
+  `at` job, launches the worker, waits, and shows its verdict; a failure, a
+  stuck worker, a missed deadline, a missing verdict or a restart midway always
+  shows a popup.
+- Control ignores the plugin interface frames (`ui_invalidate`, `ui_log`) that
+  Claude 2.1.346 sends before the handshake ends; they failed every structured
+  Claude worker.
+
 ## Unreleased — admin 0.9.0, personal 0.4.0
 
 - New skill `admin-at`: run a command once at a set time through the `at`
