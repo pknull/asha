@@ -103,8 +103,15 @@ asha control session send ID --text CONTEXT --key MESSAGE_UUID --json
 After launching work, wait instead of polling with `session wait ID --until needs-input,finished,failed,ended --timeout SECONDS`.
 Run it as a background command on Claude so the harness wakes you when it exits;
 on Codex, run it in the foreground with a short timeout.
+On Pi a finished command does not wake you but a finished background subagent
+does: start the `reviewer` agent with `run_in_background: true` and
+`model: "anthropic/claude-haiku-5-5"`, have it run only that wait, with a bash
+timeout longer than SECONDS, and return the output. Then end your turn. With no
+Agent tool, wait as on Codex.
 Exit 0 names the session and state; 3 is a timeout; 4 means every watched session
 ended without reaching a requested state. Exit 2 is an error.
+A worker that stops without reporting matches nothing, so after a timeout read
+`session show ID` before waiting again.
 Read the row's `last_said` for what it last said and `session read ID` for the conversation.
 
 Terminal messages remain **queued** until the worker reads them

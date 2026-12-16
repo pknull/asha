@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.12.3
+**Version**: 3.12.4
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.

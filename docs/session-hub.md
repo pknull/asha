@@ -1211,6 +1211,10 @@ After launching work, a Claude chair runs the wait as a background command
 [task-notification behavior](#status-and-input) (#114).
 A Codex chair has no background-command wake and must run the wait in the
 foreground with a short timeout.
+A Pi chair is not woken by a finished shell command either, but the installed
+subagent package starts a new turn when a background subagent finishes. The
+chair runs the wait inside one. The wake-up is lost if the chair closes; the
+job is not.
 
 ### session availability
 

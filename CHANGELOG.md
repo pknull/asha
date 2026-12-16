@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — session 3.12.4
+
+- The Control guide tells a Pi chair how to wait for a job without blocking: run
+  `session wait` in a background subagent, whose finish starts a new turn. It
+  also says to read the session after a timeout, since a worker that stops
+  without reporting matches no state.
+
 ## Unreleased — rp 0.9.3, session 3.12.3, Pi chair
 
 - `asha install pi` sets up the Pi chair: Asha's agents, the recovery and
