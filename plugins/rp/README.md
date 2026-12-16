@@ -1,6 +1,6 @@
 # RP Plugin
 
-**Version**: 0.9.2
+**Version**: 0.9.3
 
 Live-interactive roleplay: session lifecycle, per-turn continuity gating, canon ratification, and world/history lookup. The *verbs* of running a game live here; the *nouns* — canon, character registers, rulesets, the invariants projection — stay in the consuming project.
 
@@ -410,8 +410,9 @@ Claude Code enforces the GM's Task and Read allowlist and uses Haiku for
 these lookups. Codex renders agent instructions and inherits an available
 Codex model. The command needs two levels of nested agents. On Codex V1,
 configure `agents.max_depth` to at least 2 for an RP session. The GM tool boundary is advisory on
-Codex, Copilot and OpenCode. Asha's Pi bridge is single-agent. Copilot,
-OpenCode and Pi have no Asha search MCP registration yet.
+Codex, Copilot, OpenCode and Pi. On Pi these agents exist only in the chair
+folder; elsewhere the command runs the role inline. Copilot and OpenCode have
+no Asha search MCP registration yet.
 
 **Keyed entries** are the SillyTavern lorebook idea, owned by the project: the
 canon register's `keyed_entries` row (globs), else `keyed-entries.md` beside the

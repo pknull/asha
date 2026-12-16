@@ -244,7 +244,7 @@ asha_uninstall_main() {
       local adapter_rc=$?
       [[ $adapter_rc -eq 0 ]] || exit "$adapter_rc"
       case "$t" in
-        claude|codex) asha_search_mcp uninstall "$t" || exit $? ;;
+        claude|codex|pi) asha_search_mcp uninstall "$t" || exit $? ;;
       esac
       echo "${!var:-0}" > "$total_file" 2>/dev/null || true
     )

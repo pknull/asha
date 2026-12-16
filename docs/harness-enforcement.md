@@ -333,8 +333,23 @@ Pi has no built-in sandbox or per-call approval gate. Tool calls pass through
 the existing policy and secret-file guards. Explicit denial blocks; policy ask
 is conservatively denied. Handler errors fail open, matching existing partial
 guardrail contracts. Extensions, user shell commands, and other execution paths
-are not a containment boundary. Delegated agents, structured RPC utilities,
-usage accounting, and completion nudges are not implemented.
+are not a containment boundary. Usage accounting is not implemented.
+
+Agents and the recovery, prompt, tool-result, completion and session-end hooks
+install into the chair folder only, through two pinned packages:
+`@tintinweb/pi-subagents` 0.27.0 and `@jordyvanvorselen/pi-claude-hooks` 0.1.2.
+Terminal workers launch with `--no-approve`, which skips them, and a structured
+Pi worker is refused in that folder. Each rendered
+agent sets `isolated: false`; the agent file outranks the caller, and an
+isolated agent would load neither a sandbox extension nor Asha's tool guard. A
+subagent cannot show a permission prompt.
+
+Under the `pi-sandbox` package, Pi's bash has a private process table and ends
+its children with the command. Control recognises that shell by
+`SANDBOX_RUNTIME=1` and treats an owner it cannot see from there as running:
+`session list` and `session show` restart nothing, a stop is recorded for the
+owner, and a message is queued. A structured launch or resume is refused before
+anything is stored; launch with `--transport terminal` instead.
 
 `tests/test-pi.sh` covers adapter contracts and mocked lifecycle wiring. These
 tests are not live provider or Control delivery evidence.

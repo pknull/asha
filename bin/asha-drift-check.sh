@@ -972,6 +972,7 @@ if [[ "$TARGET" == pi || "$TARGET" == all ]]; then
     check_dangling "$PI_HOME" pi skills:1
     check_skill_links "$PI_HOME" pi
     if pi_drift_check; then pass "Pi artifacts match current source"; else nope "Pi artifact drift (reinstall pi)"; fi
+    check_search_mcp pi
   else
     pass "pi not configured by Asha (skipping Pi checks)"
   fi

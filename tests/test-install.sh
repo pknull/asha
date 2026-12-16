@@ -206,6 +206,7 @@ EOF
   pythonpath="${ASHA_TEST_PYTHONPATH:-$PYTHON_USER_SITE${PYTHONPATH:+:$PYTHONPATH}}"
   env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u ASHA_HOME HOME="$SANDBOX" \
     ASHA_OPENCODE_CMD="$fake_opencode" \
+    ASHA_PI_CMD="$REPO_ROOT/tests/fixtures/fake-pi.py" \
     PYTHONPATH="$pythonpath" \
     bash "$REPO_ROOT/install.sh" "$@"
 }
@@ -924,7 +925,7 @@ mv "$SANDBOX/.asha/skills/imported.lock.json.tmp" \
    "$SANDBOX/.asha/skills/imported.lock.json"
 run_install --target all >/dev/null 2>&1 || true
 if env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u ASHA_HOME \
-     HOME="$SANDBOX" PYTHONPATH="$PYTHON_USER_SITE${PYTHONPATH:+:$PYTHONPATH}" \
+     HOME="$SANDBOX" ASHA_PI_CMD="$REPO_ROOT/tests/fixtures/fake-pi.py" PYTHONPATH="$PYTHON_USER_SITE${PYTHONPATH:+:$PYTHONPATH}" \
      bash "$REPO_ROOT/uninstall.sh" --target all >/dev/null 2>&1; then
   imported_left=0
   for imported_path in \

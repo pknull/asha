@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — rp 0.9.3, session 3.12.3, Pi chair
+
+- `asha install pi` sets up the Pi chair: Asha's agents, the recovery and
+  completion hooks, two pinned packages that run them, and the `asha-search`
+  server. Agents and hooks stay in the chair folder; an unattended Pi worker
+  skips them. `asha doctor pi` checks each part and `asha uninstall pi` removes
+  what Asha added.
+- Commands installed for Pi no longer say that agents are unavailable; they say
+  to use the Agent tool when there is one.
+- A shell wrapped by sandbox-runtime (the `pi-sandbox` package) cannot see other
+  processes, so Control took every running structured session for dead there.
+  `session list` could start a second owner and mark a running turn uncertain.
+  Control now treats an owner it cannot see as running. From such a shell it
+  refuses a new structured launch before storing it, and records a stop for the
+  owner to act on.
+- Structured Pi refuses the chair folder, whose agents name hosted models.
+
 ## Unreleased — personal 0.5.0
 
 - New skill `personal-errand`: send a worker to do one thing now or at a set

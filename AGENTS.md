@@ -20,7 +20,9 @@ Implement harness support at the real seam for that harness:
 - OpenCode commands and agents render as native Markdown under plural
   `commands/` and `agents/`; integration hooks live in `plugins/asha.js`.
 - Pi commands render as prompt templates; skills remain native. The
-  `extensions/asha.ts` bridge is single-agent and does not provide a sandbox.
+  `extensions/asha.ts` bridge does not provide a sandbox. Agents, context hooks
+  and their two pinned packages install into the chair folder only, so an
+  unattended worker on a local model cannot start an agent on a paid one.
 - Codex has native hooks and execution rules. `PreToolUse` can deny supported
   simple Bash, `apply_patch`, and MCP calls, but it does not cover every shell
   path (`unified_exec` interception remains incomplete) or every tool. Do not

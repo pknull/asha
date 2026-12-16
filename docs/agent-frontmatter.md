@@ -56,6 +56,7 @@ allowlist. The current contract is:
 | OpenAI Codex | Not enforced; the renderer omits this Claude vocabulary |
 | GitHub Copilot CLI | Not enforced; the renderer omits it |
 | OpenCode | Not enforced; the renderer omits it |
+| Pi | Advisory; the renderer maps it to Pi's tools, and Grep or Glob becomes `bash` |
 
 Agent instructions may still impose a read-only role on every harness, but
 must not present that role as a harness-enforced capability boundary. Any prose

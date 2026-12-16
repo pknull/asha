@@ -149,8 +149,7 @@ of genuine choice, while still returning only one beat per turn.
 
 **Claude Code only enforces this boundary through the `Task, Read` tool allowlist.**
 The rendered Codex, Copilot and OpenCode agents carry an advisory boundary.
-Pi has a single-agent bridge, so these instructions are advisory when that
-harness runs the role inline. The calling command owns every file write.
+On Pi they are advisory too, whether the role runs as an agent or inline. The calling command owns every file write.
 
 This is deliberate. The turn loop is:
 

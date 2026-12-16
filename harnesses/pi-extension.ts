@@ -1,6 +1,8 @@
 // Rendered with an absolute checkout root. No provider calls or stdout logging.
 import { execFile } from 'node:child_process';
 const root = __ASHA_ROOT__;
+// Subagents load this extension again in the same process; the first live session is the chair or Room.
+const PRIMARY = Symbol.for('asha.pi.primary-session');
 
 export default function (pi) {
   let memory = '';
@@ -21,6 +23,9 @@ export default function (pi) {
     memory = '';
     await control('SessionStart', ctx, { source: ['new', 'resume', 'fork'].includes(event.reason) ? 'pi' + event.reason : 'startup' });
     const profile = process.env.ASHA_SESSION_PROFILE;
+    const id = ctx.sessionManager.getSessionId();
+    globalThis[PRIMARY] ??= id;
+    if (globalThis[PRIMARY] !== id) return; // A subagent gets its task, not the chair's Memory.
     if (profile === 'worker' || !(['chair', 'room'].includes(profile) || process.env.ASHA_PERSONA === '1')) return;
     const result = await run('python3', [root + '/plugins/session/tools/memory_v2.py', 'startup-context', '--project-dir', ctx.cwd], {}, ctx);
     if (result.code === 0) memory = result.stdout.trim();
@@ -33,6 +38,7 @@ export default function (pi) {
   // agent_end can precede retries and queued work; only settled means idle.
   pi.on('agent_settled', async (_event, ctx) => control('Stop', ctx, { stop_hook_active: true }));
   pi.on('session_shutdown', async (event, ctx) => {
+    if (globalThis[PRIMARY] === ctx.sessionManager.getSessionId()) delete globalThis[PRIMARY];
     if (event.reason === 'quit') await control('SessionEnd', ctx);
   });
   pi.on('tool_call', async (event, ctx) => {

@@ -70,9 +70,9 @@ def codex_entry(command, args):
     }
 
 
-def claude_entry(config):
-    # Claude's get prints argv joined with spaces. Compare the user-scope
-    # config entry for exact argument boundaries.
+def json_entry(config):
+    # Claude's get prints argv joined with spaces and Pi has no get. Compare
+    # the user-scope config entry for exact argument boundaries.
     raw = read(config)
     entries = json_data(raw).get("mcpServers", {}) if raw is not None else {}
     if not isinstance(entries, dict):
@@ -99,8 +99,8 @@ def cli_success(result, action):
 
 
 def native_entry(harness, executable, cwd, config):
-    if harness == "claude":
-        return claude_entry(config)
+    if harness in ("claude", "pi"):
+        return json_entry(config)
     result = cli_call(executable, cwd, "get", NAME, "--json")
     if result.returncode == 1 and f"Error: No MCP server named '{NAME}' found." in result.stderr.splitlines():
         return None
@@ -123,6 +123,9 @@ def registration_fields(harness, entry):
         return None
     if harness == "claude":
         return entry.get("type"), entry.get("command"), entry.get("args")
+    if harness == "pi":
+        # A disabled or hidden server is the owner's change, so it differs here.
+        return entry.get("command"), entry.get("args"), entry.get("exposure"), entry.get("enabled", True)
     transport = entry.get("transport")
     if not isinstance(transport, dict):
         return None
@@ -144,10 +147,13 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
     receipt = json_data(receipt_raw) if receipt_raw is not None else {}
     command = "python3"
     args = ["-B", str(server), "--config", str(search_config), "--index", str(index)]
-    entry = ({"type": "stdio", "command": command, "args": args, "env": {}} if harness == "claude"
-             else codex_entry(command, args))
+    entry = {"claude": {"type": "stdio", "command": command, "args": args, "env": {}},
+             "pi": {"command": command, "args": args, "exposure": "direct"},
+             "codex": codex_entry(command, args)}[harness]
     same_file = receipt.get("config") == str(config.resolve())
     scope = ["--scope", "user"] if harness == "claude" else []
+    # Without this Pi keeps the tools out of the list the model sees.
+    exposure = ["--exposure", "direct"] if harness == "pi" else []
     native = native_entry(harness, executable, cwd, config)
     native_fields = registration_fields(harness, native)
     expected_fields = registration_fields(harness, entry)
@@ -196,7 +202,7 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
         intended_receipt = {"config": str(config.resolve()), "entry": entry}
         write_receipt(custody, receipt_raw, intended_receipt)
     if not matches:
-        cli_success(cli_call(executable, cwd, "add", *scope, NAME, "--", command, *args), "add")
+        cli_success(cli_call(executable, cwd, "add", *scope, *exposure, NAME, "--", command, *args), "add")
         published = native_entry(harness, executable, cwd, config)
         if registration_fields(harness, published) != expected_fields:
             raise ValueError("native MCP entry did not match the receipt after registration")
@@ -206,7 +212,7 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "uninstall", "check"))
-    parser.add_argument("harness", choices=("claude", "codex"))
+    parser.add_argument("harness", choices=("claude", "codex", "pi"))
     for name in ("config", "custody", "server", "search_config", "index"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--executable")

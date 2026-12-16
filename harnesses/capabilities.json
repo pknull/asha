@@ -567,7 +567,7 @@
           "surface": "prompts/<namespace>-<command>.md",
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
-            "Claude tool vocabulary is adapted by instruction; no delegated agents"
+            "Claude tool vocabulary is adapted by instruction; delegation needs the chair's Agent tool"
           ]
         },
         "skills": {
@@ -577,19 +577,22 @@
           "limitations": []
         },
         "agents": {
-          "support": "unsupported",
-          "surface": "",
+          "support": "rendered",
+          "surface": "$ASHA_HOME/chair/.pi/agents/<namespace>-<agent>.md",
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
-            "No agent definitions installed"
+            "Chair folder only: a terminal worker skips project resources and a structured one is refused there, so an unattended local-model worker cannot start an agent on a paid one",
+            "Grep and Glob become bash, so a read-only role is advisory; Pi has no web or ask-the-user tool for agents"
           ]
         },
         "subagents": {
-          "support": "unsupported",
-          "surface": "",
+          "support": "partial",
+          "surface": "@tintinweb/pi-subagents 0.27.0, chair folder only",
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
-            "Single-agent integration; mandatory independent review remains unavailable"
+            "Third-party package, installed by `asha install pi` with Pi's own command",
+            "A subagent cannot show a permission prompt and does not inherit approvals given for one session",
+            "Each agent file sets isolated: false, which outranks the caller; an isolated agent would load neither the sandbox nor Asha's guard"
           ]
         },
         "hooks": {
@@ -597,7 +600,8 @@
           "surface": "extensions/asha.ts",
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
-            "Only the mapped native lifecycle and tool events are supported"
+            "Only the mapped native lifecycle and tool events are supported",
+            "Recovery note, prompt, tool-result and session-end hooks run in the chair folder only, from .claude/pi-hooks.json through @jordyvanvorselen/pi-claude-hooks 0.1.2"
           ]
         },
         "guardrails": {
@@ -662,11 +666,11 @@
           ]
         },
         "verify-pass-complete": {
-          "support": "unsupported",
-          "surface": "",
+          "support": "partial",
+          "surface": "chair folder: .claude/pi-hooks.json Stop",
           "verifier": "tests:test-pi + test_control_pi",
           "limitations": [
-            "No completion nudge bridge in this release"
+            "Chair folder only; Rooms and workers have no completion nudge"
           ]
         },
         "session-guidance": {

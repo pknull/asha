@@ -28,5 +28,22 @@ try {
   await events.get('session_shutdown')({reason:'reload'},ctx);
   await events.get('session_shutdown')({reason:'quit'},ctx);
   assert.deepEqual((await fs.readFile(log,'utf8')).trim().split('\n'),['SessionStart','UserPromptSubmit','PreToolUse','PostToolUse','Stop','SessionEnd']);
+  // Only the first live session in the process gets project Memory; a subagent is a later one.
+  const tools = path.join(root, 'plugins/session/tools');
+  await fs.mkdir(tools, {recursive:true});
+  await fs.writeFile(path.join(tools,'memory_v2.py'), 'print("project memory")\n');
+  process.env.ASHA_SESSION_PROFILE='chair';
+  const session=id=>{
+    const seen=new Map(); register({on:(name,callback)=>seen.set(name,callback)});
+    const own={cwd:root,sessionManager:{getSessionId:()=>id}};
+    return {start:()=>seen.get('session_start')({reason:'startup'},own), end:()=>seen.get('session_shutdown')({reason:'new'},own),
+      prompt:async()=>(await seen.get('before_agent_start')({systemPrompt:'native'},own))?.systemPrompt};
+  };
+  const chair=session('chair'), child=session('child'), next=session('next');
+  await chair.start(); await child.start();
+  assert.equal(await chair.prompt(),'native\n\nproject memory');
+  assert.equal(await child.prompt(),undefined);
+  await child.end(); await chair.end(); await next.start();
+  assert.equal(await next.prompt(),'native\n\nproject memory');
   console.log('Pi extension lifecycle and policy tests passed');
 } finally { await fs.rm(root,{recursive:true,force:true}); }

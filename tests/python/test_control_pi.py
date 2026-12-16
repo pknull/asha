@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
+import yaml
+
 from lib.control.harness import validate_harness
 from lib.control.rooms import RoomError, room_launch_argv
 from lib.control.session_harness import CAPABILITIES
@@ -99,11 +101,11 @@ class PiInstallTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
-        self.native = self.home/'pi-cli'
-        self.native.write_text('#!/usr/bin/env python3\nimport json,sys\nprint("1.6.1" if sys.argv[1:]==["--version"] else json.dumps(sys.argv[1:]))\n')
-        self.native.chmod(0o755)
-        self.env = {'HOME':str(self.home), 'PATH':os.environ['PATH'], 'ASHA_PI_CMD':str(self.native), 'LANG':'C.UTF-8'}
+        self.log = self.home/'pi-calls.jsonl'
+        self.env = {'HOME':str(self.home), 'PATH':os.environ['PATH'], 'LANG':'C.UTF-8',
+                    'ASHA_PI_CMD':str(ROOT/'tests/fixtures/fake-pi.py'), 'FAKE_PI_LOG':str(self.log)}
         self.pi = self.home/'.pi/agent'
+        self.chair = self.home/'.asha/chair'
 
     def run_cli(self, *args, ok=True, env=None):
         result = subprocess.run([str(ROOT/'bin/asha'), *args], env=env or self.env, cwd=ROOT,
@@ -120,7 +122,8 @@ class PiInstallTests(unittest.TestCase):
         before = extension.read_bytes()
         self.assertIn(str(ROOT).encode(), before)
         prompt = (self.pi/'prompts/session-save.md').read_text()
-        self.assertIn('single-agent', prompt)
+        self.assertIn('When the Agent tool is available', prompt)
+        self.assertNotIn('single-agent', prompt)
         self.assertNotIn('allowed-tools:', prompt)
         self.assertFalse((self.pi/'agents').exists())
         self.install()
@@ -143,6 +146,7 @@ class PiInstallTests(unittest.TestCase):
     def test_dry_run_and_profile_arguments(self):
         self.run_cli('install','pi','--only','session','--dry-run')
         self.assertFalse(self.pi.exists())
+        self.assertFalse(self.chair.exists())
         self.install()
         identity = self.home/'.asha'
         for name in ('soul','voice','keeper','operation'):
@@ -152,6 +156,143 @@ class PiInstallTests(unittest.TestCase):
             args=json.loads(result.stdout)
             self.assertEqual(args[-1],'payload with spaces')
             self.assertEqual('--append-system-prompt' in args,profile!='worker')
+
+    def packages(self):
+        return json.loads((self.chair/'.pi/settings.json').read_text())['packages']
+
+    def agent(self, name):
+        head, body = (self.chair/f'.pi/agents/{name}.md').read_text()[4:].split('\n---\n', 1)
+        return yaml.safe_load(head), body
+
+    def test_chair_gets_agents_hooks_packages_and_search(self):
+        self.run_cli('install', 'pi')
+        self.assertEqual(self.chair.stat().st_mode & 0o777, 0o700)
+        self.assertEqual([p.rpartition('@')[0] for p in self.packages()],
+                         ['npm:@tintinweb/pi-subagents', 'npm:@jordyvanvorselen/pi-claude-hooks'])
+        # Only the chair: an unattended worker skips project resources, and
+        # must not be able to start an agent on a paid model.
+        self.assertFalse((self.pi/'agents').exists())
+        self.assertFalse((self.pi/'settings.json').exists())
+        self.assertIn('asha-search', json.loads((self.pi/'mcp.json').read_text())['mcpServers'])
+        hooks = json.loads((self.chair/'.claude/pi-hooks.json').read_text())['hooks']
+        self.assertEqual(set(hooks), {'SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd'})
+        options = json.loads((self.chair/'.pi/claude-hooks.json').read_text())
+        # Claude's own hooks would deliver Memory and Control events twice.
+        self.assertEqual(options, {'loadUserSettings': False, 'extraFiles': ['pi-hooks.json']})
+        result = self.run_cli('doctor', 'pi', ok=False)
+        self.assertIn('PASS  Pi artifacts match current source', result.stdout, result.stderr)
+        self.assertIn('[pi] search MCP registration matches', result.stdout)
+        calls = len(self.log.read_text().splitlines())
+        self.run_cli('install', 'pi')
+        again = [json.loads(line)['args'] for line in self.log.read_text().splitlines()[calls:]]
+        self.assertEqual([args for args in again if args != ['--version']], [])
+
+    def test_every_agent_renders_for_pi(self):
+        self.run_cli('install', 'pi')
+        sources = {}
+        namespaces = json.loads((ROOT/'namespaces.json').read_text())
+        for source in ROOT.glob('plugins/*/agents/*.md'):
+            sources[namespaces[source.parent.parent.name] + '-' + source.stem] = yaml.safe_load(
+                source.read_text()[4:].split('\n---\n', 1)[0])
+        rendered = {path.stem for path in (self.chair/'.pi/agents').glob('*.md')}
+        self.assertTrue(rendered)
+        self.assertLessEqual(rendered, set(sources))
+        for name in rendered:
+            with self.subTest(agent=name):
+                head, _ = self.agent(name)
+                tools = head['tools'] or []
+                tools = [t.strip() for t in tools.split(',')] if isinstance(tools, str) else tools
+                # Pi has these four and MCP tools; its search tools would leave the sandbox.
+                self.assertLessEqual({t for t in tools if not t.startswith('mcp__')}, {'Read', 'Bash', 'Edit', 'Write'})
+                self.assertEqual(len(tools), len(set(tools)))
+                # A caller asking for an isolated agent would get bash with no sandbox and no guard.
+                self.assertIs(head['isolated'], False)
+                self.assertEqual(head['description'], sources[name]['description'])
+                self.assertEqual('allowed_subagents' in head, 'Task' in str(sources[name]['tools']))
+                if 'model' in sources[name]:
+                    self.assertEqual(head['model'], f"anthropic/claude-{sources[name]['model']}-5-5")
+        head, body = self.agent('rp-world-lookup')
+        self.assertEqual(head['tools'], 'Read, Bash, mcp__asha_search__*')
+        self.assertIn('Use bash only to read and search', body)
+
+    def test_recovery_hook_prints_notes_and_hint(self):
+        self.install()
+        command = json.loads((self.chair/'.claude/pi-hooks.json').read_text())['hooks']['SessionStart'][0]['hooks'][0]['command']
+        run = lambda: subprocess.run(['sh', '-c', command], env=dict(self.env, CLAUDE_PROJECT_DIR=str(self.chair)),
+                                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        quiet = run()
+        self.assertEqual((quiet.returncode, quiet.stdout, quiet.stderr), (0, '', ''))
+        (self.chair/'.pi/chair-notes.md').write_text('Owner note\n')
+        noted = run()
+        self.assertEqual((noted.returncode, noted.stdout), (0, 'Owner note\n'))
+
+    def test_chair_packages_keep_the_owners_choice(self):
+        settings = self.chair/'.pi/settings.json'
+        settings.parent.mkdir(parents=True)
+        mine = ['npm:pi-sandbox@0.9.0', 'npm:@tintinweb/pi-subagents@0.1.0']
+        settings.write_text(json.dumps({'packages': mine}))
+        self.assertIn('keeping your own version of @tintinweb/pi-subagents', self.install().stderr)
+        self.assertEqual(self.packages()[:2], mine)
+        self.assertEqual(len(self.packages()), 3)
+        self.run_cli('uninstall', 'pi')
+        self.assertEqual(self.packages(), mine)
+
+    def test_older_asha_pin_is_replaced(self):
+        settings = self.chair/'.pi/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'packages': ['npm:@tintinweb/pi-subagents@0.1.0']}))
+        receipt = self.home/'.asha/install-manifests/pi-packages.txt'
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text('@tintinweb/pi-subagents@0.1.0\n')
+        self.install()
+        self.assertNotIn('npm:@tintinweb/pi-subagents@0.1.0', self.packages())
+        self.assertEqual(sorted('npm:' + pin for pin in receipt.read_text().split()), sorted(self.packages()))
+
+    def test_failed_package_download_is_loud_and_leaves_the_rest(self):
+        result = self.run_cli('install', 'pi', ok=False, env=dict(self.env, FAKE_PI_OFFLINE='1'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('network unreachable', result.stderr)
+        self.assertTrue((self.pi/'extensions/asha.ts').is_file())
+        self.assertIn('asha-search', json.loads((self.pi/'mcp.json').read_text())['mcpServers'])
+        self.assertIn('Pi chair package missing', (lambda r: r.stdout + r.stderr)(self.run_cli('doctor', 'pi', ok=False)))
+        self.install()
+        self.assertEqual(len(self.packages()), 2)
+
+    def test_unreadable_chair_settings_keep_the_package_record(self):
+        self.install()
+        settings = self.chair/'.pi/settings.json'
+        good = settings.read_text()
+        settings.write_text('{ broken')
+        self.assertIn('repair it and uninstall again', self.run_cli('uninstall', 'pi').stderr)
+        self.assertEqual(settings.read_text(), '{ broken')
+        settings.write_text(good)
+        self.run_cli('uninstall', 'pi')
+        self.assertEqual(self.packages(), [])
+
+    def test_router_is_excluded_only_where_it_is_set_up(self):
+        self.run_cli('install', 'pi')
+        self.assertEqual(self.agent('code-reviewer')[0]['exclude_extensions'], 'pi-claude-hooks')
+        (self.pi/'pi-router.json').write_text('{}')
+        self.run_cli('install', 'pi')
+        self.assertEqual(self.agent('code-reviewer')[0]['exclude_extensions'], 'pi-claude-hooks, pi-router')
+
+    def test_uninstall_leaves_only_the_owners_chair_files(self):
+        self.run_cli('install', 'pi')
+        sandbox = self.chair/'.pi/sandbox.json'
+        sandbox.write_text('{}')
+        self.run_cli('uninstall', 'pi', '--dry-run')
+        self.assertEqual(len(self.packages()), 2)
+        self.run_cli('uninstall', 'pi')
+        left = sorted(str(p.relative_to(self.chair)) for p in self.chair.rglob('*') if p.is_file())
+        self.assertEqual(left, ['.pi/sandbox.json', '.pi/settings.json'])
+        self.assertEqual(self.packages(), [])
+        self.assertEqual(json.loads((self.pi/'mcp.json').read_text())['mcpServers'], {})
+
+    def test_only_without_session_leaves_the_chair_settings_out(self):
+        self.run_cli('install', 'pi', '--only', 'code')
+        self.assertTrue((self.chair/'.pi/agents/code-reviewer.md').is_file())
+        self.assertFalse((self.chair/'.claude').exists())
+        self.assertFalse((self.chair/'.pi/settings.json').exists())
 
     def test_native_directory_override(self):
         other=self.home/'alternate'

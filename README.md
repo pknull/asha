@@ -144,7 +144,7 @@ Asha drives five agent CLIs from **one source corpus** (`plugins/<ns>/`). They d
 
 > **The full per-capability matrix — current status, mounting method, live-test findings, and caveats — is the single source of truth in [docs/harness-enforcement.md](docs/harness-enforcement.md).** This section explains *why* the behaviors differ (the mechanics, which rarely change); for current *status*, defer to that doc.
 
-At a glance: all five harnesses support skills, launch-scoped persona, operational context, and explicit Memory publication. Claude, Codex, Copilot, and OpenCode also install agent definitions and recovery hooks. Pi is single-agent, renders commands as prompt templates, and reads published project Memory without importing recovery hints. See the capability matrix for each harness's verified limits.
+At a glance: all five harnesses support skills, launch-scoped persona, operational context, and explicit Memory publication. Claude, Codex, Copilot, and OpenCode also install agent definitions and recovery hooks. Pi renders commands as prompt templates and reads published project Memory everywhere; its agents and recovery hooks work in the chair folder only. See the capability matrix for each harness's verified limits.
 
 ### Why the behaviors differ
 
@@ -604,16 +604,29 @@ versions live only in their owning plugin README files.
 
 ## Pi
 
-Pi 1.6.1 is supported as a single-agent native terminal harness. Install Pi
+Pi 1.6.1 is supported as a native terminal harness. Install Pi
 separately, then run `asha install pi --bin pi` and `asha pi`. The existing
 default harness is unchanged. `asha doctor pi` and
 `bin/asha-drift-check.sh --target pi` verify installed artifacts.
 
-Skills are native; commands become `/namespace-command` prompt templates.
+Skills are native; commands become `/namespace-command` prompt templates, and
+the `asha-search` MCP server is registered for every Pi session.
+
+The chair folder (`~/.asha/chair`) also gets Asha's agents, its recovery and
+completion hooks, and two pinned third-party Pi packages that run them:
+`@tintinweb/pi-subagents` and `@jordyvanvorselen/pi-claude-hooks`. Installing
+them needs the network. They stay in the chair folder so that an unattended Pi
+worker, which runs on a local model, cannot start an agent on a paid one. A
+different version you installed yourself is kept, with a warning. Text in
+`~/.asha/chair/.pi/chair-notes.md`, if you write that file, is shown to the Pi
+chair at startup.
+
 Control supports Pi terminal jobs, Rooms, native resume and explicit Memory
-checkpoints. Delegated agents and managed RPC utilities are unsupported.
-Pi runs with the user's permissions; Asha tool checks are partial guardrails,
-not a sandbox. Plain `pi` remains persona-free.
+checkpoints. Pi runs with the user's permissions; Asha tool checks are partial
+guardrails, not a sandbox. Asha does not install or configure a sandbox package.
+From a chair you have sandboxed yourself, launch Control workers with
+`--transport terminal`: a structured worker would end with the command that
+started it. Plain `pi` remains persona-free.
 
 Configure providers through Pi's `models.json` and `settings.json`; the Asha
 installer never changes provider credentials or model defaults.

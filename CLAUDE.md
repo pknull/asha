@@ -14,7 +14,7 @@ installed or rendered into native surfaces for:
 - OpenAI Codex
 - GitHub Copilot CLI
 - OpenCode stable v1
-- Pi (single-agent terminal integration)
+- Pi (terminal integration; agents in the chair folder only)
 
 Portability means equivalent intent at each harness's real seam. It does not
 mean copying Claude primitives into every target unchanged.

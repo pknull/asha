@@ -676,12 +676,13 @@ asha_install_main() {
         [[ $hook_rc -eq 0 ]] || exit "$hook_rc"
       fi
       case "$t" in
-        claude|codex)
+        claude|codex|pi)
           case ",${ONLY:-}," in
             ,,|*,rp,*|*,search,*) asha_search_mcp install "$t" || exit $? ;;
           esac
           ;;
       esac
+      if [[ "$t" == "pi" ]]; then pi_install_packages_if_selected || exit $?; fi
     )
     local rc=$?
     [[ $had_e -eq 1 ]] && set -e
