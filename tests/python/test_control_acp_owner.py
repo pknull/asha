@@ -4,6 +4,8 @@ The owner runs real turns against tests/fixtures/fake_acp_agent.py, installed
 as `pi-acp` on PATH, through the real transport, process group and request
 custody. The fake keeps a Pi-format session file under its scratch HOME.
 """
+import contextlib
+import io
 import json
 import os
 import stat
@@ -65,6 +67,24 @@ class PiLaunchGateTests(LaunchFixture):
                     self.hub.launch(project=str(self.project), prompt='Sort the pebbles', harness='pi',
                                     transport='structured')
                 self.assert_nothing_created()
+
+    def test_the_chair_folder_is_refused(self):
+        # Its agents name hosted models; structured Pi has only the local one.
+        chair = self.config.asha_home / 'chair'
+        (chair / 'Memory').mkdir(parents=True)
+        (chair / '.asha').mkdir()
+        (chair / '.asha/config.json').write_text(json.dumps(
+            {'initialized': True, 'memory_version': 2, 'project_id': 'chair', 'name': 'Chair'}))
+        with self.assertRaisesRegex(StoreError, 'chair folder'):
+            self.hub.launch(project=str(chair), prompt='Sort the pebbles', harness='pi', transport='structured')
+        self.assert_nothing_created()
+        from lib.control import sessions
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = sessions.main(['create', '--harness', 'pi', '--cwd', str(chair), '--prompt', 'x'], env=self.env)
+        self.assertNotEqual(code, 0)
+        self.assertIn('chair folder', err.getvalue())
+        self.assert_nothing_created()
 
     def test_copilot_and_opencode_have_no_structured_adapter(self):
         for harness in ('copilot', 'opencode'):

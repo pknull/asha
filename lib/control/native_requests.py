@@ -362,7 +362,7 @@ class NativeRequests:
 
     def decide(self, request_id, decision, *, expected_digest, reason=None,
                basis=None, profile=None, harness=None, session_id=None):
-        from .session_store import process_live, text
+        from .session_store import owner_live, text
         decided_by = _decision_caller(profile=profile, harness=harness, session_id=session_id,
                                       basis=basis, reason=reason)
         if decision not in {"allow", "deny"}:
@@ -393,7 +393,7 @@ class NativeRequests:
             if request["state"] != "pending" or request["response_state"] != "pending":
                 raise StoreError("native permission is no longer pending")
             session = self._active(c, request["session_id"], request["generation"], request["turn_id"], owner=False)
-            if not process_live(session["owner_pid"], session["owner_identity"]):
+            if not owner_live(session["owner_pid"], session["owner_identity"]):
                 raise StoreError("native permission owner is gone; reconcile before deciding")
             c.execute("UPDATE session_requests SET state='answered',answer=?,resolved_at=? WHERE request_id=?", (decision, time.time(), request_id))
             c.execute("UPDATE session_native_requests SET response_state='queued',decided_by=?,decision_reason=? WHERE request_id=?", (decided_by, reason, request_id))
@@ -402,7 +402,7 @@ class NativeRequests:
 
     def answer_native(self, request_id, answers, *, expected_digest):
         from .codex_protocol import CodexProtocol
-        from .session_store import process_live
+        from .session_store import owner_live
         try:
             answer = json.dumps(answers, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
         except (ValueError, TypeError, RecursionError) as exc:
@@ -425,7 +425,7 @@ class NativeRequests:
             if request["state"] != "pending" or request["response_state"] != "pending":
                 raise StoreError("native question is no longer pending")
             session = self._active(c, request["session_id"], request["generation"], request["turn_id"], owner=False)
-            if not process_live(session["owner_pid"], session["owner_identity"]):
+            if not owner_live(session["owner_pid"], session["owner_identity"]):
                 raise StoreError("native question owner is gone; reconcile before answering")
             c.execute("UPDATE session_requests SET state='answered',answer=?,resolved_at=? WHERE request_id=?", (answer, time.time(), request_id))
             c.execute("UPDATE session_native_requests SET response_state='queued',decided_by=?,decision_reason='Operator answer' WHERE request_id=?", (f"operator:uid:{os.geteuid()}", request_id))

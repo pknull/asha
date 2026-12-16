@@ -14,7 +14,7 @@ from .config import load_config
 from .database import DatabaseBusyError
 from .harness import SANDBOXED_HARNESSES
 from .session_harness import CAPABILITIES, AcpTransport, ClaudeTransport, CodexTransport, claude_argv, codex_argv
-from .session_store import SessionStore, SessionsUninitialized, process_live
+from .session_store import SessionStore, SessionsUninitialized, owner_live, process_live, sandboxed
 from .store import StoreError, _directory_fd, _managed_start
 
 _OWNER_CHILDREN = {}
@@ -364,6 +364,19 @@ def _each_session(store, where, arguments):
         after = (page[-1]["created_at"], page[-1]["session_id"])
 
 
+def require_unsandboxed(env):
+    """Refuse new or resumed structured work from a sandboxed shell before anything is stored."""
+    if sandboxed(env):
+        raise StoreError("this shell is sandboxed, so a structured session started here would end with the command; "
+                         "nothing was started. Launch a new one with --transport terminal, or run this outside the sandbox")
+
+
+def refuse_pi_in_chair(config, harness, root):
+    """The chair's Pi agents name paid models; structured Pi has only the local one (Keeper, 2026-12-01)."""
+    if harness == "pi" and Path(root).resolve() == (config.asha_home / "chair").resolve():
+        raise StoreError("structured Pi cannot run in the chair folder, where its agents use hosted models")
+
+
 def ensure_owners(config, *, env=None, session_id=None):
     """Start a detached owner for each structured session with work and no live owner.
 
@@ -378,6 +391,9 @@ def ensure_owners(config, *, env=None, session_id=None):
     if not database.exists():
         return {"managed_sessions": 0, "owners_started": 0}
     values = dict(os.environ if env is None else env)
+    if sandboxed(values):
+        raise StoreError("this shell is sandboxed. The work is queued and a running session takes it; "
+                         "if none is running, run `asha control session list` outside the sandbox. Do not launch it again")
     for key in list(values):
         # The owner is no Room, hub session or managed actor of its caller, and
         # the caller's Python startup variables reach neither it nor its harness.
@@ -433,6 +449,8 @@ def restart_missing_owners(config, *, env, session_id=None):
     Only for an operator caller. A worker or managed actor reads without
     starting anything, as it may not launch or send either.
     """
+    if sandboxed(env):
+        return None
     try:
         refuse_managed_operator(config, env)
     except StoreError:
@@ -564,7 +582,7 @@ def main(argv=None, *, env=None):
                         if c.execute("SELECT 1 FROM sqlite_master WHERE name='managed_sessions'").fetchone():
                             owners = c.execute("SELECT owner_pid,owner_identity FROM managed_sessions WHERE owner_pid IS NOT NULL").fetchall()
                             providers = c.execute("SELECT provider_pid,provider_identity FROM session_turns WHERE provider_pid IS NOT NULL").fetchall()
-                            if any(process_live(pid, identity) for pid, identity in [*owners, *providers]):
+                            if any(owner_live(pid, identity) for pid, identity in [*owners, *providers]):
                                 raise StoreError("stop managed session owners before migrating the schema")
                 with ControlDatabase(config, migrate=True) as database:
                     result = database.health()
@@ -578,6 +596,7 @@ def main(argv=None, *, env=None):
             return 0
         if args.command == "owner":
             refuse_managed_operator(config, values)
+            require_unsandboxed(values)
             return run_owner(config, args.session_id, env=values)
         if args.command == "admission":
             from .runtime import admission, set_admission
@@ -626,6 +645,8 @@ def main(argv=None, *, env=None):
                 restart_missing_owners(config, env=values, session_id=getattr(args, "session_id", None))
             with SessionStore(config, create=args.command == "create") as store:
                 if args.command == "create":
+                    require_unsandboxed(values)
+                    refuse_pi_in_chair(config, args.harness, args.cwd)
                     if not CAPABILITIES[args.harness]["managed"]:
                         raise StoreError(CAPABILITIES[args.harness]["reason"])
                     result = store.create(cwd=str(Path(args.cwd).resolve()), prompt=args.prompt,
@@ -646,6 +667,7 @@ def main(argv=None, *, env=None):
                 elif args.command == "current":
                     result = store.current_work(kind=args.kind, after=args.after, limit=args.limit)
                 elif args.command == "resume":
+                    require_unsandboxed(values)
                     result = store.resume(args.session_id, prompt=args.text,
                                           expected_digest=args.digest, max_turns=args.max_turns,
                                           quota_reset_override=args.quota_reset_override)

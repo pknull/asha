@@ -116,6 +116,20 @@ def process_live(pid, identity):
     return fields is not None and fields[0] not in {b"Z", b"X"}
 
 
+def sandboxed(env=None):
+    """True in a command that sandbox-runtime wraps, as pi-sandbox does for Pi's bash.
+
+    It has a private process table, so every process outside looks dead, and an
+    owner started there dies with the command.
+    """
+    return (os.environ if env is None else env).get("SANDBOX_RUNTIME") == "1"
+
+
+def owner_live(pid, identity):
+    """Whether a recorded owner must be treated as running: one nobody can see from here is."""
+    return bool(pid) and (sandboxed() or process_live(pid, identity))
+
+
 def anchor_for(state_dir, session):
     return {"kind": "managed-session-v1", "state_dir": str(state_dir),
             "session_id": session["session_id"], "generation": session["generation"],
@@ -355,7 +369,7 @@ class SessionStore:
             raise StoreError("owner process is absent")
         with self.db.transaction(write=True) as c:
             s = self._session(c, sid)
-            if s["owner_pid"] and process_live(s["owner_pid"], s["owner_identity"]):
+            if owner_live(s["owner_pid"], s["owner_identity"]):
                 if s["owner_pid"] == pid and s["owner_identity"] == identity:
                     return s
                 raise StoreError("managed session already has a live owner")
@@ -593,7 +607,7 @@ class SessionStore:
             if not s["stop_requested"]:
                 c.execute("UPDATE managed_sessions SET stop_requested=1 WHERE session_id=?", (sid,))
                 self._event(c, sid, "stop-requested", {})
-            if not s["owner_pid"] or not process_live(s["owner_pid"], s["owner_identity"]):
+            if not owner_live(s["owner_pid"], s["owner_identity"]):
                 if self._provider_live(c, sid):
                     raise StoreError("owner lost; provider cleanup is still pending; retry stop after its process group exits")
                 self._stopped(c, sid)
@@ -693,7 +707,7 @@ class SessionStore:
                 return False
             if s["state"] not in {"queued", "idle", "running", "waiting-input"} or s["stop_requested"]:
                 return False
-            if (s["owner_pid"] and process_live(s["owner_pid"], s["owner_identity"])) or s["owner_launch_after"] > time.time():
+            if owner_live(s["owner_pid"], s["owner_identity"]) or s["owner_launch_after"] > time.time():
                 return False
             if s["owner_launch_attempts"] >= 8:
                 c.execute("UPDATE managed_sessions SET state='failed' WHERE session_id=?", (sid,))

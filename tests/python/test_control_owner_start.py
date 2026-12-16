@@ -98,6 +98,55 @@ class OwnerStartFixture(unittest.TestCase):
 
 
 class OwnerStartTests(OwnerStartFixture):
+    def test_a_sandboxed_shell_neither_starts_nor_replaces_an_owner(self):
+        # Pi's sandboxed bash has its own process table, so a live owner looks
+        # dead there; claiming its session would mark the running turn uncertain.
+        from lib.control.session_hub import Hub
+        sid = self.structured()['session_id']
+        self.kill_owner(sid)
+        self.launches.clear()
+        sandboxed = dict(self.env, SANDBOX_RUNTIME='1')
+        for verb in (['list', '--json'], ['show', sid]):
+            code, _, err = self.cli(*verb, env=sandboxed)
+            self.assertEqual((code, err), (0, ''), verb)
+        self.assertEqual(self.owner_launches(), [])
+        self.hub = Hub(self.config, env=sandboxed, tmux=self.tmux)
+        from lib.control.store import StoreError
+        with self.assertRaisesRegex(StoreError, 'nothing was started. Launch a new one with --transport terminal'):
+            self.structured()
+        code, _, err = self.cli('create', '--cwd', str(self.project), '--prompt', 'x', env=sandboxed)
+        self.assertIn('nothing was started', err)
+        # A provider still running outside cannot be seen either, so a resume waits for an outside shell.
+        with self.assertRaisesRegex(StoreError, 'nothing was started'):
+            self.hub.resume(sid, prompt='Again', expected_digest='0' * 64)
+        code, _, err = self.cli('resume', sid, '--text', 'Again', '--digest', '0' * 64, env=sandboxed)
+        self.assertIn('nothing was started', err)
+        code, _, err = self.cli('owner', sid, env=sandboxed)
+        self.assertNotEqual(code, 0)
+        # A send is kept, and its warning must not invite a second launch.
+        warned = self.hub.send(sid, 'More', key='k1')['dispatch_warning']
+        self.assertIn('Do not launch it again', warned)
+        self.assertEqual(self.owner_launches(), [])
+        # Outside, only the lost owner comes back: the refused launch left nothing to run.
+        code, _, err = self.cli('list', '--json')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.owner_launches(), [sid])
+
+    def test_an_owner_a_sandboxed_shell_cannot_see_counts_as_running(self):
+        from lib.control.session_store import SessionStore
+        from lib.control.store import StoreError
+        sid = self.structured()['session_id']
+        with SessionStore(self.config) as sessions:
+            sessions.claim_turn(sid, sessions.claim_owner(sid)['generation'])
+            # What the private process table makes of a live owner.
+            with mock.patch('lib.control.session_store.verify_process', return_value=False), \
+                    mock.patch.dict(os.environ, SANDBOX_RUNTIME='1'):
+                with self.assertRaisesRegex(StoreError, 'already has a live owner'):
+                    sessions.claim_owner(sid, pid=os.getppid())
+                sessions.stop(sid)
+            row = sessions.get(sid)
+            self.assertEqual((row['state'], bool(row['stop_requested'])), ('running', True))
+
     def test_a_structured_launch_starts_its_owner_before_returning(self):
         caller = dict(self.env, TMUX='/tmp/t/default,1,0', TMUX_PANE='%3', ASHA_HUB_SESSION_ID=str(uuid.uuid4()),
                       ASHA_HUB_GENERATION='4', ASHA_ROOM_ID=str(uuid.uuid4()), ASHA_ROOM_INPUT_FENCE='fence',

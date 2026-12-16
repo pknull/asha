@@ -564,6 +564,10 @@ class Hub:
             require_default_session_directory(self.env, selected['root'])
         if transport == 'structured' and profile != 'worker':
             raise StoreError('Rooms use interactive terminal sessions')
+        if transport == 'structured':
+            from .sessions import refuse_pi_in_chair, require_unsandboxed
+            require_unsandboxed(self.env)
+            refuse_pi_in_chair(self.config, harness, selected['root'])
         unattended = harness == 'copilot' and profile == 'worker' and transport == 'terminal'
         if max_credits is not None and not unattended:
             raise StoreError('a credit cap applies only to an unattended Copilot worker')
@@ -1553,6 +1557,8 @@ class Hub:
             raise StoreError('a close is pending; let it finish, or force-close first')
         if row['transport'] == 'structured':
             from .session_store import SessionStore
+            from .sessions import require_unsandboxed
+            require_unsandboxed(self.env)
             if not self._has_structured_record(sid):
                 row = self._update(sid, lifecycle='starting', generation=row['generation'] + 1,
                                    helper_fn=_resumed, learning_ids=learning_ids, closure=None,
