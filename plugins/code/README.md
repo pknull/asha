@@ -15,6 +15,7 @@ guarded issue processing.
 | Implement a non-trivial change | `/code:orchestrate` | Routes the task through bounded specialist phases and preserves handoffs |
 | Process eligible GitHub issues unattended | `/code:issue-loop` | Isolated worktrees, mechanical test gates, cold review, draft PRs only |
 | Diagnose one difficult bug | Ask for the `debugger` agent | Direct specialist use is clearer than a full feature workflow |
+| Design or review an application UI across layouts and inputs | Include the [adaptive UI checklist](references/adaptive-ui-review.md) in the project brief | Traces task completion, recovery, accessibility and version compatibility with evidence |
 | Design or critique a game's menus and input flow | Ask for the `game-ux-designer` agent | Read-only recommendation checked against the project's own rule documents |
 | Review or design PostgreSQL work | Ask for the `postgres` skill | Loads database-specific guidance without starting an orchestration |
 | Read or act on GitHub with `gh` | Ask for the `github-cli` skill | Portable gh foundation: bounded reads, explicit writes, separately authorized merge and release |
@@ -136,6 +137,16 @@ Direct agents do not replace the command's coordination contract. For example,
 `/code:review` decides scope, applies multiple lenses, and validates the merged
 findings.
 
+### Opt into an adaptive UI review
+
+Link the [checklist](references/adaptive-ui-review.md) from a project's UI review
+brief, or name the file in a design or review request. Give the workflow access to
+the file from the Asha checkout, or keep a copy with the project's design docs.
+For example, ask your existing UI workflow to apply it to editing and saving a
+delivery note on desktop and mobile, with the project's component, theme and
+input rules. The [acceptance fixture](../../tests/fixtures/adaptive-ui-review/README.md)
+includes a runnable example and expected findings.
+
 ### Briefing `game-ux-designer`
 
 The agent carries method only; each game's rules stay in its project. Name them
@@ -144,7 +155,8 @@ in the request, or in a UX review brief that the project's instructions point to
 - the rule authority: an interface map (general rules, input bindings,
   supported inputs, one entry per screen), the spec that owns the screen in
   question, and the current implementation if one exists;
-- any skills to load, if present.
+- any skills or references to load, if present. Include the adaptive UI
+  checklist when the brief calls for it and include the game's input rules.
 
 It reads those first. With no rule documents it says so and works from stated
 assumptions. The project's specs win, it settles no mechanic, and where the
