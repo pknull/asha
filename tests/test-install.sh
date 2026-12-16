@@ -472,6 +472,19 @@ for turn_surface in \
     fail "RP scene logging contract is rendered: $turn_surface"
   fi
 done
+for orchestration_surface in \
+  "$SANDBOX/.claude/commands/code/orchestrate.md" \
+  "$SANDBOX/.codex/skills/code-orchestrate/SKILL.md" \
+  "$SANDBOX/.copilot/skills/code-orchestrate/SKILL.md" \
+  "$SANDBOX/.config/opencode/commands/code-orchestrate.md" \
+  "$SANDBOX/.pi/agent/prompts/code-orchestrate.md"; do
+  if grep -Fq 'acceptance_evidence.py" check' "$orchestration_surface" \
+      && grep -Fq 'Use the same checker for both review modes' "$orchestration_surface"; then
+    ok "orchestration acceptance gate is rendered: $orchestration_surface"
+  else
+    fail "orchestration acceptance gate is rendered: $orchestration_surface"
+  fi
+done
 for imported_path in \
   "$SANDBOX/.claude/skills/imported-demo" \
   "$SANDBOX/.codex/skills/imported-demo" \

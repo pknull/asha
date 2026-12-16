@@ -104,6 +104,11 @@ if [[ "$out" == *"RP gate and scene migration helpers are present"* ]]; then
 else
   fail "doctor checks the shared RP runtime"
 fi
+if [[ "$out" == *"code orchestration acceptance checker is present"* ]]; then
+  ok "doctor checks the shared code orchestration runtime"
+else
+  fail "doctor checks the shared code orchestration runtime"
+fi
 out="$(run --target copilot --fix 2>&1)"; rc=$?
 if [[ $rc -eq 0 && ! -e "$SANDBOX/.copilot/skills/test-ping" \
    && ! -e "$SANDBOX/.copilot/agents/test-test-echo.agent.md" ]]; then

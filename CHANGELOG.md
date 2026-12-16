@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — code 1.12.0
+
+- `code-orchestrate` carries stable acceptance criterion IDs from preflight
+  through implementation and final review. The same checker gates delegated
+  and inline reviews on current evidence for every criterion and a passing
+  quality review.
+
 ## Unreleased — session 3.12.4
 
 - The Control guide tells a Pi chair how to wait for a job without blocking: run

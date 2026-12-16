@@ -8,7 +8,8 @@ argument-hint: "[feature|bugfix|refactor|security|custom] <description>"
 
 Coordinate specialist phases for a non-trivial code change. Select the workflow
 from the task type, then add historical or review gates only when the change's
-risk warrants them. This command is self-contained across all harnesses.
+risk warrants them. Delegated and inline final reviews use the same acceptance
+checker.
 
 ## Usage
 
@@ -85,13 +86,27 @@ If the task lacks a concrete success condition, ask for that condition before
 starting. Do not turn a bounded implementation request into a requirements
 interview merely because several files are involved.
 
+Save the agreed acceptance criteria in `Work/code-orchestrate/<run-id>/criteria.json`
+as a JSON array of strings in brief order. Preserve the wording, including
+criteria agreed during clarification. Use the criteria already stated in a
+concrete brief without asking for confirmation again. Run the checker to
+assign IDs (`AC-1`, `AC-2`, …):
+
+```bash
+python3 "$ASHA_ROOT/plugins/code/tools/acceptance_evidence.py" criteria "$run_dir/criteria.json"
+```
+
+Use this ledger throughout the run. Keep existing IDs in place if the user
+adds a criterion. Record any user-approved scope correction explicitly.
+
 ### 2. Run phases
 
 For each sequential phase:
 
-1. Give the agent the task, repository constraints, owned paths, acceptance
-   criteria, verification commands, and the previous handoff path. A reviewer
-   also receives up to five input classes the implementation's tests do not exercise.
+1. Give the agent the task, repository constraints, owned paths, the acceptance
+   ledger with IDs and wording, verification commands, and the previous handoff
+   path. An inline phase uses the same inputs. A reviewer also receives up to
+   five input classes the implementation's tests do not exercise.
 2. Collect its result and branch on its returned status.
 3. Write the normalized handoff beneath
    `Work/code-orchestrate/<run-id>/` and pass the path to the next phase.
@@ -145,6 +160,11 @@ What was examined or changed.
 ### Findings
 Root cause, decisions, and evidence.
 
+### Acceptance results
+Criterion ID and wording, status, and evidence or next check. Implementation
+handoffs cite observations as provisional reviewer inputs. The final review
+handoff uses the normalized coverage results below.
+
 ### Files Modified
 Paths, or `None`.
 
@@ -161,17 +181,88 @@ not project documentation and not durable metrics.
 
 ### 5. Verification and report
 
-The implementing phase runs the narrow relevant checks. The final reviewer
-reads the actual diff and test output rather than trusting the handoff. Do not
-commit, push, merge, deploy, or perform destructive cleanup unless the user
-explicitly requested it.
+The implementing phase runs the narrow relevant checks. Do not commit, push,
+merge, deploy, or perform destructive cleanup unless the user explicitly
+requested it.
+
+Whenever a final review is required, add the following charge to the existing
+code-quality review. Use it for the delegated reviewer or perform it inline.
+
+1. Identify the candidate to review. Use the full revision for a clean
+   checkout and an identifier tied to actual contents for a working copy.
+   For example, snapshot the working-copy commit in jj or digest the base,
+   full diff and relevant untracked inputs in Git. Include the actual test
+   inputs if they live outside that state. Capture the state for each check
+   and resolve it again from live files before the final verdict. A branch
+   name or a bare “working copy” is insufficient.
+2. Read the actual diff, tests and output. For each ledger ID, return one row:
+   - `verified`: describe what was observed and name the evidence location
+     and the candidate it covers. A green suite covers only behavior its
+     assertions exercise.
+   - `failed`: describe how the observed behavior falls short and identify
+     the evidence location and candidate.
+   - `unverified`: describe the missing observation and the smallest check
+     that could resolve it.
+3. Save the proposed review as `review.json` in the run directory. The
+   top-level `candidate` is the state the quality review covers. `quality`
+   carries the existing verdict (`APPROVED`, `APPROVED WITH WARNINGS`, or
+   `BLOCKED`). Include a `blocker` string only for a concrete dependency
+   preventing further verification, naming the dependency and affected check.
+   If several reviewers share the final phase, consolidate their evidence into
+   one row per ID. Preserve quality findings and resolve disagreements against
+   the evidence. Mark a criterion `unverified` while its evidence is disputed.
+   The `results` array uses the fields below:
+
+```json
+{
+  "candidate": "<reviewed state>",
+  "quality": "APPROVED",
+  "results": [
+    {
+      "id": "AC-1",
+      "status": "verified",
+      "observation": "<what the check established>",
+      "evidence": "<specific check, output or source location>",
+      "candidate": "<state the evidence covers>"
+    },
+    {
+      "id": "AC-2",
+      "status": "unverified",
+      "observation": "<what still needs to be observed>",
+      "next_check": "<smallest direct check>"
+    }
+  ]
+}
+```
+
+4. Use the same checker for both review modes. Pass the live candidate
+   identifier from step 1, independent of the review's claims:
+
+```bash
+python3 "$ASHA_ROOT/plugins/code/tools/acceptance_evidence.py" check \
+  "$run_dir/criteria.json" "$run_dir/review.json" --candidate "$candidate"
+```
+
+Use the checker's verdict and normalized rows in the review handoff and final
+report. Fill in a specific next check for any default `unverified` row, keeping
+its status until there is evidence. Resolve malformed input with the reviewer
+or report `NEEDS WORK` with the missing coverage. If a concrete dependency
+prevents the check, report `BLOCKED` with that dependency and the unresolved
+criteria. Only a successful checker result can authorize `SHIP` when a final
+review is required. When the workflow omits final review, show the criterion
+IDs and any available phase observations and state that final review was omitted.
 
 Before changing code for a finding, the implementing phase checks it against
 the code: the cited lines exist, the claim holds here, and whatever the
 reviewer wants built out has callers (grep first). Fix confirmed findings one
 at a time, each with a test that failed first; answer a wrong one with evidence
 as a ruling. Never pre-judge a reviewer ("do not flag X", "at most Minor").
-The fix diff gets its own review pass before the report.
+The fix diff gets its own review pass before the report. Recheck each affected
+criterion. Carry forward a prior result only when the final reviewer inspects
+the delta and establishes that the behavior, assertions and relevant inputs
+still match. Cite the original evidence and explain why it applies to the new
+candidate. Leave an old candidate ID on any result whose applicability has not
+been established.
 <!-- Adapted from obra/superpowers receiving-code-review and subagent-driven-development (MIT). -->
 
 Return:
@@ -183,6 +274,7 @@ Phases: <resolved sequence>
 Phase results: <one line each>
 Files changed: <paths>
 Verification: <commands and results>
+Acceptance results: <one row per ID with wording, status, observation, and evidence plus candidate or next check>
 Review: <SHIP | NEEDS WORK | BLOCKED, with findings>
 Open questions: <items or None>
 Rulings: <every Ruling: line from the handoffs, in order, or None>

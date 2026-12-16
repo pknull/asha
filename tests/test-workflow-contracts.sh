@@ -34,6 +34,9 @@ for workflow in feature bugfix refactor security custom; do
 done
 assert_contains "risk routing can require historian" 'codebase-historian' "$CODE_COMMAND"
 assert_contains "risk routing can require reviewer" 'Append `reviewer`' "$CODE_COMMAND"
+assert_contains "orchestration runs the acceptance checker" 'acceptance_evidence.py' "$CODE_COMMAND"
+assert_contains "preflight creates the shared acceptance ledger" 'criteria.json' "$CODE_COMMAND"
+assert_contains "handoffs and report show acceptance coverage" 'Acceptance results' "$CODE_COMMAND"
 assert_absent "tier override removed" '--tier' "$CODE_COMMAND" "$REPO_ROOT/plugins/code/README.md"
 assert_absent "claimed-status metrics removed" 'claimed_status' "$CODE_COMMAND"
 assert_absent "harness model labels removed" 'Haiku' "$CODE_COMMAND"

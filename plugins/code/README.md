@@ -1,6 +1,6 @@
 # Code Plugin
 
-**Version**: 1.11.0
+**Version**: 1.12.0
 
 Development workflows for implementation, debugging, review, refactoring,
 verification, game UX design review, PostgreSQL work, technical diagrams, and
@@ -103,8 +103,11 @@ Examples:
 
 The orchestrator writes scratch handoffs under
 `Work/code-orchestrate/<run-id>/`. Architecture, lifecycle, public-interface,
-and cross-plugin changes receive prior-art and independent-review gates. It
-does not write telemetry or durable self-assessment records.
+and cross-plugin changes receive prior-art and independent-review gates. For
+each required final review, the report shows the agreed criteria with evidence
+on the candidate, a failure, or the next check to run. `SHIP` requires current
+evidence for every criterion and a passing quality review. Inline reviews use
+the same checker. Handoffs contain no telemetry or durable self-assessments.
 
 ### `/code:issue-loop [--dry-run]`
 

@@ -82,6 +82,15 @@ check_rp_helpers() {
   done
 }
 
+# Orchestration commands on all harnesses call this checker through ASHA_ROOT.
+check_code_helpers() {
+  local helper="$PLUGINS_DIR/code/tools/acceptance_evidence.py"
+  if [[ ! -f "$helper" || ! -r "$helper" ]]; then
+    info "code helper unavailable: tools/acceptance_evidence.py"
+    return 1
+  fi
+}
+
 ensure_dir() {
   local d="$1"
   if [[ ${DRY_RUN:-0} -eq 1 ]]; then
@@ -626,6 +635,8 @@ asha_install_main() {
       check_write_helpers || die "write plugin has incomplete bundled helpers"
     elif [[ "$plugin" == rp ]]; then
       check_rp_helpers || die "rp plugin has incomplete bundled helpers"
+    elif [[ "$plugin" == code ]]; then
+      check_code_helpers || die "code plugin has incomplete bundled helpers"
     fi
   done < <(selected_plugins)
 

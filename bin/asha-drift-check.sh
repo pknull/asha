@@ -596,6 +596,12 @@ else
   nope "rp plugin has incomplete bundled helpers"
 fi
 
+if check_code_helpers; then
+  pass "code orchestration acceptance checker is present"
+else
+  nope "code plugin has incomplete bundled helpers"
+fi
+
 check_search_index
 
 declare_pass_tool="$ASHA/plugins/session/tools/declare-pass.sh"

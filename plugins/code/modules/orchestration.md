@@ -5,7 +5,8 @@
 
 ## Core rules
 
-1. Start from a named workflow and concrete acceptance criteria.
+1. Start from a named workflow and concrete acceptance criteria. Preserve the
+   preflight criterion IDs and wording in each handoff.
 2. Resolve historical and review gates from the risk preflight embedded in the
    `code-orchestrate` command. Gates are based on risk, not task size alone.
 3. Give each writing agent explicit file ownership and verification commands.
@@ -55,7 +56,8 @@ pretending execution was concurrent.
 When both checks apply, separate them:
 
 1. **Spec compliance**: does the diff implement the requested behavior and
-   stay within scope?
+   stay within scope? Use the command's acceptance checker for final review,
+   including inline review.
 2. **Code quality and safety**: is that behavior correct, maintainable, and
    safe at its boundaries?
 
