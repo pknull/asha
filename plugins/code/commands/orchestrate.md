@@ -90,12 +90,17 @@ Save the agreed acceptance criteria in `Work/code-orchestrate/<run-id>/brief.jso
 as a JSON array of strings in brief order. Preserve the wording, including
 criteria agreed during clarification. Use the criteria already stated in a
 concrete brief without asking for confirmation again. Run the checker to
-assign IDs (`AC-1`, `AC-2`, …) and save the ledger once:
+assign IDs (`AC-1`, `AC-2`, …) and save the ledger once. A shell variable may
+not outlast its command, so set `run_dir` to that directory in the same shell
+as each block below that uses it:
 
 ```bash
 ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null || true)}"
 [[ -n "$ASHA_ROOT" ]] || { echo "ERROR: asha_root unresolved — run ./install.sh or launch via the asha wrapper" >&2; exit 1; }
-python3 "$ASHA_ROOT/plugins/code/tools/acceptance_evidence.py" criteria "$run_dir/brief.json" > "$run_dir/criteria.json"
+ledger="$run_dir/criteria.json"
+[[ ! -e "$ledger" ]] || { echo "ERROR: $ledger already exists; edit it in place or use a new run directory" >&2; exit 1; }
+python3 "$ASHA_ROOT/plugins/code/tools/acceptance_evidence.py" criteria "$run_dir/brief.json" > "$ledger.tmp" &&
+  mv "$ledger.tmp" "$ledger"
 ```
 
 Use the saved ID and wording pairs throughout the run. For user-approved
@@ -198,18 +203,19 @@ code-quality review. Use it for the delegated reviewer or perform it inline.
    tracking and ignore rules in effect. Include actual test inputs if they
    live outside the fingerprinted state.
 
-   For jj, run from the workspace root with `run_dir` set to the
-   workspace-relative `Work/code-orchestrate/<run-id>` path. Use the same
-   fingerprint before and after review:
+   For jj, run from the workspace root. The block prints the candidate ID and
+   refuses a `run_dir` outside the workspace. Use the same fingerprint before
+   and after review:
 
 ```bash
 set -euo pipefail
 review_path="$(jq -n --arg path "$run_dir/review.json" '$path')"
 candidate="$(
   { jj log -r @- --no-graph -T 'commit_id ++ "\n"' &&
-    jj --color never diff --git "~root-file:$review_path"; } |
+    jj --color never diff --git "~cwd-file:$review_path"; } |
     python3 -c 'import hashlib, sys; print("jj:" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 )"
+printf '%s\n' "$candidate"
 ```
 
    In Git, digest the full base revision, staged and unstaged diffs, and
@@ -258,7 +264,7 @@ candidate="$(
 }
 ```
 
-4. Use the same checker for both review modes. Pass the live candidate
+4. Use the same checker for both review modes. Set `candidate` to the live
    identifier from step 1, independent of the review's claims:
 
 ```bash

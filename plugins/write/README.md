@@ -1,6 +1,6 @@
 # Write Plugin
 
-**Version**: 1.16.0
+**Version**: 1.16.1
 
 Fiction-state initialization, drafting workflows, editorial review, style
 measurement, continuity verification, book and document export, and persuasive

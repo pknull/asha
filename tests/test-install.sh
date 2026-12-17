@@ -486,13 +486,13 @@ for turn_surface in \
     fail "RP scene logging contract is rendered: $turn_surface"
   fi
 done
-orchestration_run="$(mktemp -d "$SANDBOX/orchestration.XXXXXX")"
-printf '%s\n' '["The fixture loads."]' > "$orchestration_run/brief.json"
+orchestration_inputs="$(mktemp -d "$SANDBOX/orchestration.XXXXXX")"
+printf '%s\n' '["The fixture loads."]' > "$orchestration_inputs/brief.json"
 jq -n '{
   candidate: "fixture", quality: "APPROVED",
   results: [{id: "AC-1", criterion: "The fixture loads.", status: "verified", observation: "The fixture loaded.",
              evidence: "fixture.log", candidate: "fixture"}]
-}' > "$orchestration_run/review.json"
+}' > "$orchestration_inputs/review.json"
 
 run_orchestration_block() {
   awk -v gate="acceptance_evidence.py\" $2" '
@@ -512,6 +512,8 @@ for orchestration_surface in \
   "$SANDBOX/.copilot/skills/code-orchestrate/SKILL.md" \
   "$SANDBOX/.config/opencode/commands/code-orchestrate.md" \
   "$SANDBOX/.pi/agent/prompts/code-orchestrate.md"; do
+  orchestration_run="$(mktemp -d "$SANDBOX/orchestration.XXXXXX")"
+  cp "$orchestration_inputs"/*.json "$orchestration_run/"
   if grep -Fq 'Use the same checker for both review modes' "$orchestration_surface" \
       && run_orchestration_block "$orchestration_surface" criteria \
       && run_orchestration_block "$orchestration_surface" check \

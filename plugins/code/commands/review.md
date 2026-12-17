@@ -65,7 +65,11 @@ root so paths refer to that checkout.
   path for both the inventory and patch commands, and use
   `git -c core.splitIndex=false -c diff.autoRefreshIndex=true diff HEAD` with
   the options below. This lets Git discard stat-only changes while refreshing only
-  the temporary index. Remove the temporary directory on success or failure.
+  the temporary index. With a split index, any Git command that reads the index
+  also updates the timestamp of its `sharedindex.*` file. The contents stay the
+  same, so that is expected. On success or failure, `unlink` the copied index if it
+  exists, then `rmdir` the directory. The policy guard can refuse `rm -rf` on a
+  path held in a variable.
   Use `git ls-files --others --exclude-standard -z` for untracked paths. Read
   untracked regular files as additions. Report symlink targets without
   following them. For `--staged`, use `git diff --cached HEAD` and omit

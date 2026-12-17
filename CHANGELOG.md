@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — session 3.12.5, code 1.12.0, write 1.16.0
+## Unreleased — code 1.12.1, write 1.16.1
 
 - Pi commands now keep what you type after them. Pi fills an argument
   placeholder in a prompt but never adds the arguments itself, so every command
@@ -9,6 +9,24 @@
   a "Command arguments" section to each such prompt; with nothing typed it says
   "No arguments typed." Commands that already take arguments are unchanged, and
   so is every other harness. Reinstall Pi to pick it up.
+- `code-orchestrate` no longer empties or replaces an acceptance ledger: a
+  malformed brief leaves none behind, and a rerun over an existing one stops.
+  The fingerprint step prints the candidate ID so a later shell can pass it to
+  the check, and accepts `run_dir` with a leading `./` or as an absolute path.
+- `code:review --guide` cleans up its temporary index without `rm -rf`, which
+  the policy guard can refuse, and says that reading a split index updates the
+  timestamp of Git's shared index file.
+- `write-pdf-export` prints three things correctly that it could get wrong
+  without a warning: an image whose `sizes` gives a different width on the page
+  than in the browser window, an embedded `data:` font first used at the page
+  width, and a responsive picture in an open shadow root. It warns about an
+  embedded font that cannot be read there, and about a closed shadow root, whose
+  pictures it cannot check.
+- A long document no longer fails because its page previews took over 60 seconds.
+  The limit now grows by 2 seconds for each page.
+
+## Unreleased — session 3.12.5, code 1.12.0, write 1.16.0
+
 - The standard chair brief (not OpenCode's opt-in compact one) now says two
   things that lived only in one harness's memory: the chair closes a worker
   whose result is saved and read, and where chair Memory records the Keeper's

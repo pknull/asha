@@ -192,21 +192,41 @@ async function fulfill(chrome, event, source, documentUrl, html, warn) {
   });
 }
 
-async function preloadPictureCandidates() {
+async function prepareForPrintWidth() {
   const held = new Map();
-  for (const image of document.images) {
-    hold(image.srcset, image.crossOrigin);
+  const responsive = [];
+  for (const image of findImages(document)) {
+    hold(image, image.crossOrigin);
     if (!(image.parentElement instanceof HTMLPictureElement)) continue;
     for (const sibling of image.parentElement.children) {
       if (sibling === image) break;
-      if (sibling instanceof HTMLSourceElement) hold(sibling.srcset, image.crossOrigin);
+      if (sibling instanceof HTMLSourceElement) hold(sibling, image.crossOrigin);
     }
   }
   // Keep the decoded resources available when Chromium switches into pagination.
   globalThis.ashaPrintImages = [...held.values()];
   await Promise.all(ashaPrintImages.map(image => image.decode().catch(() => {})));
 
-  function hold(srcset, crossOrigin) {
+  // Chromium reports the print width to this listener inside the print itself.
+  // It does not apply sizes to that width alone; setting srcset makes it choose.
+  // Outside a print the two widths agree, also when the layout check resizes.
+  const atWindowWidth = () => matchMedia(`(width: ${innerWidth}px)`);
+  atWindowWidth().addEventListener('change', () => {
+    if (atWindowWidth().matches) return;
+    for (const element of responsive) element.srcset = element.srcset;
+    document.body.getBoundingClientRect();
+    globalThis.ashaPrintFonts = Array.from(document.fonts, ({ family, status }) => ({ family, status }));
+  });
+
+  // document.images leaves out shadow DOM. Closed roots stay out of reach.
+  function findImages(root) {
+    return [...root.querySelectorAll('*')].flatMap(element => element instanceof HTMLImageElement ? [element] :
+      element.shadowRoot ? findImages(element.shadowRoot) : []);
+  }
+
+  function hold(element, crossOrigin) {
+    const { srcset } = element;
+    if (srcset) responsive.push(element);
     // URLs run to HTML whitespace and may contain commas. A trailing comma
     // ends a descriptorless candidate. Otherwise skip to the next comma
     // outside descriptor parentheses. Let Chromium validate each candidate.
@@ -241,7 +261,8 @@ async function inspectPage(widthPt, heightPt) {
   for (const image of document.images) image.loading = 'eager';
   await Promise.all([...document.images].filter(image => image.currentSrc || image.src || image.srcset).map(async image => {
     try {
-      await image.decode();
+      // A resize can switch the source, which rejects a decode already under way.
+      await image.decode().catch(() => image.decode());
     } catch {
       if (getComputedStyle(image).display !== 'none') {
         add('image_load', `${label(image)} could not decode ${image.currentSrc || image.src || image.srcset}`);
@@ -368,6 +389,7 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
     await chrome.send('Emulation.setEmulatedMedia', { media: 'print' });
     await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: `
       globalThis.ashaPrintViolations = [];
+      globalThis.ashaPrintFonts = [];
       document.addEventListener('securitypolicyviolation', event => {
         if (event.blockedURI && event.blockedURI !== 'inline') {
           ashaPrintViolations.push(event.blockedURI);
@@ -423,7 +445,7 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
     // Wait for lazy images and layout-selected fonts before the authored print.
     const initial = await chrome.evaluate(`(${inspectPage})(Infinity, Infinity)`);
     for (const { code, detail } of initial.filter(w => w.code.endsWith('_load'))) warn(code, detail);
-    await chrome.evaluate(`(${preloadPictureCandidates})()`);
+    await chrome.evaluate(`(${prepareForPrintWidth})()`);
     await printWithAssets();
     let pages = pageSizes(pdfinfo, pdf);
     if (paper || orientation) {
@@ -460,18 +482,24 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
 
     async function printWithAssets() {
       // Actual pagination can activate media rules that the continuous print
-      // DOM never uses. Retry for new requests and for first deliveries of
-      // assets that an earlier pass requested without receiving.
+      // DOM never uses. Retry for new requests, for first deliveries of assets
+      // that an earlier pass requested without receiving, and for fonts that
+      // were still loading in the print. Embedded fonts make no request.
       let knownAssets;
       let readyAssets;
+      let fonts;
       do {
         knownAssets = localAssets.size;
         readyAssets = deliveredAssets;
         await print(chrome, pdf);
         await settleRequests();
-        await chrome.evaluate('document.fonts.ready.then(() => undefined)');
+        fonts = await chrome.evaluate('ashaPrintFonts');
         await settleRequests();
-      } while (localAssets.size !== knownAssets || deliveredAssets !== readyAssets);
+      } while (localAssets.size !== knownAssets || deliveredAssets !== readyAssets ||
+        fonts.some(({ status }) => status === 'loading'));
+      for (const { family, status } of fonts) {
+        if (status === 'error') warn('font_load', `Could not load ${family}`);
+      }
     }
 
     async function inspectLayout(width, height) {
@@ -514,13 +542,17 @@ async function exportPdf(source, options) {
     const html = markdown ? '<!doctype html><html><head><meta charset="utf-8"><style>' + MARKDOWN_STYLE +
       '</style></head><body>' + run(pandoc, ['--from=gfm', '--to=html5', '--no-highlight'], { input, cwd: stage }) +
       '</body></html>' : input;
+    if (/<template\b[^>]*\bshadowrootmode\s*=\s*["']?closed/i.test(html)) {
+      warn('closed_shadow_root', 'Responsive pictures in a closed shadow root may print the wrong image. Use an open root.');
+    }
     const pdf = join(stage, 'result.pdf');
     const pages = await render({ ...options, browser, source, html, pdf, pdfinfo, warn });
     if (expected !== undefined && pages.length !== Number(expected)) {
       throw new ExportError('page_count_mismatch', `Expected ${expected} pages, printed ${pages.length}`);
     }
     const first = join(stage, 'preview');
-    run(preview, ['-r', '144', '-png', pdf, first]);
+    // Writing the PNGs takes far longer than the print, in step with the page count.
+    run(preview, ['-r', '144', '-png', pdf, first], { timeout: TIMEOUT + pages.length * 2000 });
     const digits = Math.max(3, String(pages.length).length);
     previews = await mkdtemp(`${output}.previews-`);
     for (let page = 1; page <= pages.length; page++) {
