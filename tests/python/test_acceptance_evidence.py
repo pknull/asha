@@ -1,7 +1,9 @@
 """Exercise the coverage decision through the command shared by all harnesses."""
 
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -9,6 +11,7 @@ import pytest
 
 
 TOOL = Path(__file__).resolve().parents[2] / "plugins/code/tools/acceptance_evidence.py"
+COMMAND = TOOL.parents[1] / "commands/orchestrate.md"
 CRITERIA = [
     "  New saves round-trip without losing progress.",
     "Load an old save.\nKeep its progress.",
@@ -28,9 +31,11 @@ def run_tool(*args):
 
 @pytest.fixture
 def criteria_file(tmp_path):
-    path = tmp_path / "criteria.json"
-    path.write_text(json.dumps(CRITERIA), encoding="utf-8")
-    return path
+    brief = tmp_path / "brief.json"
+    brief.write_text(json.dumps(CRITERIA), encoding="utf-8")
+    ledger = tmp_path / "criteria.json"
+    ledger.write_text(json.dumps(run_tool("criteria", brief)), encoding="utf-8")
+    return ledger
 
 
 def check(criteria_file, rows, *, quality="APPROVED", blocker=None, candidate=CANDIDATE):
@@ -47,6 +52,7 @@ def verified(criterion_id, **changes):
     }[criterion_id]
     return {
         "id": criterion_id,
+        "criterion": CRITERIA[int(criterion_id.removeprefix("AC-")) - 1],
         "status": "verified",
         "observation": observation,
         "evidence": f"tests.log#{criterion_id}",
@@ -56,7 +62,7 @@ def verified(criterion_id, **changes):
 
 
 def test_lists_criteria_in_original_order_and_wording(criteria_file):
-    assert run_tool("criteria", criteria_file) == [
+    assert json.loads(criteria_file.read_text()) == [
         {"id": f"AC-{number}", "criterion": criterion}
         for number, criterion in enumerate(CRITERIA, 1)
     ]
@@ -68,6 +74,7 @@ def test_green_suite_reports_unexercised_old_save_check(criteria_file):
         verified("AC-1"),
         {
             "id": "AC-2",
+            "criterion": CRITERIA[1],
             "status": "unverified",
             "observation": "The passing suite only creates new saves.",
             "next_check": next_check,
@@ -94,6 +101,115 @@ def test_missing_or_unsupported_evidence_withholds_ship(criteria_file, old_save)
     assert [row["status"] for row in result["results"]] == ["verified", "unverified"]
     assert result["results"][1]["id"] == "AC-2"
     assert result["results"][1]["next_check"]
+
+
+@pytest.mark.parametrize(("extra", "criterion_id", "reason"), [
+    ({"status": "verified"}, None, "Missing criterion ID."),
+    ({"id": " "}, None, "Missing criterion ID."),
+    ({"id": "AC-9"}, "AC-9", "Unknown criterion ID."),
+    (None, None, "Missing criterion ID."),
+])
+def test_unmatched_rows_withhold_ship_even_with_complete_coverage(
+    criteria_file, extra, criterion_id, reason,
+):
+    result = check(criteria_file, [verified("AC-1"), verified("AC-2"), extra])
+    assert [row["status"] for row in result["results"]] == ["verified", "verified"]
+    assert result["verdict"] == "NEEDS WORK"
+    assert result["unmatched"] == [{"row": 3, "id": criterion_id, "reason": reason}]
+
+
+def test_removing_or_reordering_criteria_keeps_evidence_on_its_original_id(criteria_file):
+    ledger = json.loads(criteria_file.read_text())
+    rows = [verified("AC-1"), verified("AC-2")]
+    assert check(criteria_file, rows)["verdict"] == "SHIP"
+
+    criteria_file.write_text(json.dumps(ledger[1:]), encoding="utf-8")
+    reduced = check(criteria_file, rows)
+    assert reduced["verdict"] == "NEEDS WORK"
+    assert reduced["unmatched"] == [{"row": 1, "id": "AC-1", "reason": "Unknown criterion ID."}]
+    assert reduced["results"] == [{**ledger[1], **rows[1]}]
+
+    criteria_file.write_text(json.dumps(ledger[::-1]), encoding="utf-8")
+    reordered = check(criteria_file, rows)
+    assert reordered["verdict"] == "SHIP"
+    assert reordered["unmatched"] == []
+    assert reordered["results"] == [{**ledger[1], **rows[1]}, {**ledger[0], **rows[0]}]
+
+
+@pytest.mark.parametrize("edited_brief", [CRITERIA[1:], CRITERIA[::-1]])
+def test_rebuilding_a_ledger_cannot_reassign_evidence_by_position(criteria_file, edited_brief):
+    brief = criteria_file.with_name("brief.json")
+    brief.write_text(json.dumps(edited_brief), encoding="utf-8")
+    criteria_file.write_text(json.dumps(run_tool("criteria", brief)), encoding="utf-8")
+    result = check(criteria_file, [verified("AC-1"), verified("AC-2")])
+    assert result["verdict"] == "NEEDS WORK"
+    assert all(row["status"] == "unverified" and "wording" in row["observation"]
+               for row in result["results"])
+
+
+@pytest.mark.skipif(not all(map(shutil.which, ("jj", "jq"))), reason="jj and jq are required")
+def test_jj_candidate_excludes_only_its_review_file(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_dir = "Work/code-orchestrate/fixture"
+    review = repo / run_dir / "review.json"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "run_dir": run_dir,
+        "JJ_CONFIG": str(home / "jj.toml"),
+    }
+    (home / "jj.toml").write_text(
+        '[user]\nname = "Fixture"\nemail = "fixture@example.invalid"\n',
+        encoding="utf-8",
+    )
+
+    def run(*args):
+        return subprocess.run(args, cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+    candidate_block = next(
+        block.split("```", 1)[0]
+        for block in COMMAND.read_text().split("```bash\n")[1:]
+        if block.startswith("set -euo pipefail\n")
+    )
+
+    def candidate():
+        return run("bash", "-c", candidate_block + 'printf "%s\\n" "$candidate"')
+
+    run("jj", "git", "init")
+    source = repo / "source.bin"
+    source.write_bytes(b"\0base")
+    run("jj", "commit", "-m", "Initial source")
+    source.write_bytes(b"\0candidate")
+    review.parent.mkdir(parents=True)
+    brief = review.with_name("brief.json")
+    brief.write_text(json.dumps(CRITERIA), encoding="utf-8")
+    ledger = review.with_name("criteria.json")
+    ledger.write_text(json.dumps(run_tool("criteria", brief)), encoding="utf-8")
+    reviewed = candidate()
+
+    rows = [verified(criterion_id, candidate=reviewed) for criterion_id in ("AC-1", "AC-2")]
+    review.write_text(json.dumps({
+        "candidate": reviewed, "quality": "APPROVED", "results": rows,
+    }), encoding="utf-8")
+    current = candidate()
+    assert run("jj", "file", "list", str(review.relative_to(repo))) == str(review.relative_to(repo))
+    assert current == reviewed
+    assert run_tool("check", ledger, review, "--candidate", current)["verdict"] == "SHIP"
+
+    review.write_text(review.read_text() + "\n", encoding="utf-8")
+    assert candidate() == reviewed
+    unrelated = repo / "Work/unrelated.txt"
+    unrelated.write_text("untracked input", encoding="utf-8")
+    assert candidate() != reviewed
+    unrelated.unlink()
+    assert candidate() == reviewed
+    source.write_bytes(b"\0changed")
+    current = candidate()
+    assert current != reviewed
+    assert run_tool("check", ledger, review, "--candidate", current)["verdict"] == "NEEDS WORK"
 
 
 def test_fix_requires_current_evidence_for_affected_criterion(criteria_file):

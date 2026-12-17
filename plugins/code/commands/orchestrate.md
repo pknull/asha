@@ -86,18 +86,22 @@ If the task lacks a concrete success condition, ask for that condition before
 starting. Do not turn a bounded implementation request into a requirements
 interview merely because several files are involved.
 
-Save the agreed acceptance criteria in `Work/code-orchestrate/<run-id>/criteria.json`
+Save the agreed acceptance criteria in `Work/code-orchestrate/<run-id>/brief.json`
 as a JSON array of strings in brief order. Preserve the wording, including
 criteria agreed during clarification. Use the criteria already stated in a
 concrete brief without asking for confirmation again. Run the checker to
-assign IDs (`AC-1`, `AC-2`, …):
+assign IDs (`AC-1`, `AC-2`, …) and save the ledger once:
 
 ```bash
-python3 "$ASHA_ROOT/plugins/code/tools/acceptance_evidence.py" criteria "$run_dir/criteria.json"
+ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null || true)}"
+[[ -n "$ASHA_ROOT" ]] || { echo "ERROR: asha_root unresolved — run ./install.sh or launch via the asha wrapper" >&2; exit 1; }
+python3 "$ASHA_ROOT/plugins/code/tools/acceptance_evidence.py" criteria "$run_dir/brief.json" > "$run_dir/criteria.json"
 ```
 
-Use this ledger throughout the run. Keep existing IDs in place if the user
-adds a criterion. Record any user-approved scope correction explicitly.
+Use the saved ID and wording pairs throughout the run. For user-approved
+scope changes, edit the ledger in place and record the change. Keep IDs on
+unchanged criteria and use a fresh, unused ID for each addition or
+replacement.
 
 ### 2. Run phases
 
@@ -188,14 +192,31 @@ requested it.
 Whenever a final review is required, add the following charge to the existing
 code-quality review. Use it for the delegated reviewer or perform it inline.
 
-1. Identify the candidate to review. Use the full revision for a clean
-   checkout and an identifier tied to actual contents for a working copy.
-   For example, snapshot the working-copy commit in jj or digest the base,
-   full diff and relevant untracked inputs in Git. Include the actual test
-   inputs if they live outside that state. Capture the state for each check
-   and resolve it again from live files before the final verdict. A branch
+1. Identify the candidate to review. Capture the state for each check and
+   resolve it again from live files before the final verdict. Exclude only
+   this run's generated `review.json` from the candidate fingerprint. Keep
+   tracking and ignore rules in effect. Include actual test inputs if they
+   live outside the fingerprinted state.
+
+   For jj, run from the workspace root with `run_dir` set to the
+   workspace-relative `Work/code-orchestrate/<run-id>` path. Use the same
+   fingerprint before and after review:
+
+```bash
+set -euo pipefail
+review_path="$(jq -n --arg path "$run_dir/review.json" '$path')"
+candidate="$(
+  { jj log -r @- --no-graph -T 'commit_id ++ "\n"' &&
+    jj --color never diff --git "~root-file:$review_path"; } |
+    python3 -c 'import hashlib, sys; print("jj:" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+)"
+```
+
+   In Git, digest the full base revision, staged and unstaged diffs, and
+   untracked candidate inputs using the same review-file exclusion. A branch
    name or a bare “working copy” is insufficient.
-2. Read the actual diff, tests and output. For each ledger ID, return one row:
+2. Read the actual diff, tests and output. For each ledger ID, return one row
+   with the exact criterion wording:
    - `verified`: describe what was observed and name the evidence location
      and the candidate it covers. A green suite covers only behavior its
      assertions exercise.
@@ -220,6 +241,7 @@ code-quality review. Use it for the delegated reviewer or perform it inline.
   "results": [
     {
       "id": "AC-1",
+      "criterion": "<exact wording from the ledger>",
       "status": "verified",
       "observation": "<what the check established>",
       "evidence": "<specific check, output or source location>",
@@ -227,6 +249,7 @@ code-quality review. Use it for the delegated reviewer or perform it inline.
     },
     {
       "id": "AC-2",
+      "criterion": "<exact wording from the ledger>",
       "status": "unverified",
       "observation": "<what still needs to be observed>",
       "next_check": "<smallest direct check>"
@@ -239,14 +262,17 @@ code-quality review. Use it for the delegated reviewer or perform it inline.
    identifier from step 1, independent of the review's claims:
 
 ```bash
+ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null || true)}"
+[[ -n "$ASHA_ROOT" ]] || { echo "ERROR: asha_root unresolved — run ./install.sh or launch via the asha wrapper" >&2; exit 1; }
 python3 "$ASHA_ROOT/plugins/code/tools/acceptance_evidence.py" check \
   "$run_dir/criteria.json" "$run_dir/review.json" --candidate "$candidate"
 ```
 
-Use the checker's verdict and normalized rows in the review handoff and final
-report. Fill in a specific next check for any default `unverified` row, keeping
-its status until there is evidence. Resolve malformed input with the reviewer
-or report `NEEDS WORK` with the missing coverage. If a concrete dependency
+Use the checker's verdict, normalized rows, and any unmatched review rows in
+the review handoff and final report. Fill in a specific next check for each
+default `unverified` row, keeping its status until there is evidence.
+Resolve malformed input with the reviewer or report `NEEDS WORK` with the
+missing coverage. If a concrete dependency
 prevents the check, report `BLOCKED` with that dependency and the unresolved
 criteria. Only a successful checker result can authorize `SHIP` when a final
 review is required. When the workflow omits final review, show the criterion

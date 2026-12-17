@@ -25,6 +25,18 @@ def criteria(path):
     ]
 
 
+def read_ledger(path):
+    ledger = read_json(path)
+    if not isinstance(ledger, list) or not ledger or not all(
+        isinstance(item, dict) and has_text(item.get("id")) and has_text(item.get("criterion"))
+        for item in ledger
+    ):
+        raise ValueError("criteria ledger must be a nonempty JSON array of records with IDs and wording")
+    if len({item["id"] for item in ledger}) != len(ledger):
+        raise ValueError("criteria ledger must use unique IDs")
+    return ledger
+
+
 def normalize(criterion, matches, candidate):
     next_check = "Run a direct check of this criterion and record its result on the current candidate."
     if len(matches) == 1:
@@ -33,9 +45,12 @@ def normalize(criterion, matches, candidate):
         observation = row.get("observation")
         evidence = row.get("evidence")
         reviewed_candidate = row.get("candidate")
-        if has_text(row.get("next_check")):
+        same_criterion = row.get("criterion") == criterion["criterion"]
+        if same_criterion and has_text(row.get("next_check")):
             next_check = row["next_check"]
-        if status == "unverified" and has_text(observation):
+        if not same_criterion:
+            missing = "The review does not match the wording saved for this criterion ID."
+        elif status == "unverified" and has_text(observation):
             missing = observation
         elif status not in ("verified", "failed", "unverified"):
             missing = "The reviewer returned an invalid criterion status."
@@ -69,10 +84,17 @@ def check(ledger, review, candidate):
     if not isinstance(rows, list):
         raise ValueError("review results must be a JSON array")
 
+    criterion_ids = {item["id"] for item in ledger}
     by_id = defaultdict(list)
-    for row in rows:
-        if isinstance(row, dict) and has_text(row.get("id")):
-            by_id[row["id"]].append(row)
+    unmatched = []
+    for position, row in enumerate(rows, 1):
+        criterion_id = row.get("id") if isinstance(row, dict) else None
+        if not has_text(criterion_id):
+            unmatched.append({"row": position, "id": None, "reason": "Missing criterion ID."})
+        elif criterion_id not in criterion_ids:
+            unmatched.append({"row": position, "id": criterion_id, "reason": "Unknown criterion ID."})
+        else:
+            by_id[criterion_id].append(row)
     results = [normalize(item, by_id[item["id"]], candidate) for item in ledger]
 
     current_review = review.get("candidate") == candidate
@@ -80,7 +102,7 @@ def check(ledger, review, candidate):
     blocker = review.get("blocker") if current_review else None
     if has_text(blocker):
         verdict = "BLOCKED"
-    elif quality in ("APPROVED", "APPROVED WITH WARNINGS") and all(
+    elif not unmatched and quality in ("APPROVED", "APPROVED WITH WARNINGS") and all(
         row["status"] == "verified" for row in results
     ):
         verdict = "SHIP"
@@ -93,6 +115,7 @@ def check(ledger, review, candidate):
         "blocker": blocker if has_text(blocker) else None,
         "verdict": verdict,
         "results": results,
+        "unmatched": unmatched,
     }
 
 
@@ -108,12 +131,13 @@ def main():
     args = parser.parse_args()
 
     try:
-        ledger = criteria(args.criteria)
         if args.command == "check":
-            ledger = check(ledger, read_json(args.review), args.candidate)
+            result = check(read_ledger(args.criteria), read_json(args.review), args.candidate)
+        else:
+            result = criteria(args.criteria)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    print(json.dumps(ledger, indent=2))
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

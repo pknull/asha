@@ -472,17 +472,39 @@ for turn_surface in \
     fail "RP scene logging contract is rendered: $turn_surface"
   fi
 done
+orchestration_run="$(mktemp -d "$SANDBOX/orchestration.XXXXXX")"
+printf '%s\n' '["The fixture loads."]' > "$orchestration_run/brief.json"
+jq -n '{
+  candidate: "fixture", quality: "APPROVED",
+  results: [{id: "AC-1", criterion: "The fixture loads.", status: "verified", observation: "The fixture loaded.",
+             evidence: "fixture.log", candidate: "fixture"}]
+}' > "$orchestration_run/review.json"
+
+run_orchestration_block() {
+  awk -v gate="acceptance_evidence.py\" $2" '
+    /^```bash$/ { in_block = 1; block = ""; next }
+    /^```$/ && in_block {
+      if (index(block, gate)) { print block; found = 1 }
+      in_block = 0
+    }
+    in_block { block = block $0 "\n" }
+    END { if (!found) exit 1 }
+  ' "$1" | env -i PATH="$PATH" HOME="$SANDBOX" run_dir="$orchestration_run" candidate=fixture bash -e
+}
+
 for orchestration_surface in \
   "$SANDBOX/.claude/commands/code/orchestrate.md" \
   "$SANDBOX/.codex/skills/code-orchestrate/SKILL.md" \
   "$SANDBOX/.copilot/skills/code-orchestrate/SKILL.md" \
   "$SANDBOX/.config/opencode/commands/code-orchestrate.md" \
   "$SANDBOX/.pi/agent/prompts/code-orchestrate.md"; do
-  if grep -Fq 'acceptance_evidence.py" check' "$orchestration_surface" \
-      && grep -Fq 'Use the same checker for both review modes' "$orchestration_surface"; then
-    ok "orchestration acceptance gate is rendered: $orchestration_surface"
+  if grep -Fq 'Use the same checker for both review modes' "$orchestration_surface" \
+      && run_orchestration_block "$orchestration_surface" criteria \
+      && run_orchestration_block "$orchestration_surface" check \
+        | jq -e '.verdict == "SHIP" and .results[0].criterion == "The fixture loads."' >/dev/null; then
+    ok "plain launch runs the rendered orchestration acceptance gate: $orchestration_surface"
   else
-    fail "orchestration acceptance gate is rendered: $orchestration_surface"
+    fail "plain launch runs the rendered orchestration acceptance gate: $orchestration_surface"
   fi
 done
 for imported_path in \
