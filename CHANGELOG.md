@@ -6,6 +6,14 @@
   through implementation and final review. The same checker gates delegated
   and inline reviews on current evidence for every criterion and a passing
   quality review.
+- `code:verify` and `code:review` take `--audit TARGET` to check which regressions
+  a named test, fix or bounded diff actually catches. The audit uses the
+  project's runner in isolation and reports the evidence and gaps.
+- `code:review --guide` writes a human reading guide for a large or mixed diff:
+  the scope, risk questions with hunk references, the tests tied to each
+  behavior, and what to skim. It reads only and gives no verdict.
+- New opt-in checklist for reviewing adaptive UI behavior:
+  `plugins/code/references/adaptive-ui-review.md`.
 
 ## Unreleased — session 3.12.4
 

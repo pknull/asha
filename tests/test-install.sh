@@ -316,6 +316,20 @@ fi
 [[ -f "$SANDBOX/.config/opencode/commands/session-save.md" ]] \
   && ok "OpenCode rendered commands are non-empty" \
   || fail "OpenCode rendered commands are non-empty"
+for review_workflow in \
+  "$SANDBOX/.claude/commands/code/review.md" \
+  "$SANDBOX/.codex/skills/code-review/SKILL.md" \
+  "$SANDBOX/.copilot/skills/code-review/SKILL.md" \
+  "$SANDBOX/.config/opencode/commands/code-review.md" \
+  "$SANDBOX/.pi/agent/prompts/code-review.md"; do
+  if grep -Fq -- '$ARGUMENTS' "$review_workflow" \
+      && grep -Fq -- '--guide --branch' "$review_workflow" \
+      && grep -Fq -- 'return before Step 1' "$review_workflow"; then
+    ok "read-only review guide renders in $review_workflow"
+  else
+    fail "read-only review guide missing or disconnected in $review_workflow"
+  fi
+done
 for save_workflow in \
   "$SANDBOX/.claude/commands/session/save.md" \
   "$SANDBOX/.codex/skills/session-save/SKILL.md" \

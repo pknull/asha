@@ -209,9 +209,10 @@
     {
       "id": "code-verify-command",
       "class": "adapter-required",
-      "summary": "The /code:verify command wrapper around verify-tool.",
+      "summary": "The /code:verify command wrapper and opt-in regression test audit guidance.",
       "files": [
-        "plugins/code/commands/verify.md"
+        "plugins/code/commands/verify.md",
+        "plugins/code/modules/regression-audit.md"
       ],
       "license": "MIT",
       "license_files": [
@@ -222,7 +223,7 @@
       "network": [],
       "entry": "plugins/code/commands/verify.md (Claude command; runs $ASHA_ROOT/plugins/code/tools/verify.py)",
       "adapter": "Claude command frontmatter (allowed-tools, $ARGUMENTS). It resolves ASHA_ROOT from the environment or ~/.asha/config.json; set ASHA_ROOT to the export root so the path resolves to the exported verify-tool. Other clients need Asha's command-to-skill rendering or a hand translation; the Copilot build rewrites the path to a relative one.",
-      "client_behavior": "Inside Asha: a native command on Claude Code and OpenCode and a rendered skill on Codex and Copilot CLI.",
+      "client_behavior": "Inside Asha: a native command on Claude Code and OpenCode, a rendered skill on Codex and Copilot CLI, and a prompt template on Pi.",
       "approvals": [
         "Inherits verify-tool's: verification executes the target project's toolchain and tests."
       ],

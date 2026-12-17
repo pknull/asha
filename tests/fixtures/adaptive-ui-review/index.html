@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delivery note</title>
+  <style>
+    body {
+      max-width: 40rem;
+      margin: 2rem auto;
+      padding-inline: 1rem;
+      color: #20262c;
+      background: #fff;
+      font: 1rem / 1.5 system-ui, sans-serif;
+    }
+
+    label, textarea {
+      display: block;
+    }
+
+    textarea {
+      box-sizing: border-box;
+      width: 100%;
+      margin-block: 0.25rem 1rem;
+      font: inherit;
+    }
+
+    button {
+      padding: 0.5em 1em;
+      font: inherit;
+    }
+
+    :focus-visible {
+      outline: 3px solid #215ba6;
+      outline-offset: 3px;
+    }
+
+    .saved-status {
+      animation: appear 250ms ease-out;
+    }
+
+    @keyframes appear {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    @media (max-width: 480px) {
+      #save-note {
+        display: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .saved-status {
+        animation: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Delivery note</h1>
+    <label for="note">Note for the driver</label>
+    <textarea id="note" rows="3">Leave at the side door.</textarea>
+    <button id="save-note" type="button">Save note</button>
+    <p id="save-status" role="status"></p>
+  </main>
+
+  <script>
+    const note = document.querySelector('#note');
+    const saveButton = document.querySelector('#save-note');
+    const status = document.querySelector('#save-status');
+    let saveCount = 0;
+
+    note.addEventListener('input', () => {
+      status.textContent = '';
+      status.classList.remove('saved-status');
+    });
+
+    // Simulate confirmation without storing or sending data.
+    saveButton.addEventListener('click', () => {
+      saveCount += 1;
+      status.textContent = saveCount === 1
+        ? 'Note saved.'
+        : `Note saved. Saves this session: ${saveCount}.`;
+      status.classList.add('saved-status');
+    });
+  </script>
+</body>
+</html>

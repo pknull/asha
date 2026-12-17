@@ -91,6 +91,12 @@ check_code_helpers() {
   fi
 }
 
+# Both code audit entry points load this guide from the source tree.
+check_code_audit_guide() {
+  local guide="$PLUGINS_DIR/code/modules/regression-audit.md"
+  [[ -f "$guide" && -r "$guide" ]]
+}
+
 ensure_dir() {
   local d="$1"
   if [[ ${DRY_RUN:-0} -eq 1 ]]; then
@@ -631,12 +637,13 @@ asha_install_main() {
 
   local plugin
   while IFS= read -r plugin; do
-    if [[ "$plugin" == write ]]; then
+    if [[ "$plugin" == code ]]; then
+      check_code_helpers || die "code plugin has incomplete bundled helpers"
+      check_code_audit_guide || die "code plugin is missing a readable regression audit guide"
+    elif [[ "$plugin" == write ]]; then
       check_write_helpers || die "write plugin has incomplete bundled helpers"
     elif [[ "$plugin" == rp ]]; then
       check_rp_helpers || die "rp plugin has incomplete bundled helpers"
-    elif [[ "$plugin" == code ]]; then
-      check_code_helpers || die "code plugin has incomplete bundled helpers"
     fi
   done < <(selected_plugins)
 

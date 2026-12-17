@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Render every agent through every harness adapter in disposable homes.
+# Render agent and regression audit workflows in disposable harness homes.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,6 +25,8 @@ if ! env -i \
     CODEX_HOME="$WORK/codex" \
     COPILOT_HOME="$WORK/copilot" \
     ASHA_OPENCODE_HOME="$WORK/opencode" \
+    PI_CODING_AGENT_DIR="$WORK/pi" \
+    ASHA_PI_CMD="$WORK/no-pi" \
     bash "$REPO_ROOT/install.sh" --target all --only code,panel,rp,session,test,write \
     >"$INSTALL_LOG" 2>&1; then
   cat "$INSTALL_LOG" >&2
@@ -191,4 +193,19 @@ if find "$WORK"/{codex,copilot,opencode}/agents -maxdepth 1 -type f -name '*:*' 
   exit 1
 fi
 
+for command in verify review; do
+  for artifact in \
+    "$WORK/claude/commands/code/$command.md" \
+    "$WORK/codex/skills/code-$command/SKILL.md" \
+    "$WORK/copilot/skills/code-$command/SKILL.md" \
+    "$WORK/opencode/commands/code-$command.md" \
+    "$WORK/pi/prompts/code-$command.md"; do
+    if ! grep -Fq -- '--audit TARGET' "$artifact" \
+       || ! grep -Fq '$ASHA_ROOT/plugins/code/modules/regression-audit.md' "$artifact"; then
+      echo "missing regression audit entry point or guide reference in $artifact" >&2
+      exit 1
+    fi
+  done
+done
+echo "regression audit entry points rendered for all five harnesses"
 echo "test-agent-render: PASS"

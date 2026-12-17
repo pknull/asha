@@ -208,6 +208,8 @@ class ExportTests(Workspace):
         requested = {c["id"]: c["requested"] for c in provenance["components"]}
         self.assertEqual({"code-verify-command": True, "verify-tool": False}, requested)
         self.assertTrue((out / "plugins/code/tools/verify.py").is_file())
+        guide = "plugins/code/modules/regression-audit.md"
+        self.assertEqual((ROOT / guide).read_bytes(), (out / guide).read_bytes())
 
     def test_debugger_export_keeps_its_attribution(self):
         result, out = self.export(self.source(), "debugger-guidance")

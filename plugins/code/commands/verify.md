@@ -1,7 +1,7 @@
 ---
 name: code-verify
-description: "Run code verification (types, lint, tests, security)"
-argument-hint: "[--quick | --full | --file PATH]"
+description: "Run code verification or audit a regression test"
+argument-hint: "[--quick | --full | --file PATH | --audit TARGET]"
 allowed-tools: ["Bash", "Read"]
 ---
 
@@ -16,6 +16,7 @@ Run unified code verification across your project. Automatically detects project
 /code:verify --quick            # Fast checks only (types, format)
 /code:verify --full             # Full suite (+ security scans)
 /code:verify --file src/app.ts  # Check single file (quick mode)
+/code:verify --audit test_rejects_empty_input
 ```
 
 `--file` selects quick mode on its own. Combined with `--full` or
@@ -41,7 +42,15 @@ Run unified code verification across your project. Automatically detects project
 
 ## Execution
 
-Run the verification engine:
+When the request includes `--audit TARGET` or explicitly asks for a regression
+test audit, run the [regression audit guide]($ASHA_ROOT/plugins/code/modules/regression-audit.md)
+using the project's supported runner. Resolve the source path with the Asha
+root from the wrapper or configuration. A packaged relative path is relative
+to this workflow file. Use audit mode on its own. If the target is missing or
+ambiguous, establish it before running tests. If the guide is unavailable,
+report the audit as unverified. Stop after reporting the audit results.
+
+For the ordinary verification modes, run the verification engine:
 
 ```bash
 ASHA_ROOT="${ASHA_ROOT:-$(jq -r '.asha_root // empty' "${ASHA_HOME:-$HOME/.asha}/config.json" 2>/dev/null)}"

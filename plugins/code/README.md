@@ -11,10 +11,13 @@ guarded issue processing.
 | Need | Use | Why |
 |---|---|---|
 | Review a local diff | `/code:review` | Runs separate security, logic, edge-case, and maintainability lenses, then validates findings |
+| Find a reading order for a large or mixed diff | `/code:review --guide` | Starts with the contract, then points to key implementation, tests, and paths to skim |
 | Run repository checks | `/code:verify` | Detects the project type and runs the appropriate type, lint, test, and security tools |
+| Check what a regression test catches | `/code:verify --audit TARGET` or `/code:review --audit TARGET` | Collects focused evidence with the repository's own runner |
 | Implement a non-trivial change | `/code:orchestrate` | Routes the task through bounded specialist phases and preserves handoffs |
 | Process eligible GitHub issues unattended | `/code:issue-loop` | Isolated worktrees, mechanical test gates, cold review, draft PRs only |
 | Diagnose one difficult bug | Ask for the `debugger` agent | Direct specialist use is clearer than a full feature workflow |
+| Design or review an application UI across layouts and inputs | Include the [adaptive UI checklist](references/adaptive-ui-review.md) in the project brief | Traces task completion, recovery, accessibility and version compatibility with evidence |
 | Design or critique a game's menus and input flow | Ask for the `game-ux-designer` agent | Read-only recommendation checked against the project's own rule documents |
 | Review or design PostgreSQL work | Ask for the `postgres` skill | Loads database-specific guidance without starting an orchestration |
 | Read or act on GitHub with `gh` | Ask for the `github-cli` skill | Portable gh foundation: bounded reads, explicit writes, separately authorized merge and release |
@@ -32,8 +35,10 @@ chain of agents manually.
 | Harness | Invocation |
 |---|---|
 | Claude Code | Use the slash commands shown below, such as `/code:review --all` |
+| OpenCode | Use the native command, such as `/code-review --guide` |
 | OpenAI Codex | Ask for the operation or name the rendered skill, such as `code-review` |
 | GitHub Copilot CLI | Ask for the operation or name the rendered skill, such as `code-review` |
+| Pi | Use the prompt template, such as `/code-review --guide` |
 
 Codex and Copilot receive command workflows as generated skills. They do not
 gain custom slash commands that their harnesses do not support.
@@ -57,7 +62,7 @@ and run the final review phase.
 
 ## Commands
 
-### `/code:review [path|--all]`
+### `/code:review [path|--all|--audit TARGET]`
 
 - No arguments reviews staged changes.
 - A path reviews that file or subtree.
@@ -68,7 +73,26 @@ and run the final review phase.
 Use it before a commit or after a risky implementation. Split diffs larger
 than roughly 1,000 lines when possible so findings remain attributable.
 
-### `/code:verify [--quick|--full|--file PATH]`
+#### Human diff guide
+
+```text
+/code:review --guide
+/code:review --guide --staged
+/code:review --guide --branch feature --base master
+/code:review --guide --pr https://github.com/OWNER/REPO/pull/42
+```
+
+On Codex or Copilot, ask `code-review` for a human reading guide and name the
+same scope. The default Git scope is the net working-copy diff, including
+untracked files. A branch guide starts from the merge base unless you ask for
+an exact comparison. In jj, the guide can read recorded revisions without
+snapshotting. Supply a patch to include edits outside the recorded snapshot.
+
+The guide reports the scope, risk questions with hunk references, tests tied
+to behavior, and paths to skim or check separately. It calls out any missing
+evidence and stays in the conversation. Use the ordinary review for a verdict.
+
+### `/code:verify [--quick|--full|--file PATH|--audit TARGET]`
 
 | Mode | Intended use |
 |---|---|
@@ -76,10 +100,24 @@ than roughly 1,000 lines when possible so findings remain attributable.
 | default | Types, lint, and tests before commit |
 | `--full` | Security and dependency checks before a PR or release |
 | `--file PATH` | Quick checks on one file while editing; an error with `--full` or a standard or full `--level` |
+| `--audit TARGET` | Focused regression evidence for a test, fix, or bounded diff |
 
 The verifier detects TypeScript, Python, Go, Java, and Rust projects from
 their project files. It reads no configuration file; when detection does not
 fit, the command infers narrow checks from the repository's own manifests.
+
+### Regression test audit
+
+Pass `--audit TARGET` to either workflow, or explicitly ask the rendered
+`code-verify` or `code-review` workflow for a regression test audit. Name the
+test or give the fix or diff and the behavior it should protect. For example,
+`/code:review --audit test_rejects_empty_input` checks whether that case runs,
+reaches the relevant code, and detects a break.
+
+The [audit guide](modules/regression-audit.md) calls for the smallest applicable
+comparison in isolation. The report identifies which cases ran, what they
+caught or missed, and what remains unverified. Project edits require separate
+authorization through the ordinary workflow.
 
 ### `/code:orchestrate TYPE DESCRIPTION`
 
@@ -139,6 +177,17 @@ Direct agents do not replace the command's coordination contract. For example,
 `/code:review` decides scope, applies multiple lenses, and validates the merged
 findings.
 
+### Opt into an adaptive UI review
+
+Link the [checklist](references/adaptive-ui-review.md) from a project's UI review
+brief, or name the file in a design or review request. Give the workflow access to
+the file from the Asha checkout, or keep a copy with the project's design docs.
+For example, ask your existing UI workflow to apply it to editing and saving a
+delivery note on desktop and mobile, with the project's component, theme and
+input rules. The [acceptance fixture](../../tests/fixtures/adaptive-ui-review/README.md)
+includes a runnable example; its expected findings are in the separate
+[review record](../../tests/fixtures/adaptive-ui-review/REVIEW.md).
+
 ### Briefing `game-ux-designer`
 
 The agent carries method only; each game's rules stay in its project. Name them
@@ -147,7 +196,8 @@ in the request, or in a UX review brief that the project's instructions point to
 - the rule authority: an interface map (general rules, input bindings,
   supported inputs, one entry per screen), the spec that owns the screen in
   question, and the current implementation if one exists;
-- any skills to load, if present.
+- any skills or references to load, if present. Include the adaptive UI
+  checklist when the brief calls for it and include the game's input rules.
 
 It reads those first. With no rule documents it says so and works from stated
 assumptions. The project's specs win, it settles no mechanic, and where the
