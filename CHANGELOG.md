@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — write 1.16.1
+
+- `write-pdf-export` prints three things correctly that it could get wrong
+  without a warning: an image whose `sizes` gives a different width on the page
+  than in the browser window, an embedded `data:` font first used at the page
+  width, and a responsive picture in an open shadow root. It warns about an
+  embedded font that cannot be read there, and about a closed shadow root, whose
+  pictures it cannot check.
+- A long document no longer fails because its page previews took over 60 seconds.
+  The limit now grows by 2 seconds for each page.
+
 ## Unreleased — session 3.12.5, code 1.12.0, write 1.16.0
 
 - The standard chair brief (not OpenCode's opt-in compact one) now says two

@@ -103,17 +103,20 @@ class BrowserTests(unittest.TestCase):
         self.invoke(self.source('<!doctype html><h1>Résumé – €10</h1>'))
         self.assertIn('Résumé – €10', self.pdf_text()[0])
 
-    def test_picture_uses_print_width_source(self):
+    def write_png(self, name, width, height):
         def chunk(kind, data):
             return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
 
-        # Use real pixel data so the PNG takes about 400 KB to deliver.
-        width, height = 400, 340
         pixels = random.Random(21)
         rows = b''.join(b'\0' + pixels.randbytes(width * 3) for _ in range(height))
         png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
                + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
-        (self.root / 'mobile.png').write_bytes(png)
+        (self.root / name).write_bytes(png)
+
+    def test_picture_uses_print_width_source(self):
+        # Use real pixel data so the PNG takes about 400 KB to deliver.
+        width, height = 400, 340
+        self.write_png('mobile.png', width, height)
         (self.root / 'desktop.png').write_bytes(base64.b64decode(MARK_PNG))
         source = self.source('''<!doctype html><style>@page { size: letter; margin: 36pt; }</style>
           <picture><source media="(max-width:768px)" srcset="mobile.png">
@@ -126,6 +129,93 @@ class BrowserTests(unittest.TestCase):
                 self.assertRegex(images, rf'(?m)^\s*1\s+\d+\s+image\s+{width}\s+{height}\b')
                 self.assertNotRegex(images, r'(?m)^\s*1\s+\d+\s+image\s+1\s+1\b')
                 self.assertEqual([w['code'] for w in report['warnings']], warnings)
+
+    def test_sizes_follow_the_print_width(self):
+        # Without a CSS width, the image is as wide as the size chosen for the page.
+        for name, width in (('small.png', 100), ('large.png', 600)):
+            self.write_png(name, width, width // 2)
+        chosen = 'srcset="small.png 100w, large.png 600w" sizes="(max-width: 768px) 300px, 100px"'
+        page = '<!doctype html><style>@page { size: letter; margin: 36pt; }</style>'
+        for name, html in (
+            ('img', f'<img {chosen} alt="">'),
+            ('picture', f'<picture><source {chosen}><img alt=""></picture>'),
+            ('shadow', f'<div><template shadowrootmode="open"><img {chosen} alt=""></template></div>'),
+        ):
+            for options, warnings in (((), []), (('--paper', 'a4'), ['paper_override'])):
+                with self.subTest(name=name, options=options):
+                    report = self.invoke(self.source(page + html), *options)
+                    self.assertEqual([w['code'] for w in report['warnings']], warnings)
+                    images = re.findall(r'(?m)^\s*1\s+\d+\s+image\s+(\d+)\s.*?(\d+)\s+\d+\s+\S+\s+\S+$',
+                                        self.pdf_images())
+                    self.assertEqual([round(int(pixels) / int(ppi) * 96) for pixels, ppi in images], [300],
+                                     self.pdf_images())
+
+    def test_source_switch_during_decode_is_not_a_failed_image(self):
+        for name, width in (('small.png', 100), ('large.png', 600)):
+            self.write_png(name, width, width // 2)
+        # Chromium can choose a source again just after the layout check resizes the page.
+        hook = self.source('''import childProcess from 'node:child_process';
+          import { syncBuiltinESMExports } from 'node:module';
+          const spawn = childProcess.spawn;
+          childProcess.spawn = (...args) => {
+            const child = spawn(...args);
+            const pipe = child.stdio[3];
+            const write = pipe.write.bind(pipe);
+            pipe.write = (json) => {
+              const command = JSON.parse(json.slice(0, -1));
+              if (command.method === 'Page.addScriptToEvaluateOnNewDocument') {
+                command.params.source += `
+                  const decode = HTMLImageElement.prototype.decode;
+                  HTMLImageElement.prototype.decode = function () {
+                    const decoded = decode.call(this);
+                    if (this.sizes) this.sizes = '600px';
+                    return decoded;
+                  };`;
+              }
+              return write(JSON.stringify(command) + '\\0');
+            };
+            return child;
+          };
+          syncBuiltinESMExports();
+        ''', 'switch.mjs')
+        source = self.source('<!doctype html><img srcset="small.png 100w, large.png 600w" sizes="100px" alt="">')
+        report = self.invoke(source, env={**os.environ, 'NODE_OPTIONS': f'--import={hook}'})
+        self.assertEqual(report['warnings'], [])
+
+    def test_data_font_first_used_at_the_print_width(self):
+        font = Path(subprocess.check_output(['fc-match', '-f', '%{file}', 'DejaVu Serif'], text=True))
+        encoded = base64.b64encode(font.read_bytes()).decode()
+        for name, data, embedded, warnings in (('working', encoded, True, []),
+                                               ('broken', encoded[:400], False, ['font_load'])):
+            with self.subTest(name):
+                report = self.invoke(self.source(f'''<!doctype html><style>
+                  @page {{ size: letter; margin: 36pt; }}
+                  @font-face {{ font-family: ReportFace; src: url(data:font/ttf;base64,{data}); }}
+                  @media (max-width: 768px) {{ h1 {{ font-family: ReportFace; }} }}
+                </style><h1>Print width font</h1>'''))
+                fonts = subprocess.check_output(['pdffonts', str(self.output)], text=True)
+                self.assertEqual(font.stem.replace('-', '') in fonts.replace('-', ''), embedded, fonts)
+                self.assertEqual([w['code'] for w in report['warnings']], warnings)
+
+    def test_shadow_dom_picture_uses_print_width_source(self):
+        self.write_png('mobile.png', 400, 340)
+        (self.root / 'desktop.png').write_bytes(base64.b64decode(MARK_PNG))
+        embedded = base64.b64encode((self.root / 'mobile.png').read_bytes()).decode()
+        for mode, url in (('open', 'mobile.png'), ('open', f'data:image/png;base64,{embedded}'),
+                          ('closed', 'mobile.png')):
+            with self.subTest(mode=mode, url=url[:10]):
+                report = self.invoke(self.source(f'''<!doctype html>
+                  <style>@page {{ size: letter; margin: 36pt; }}</style>
+                  <div><template shadowrootmode="open"><div><template shadowrootmode="{mode}">
+                    <picture><source media="(max-width:768px)" srcset="{url}">
+                    <img src="desktop.png" width="200" alt="Responsive picture"></picture>
+                  </template></div></template></div>'''))
+                codes = [w['code'] for w in report['warnings']]
+                if mode == 'closed':
+                    self.assertIn('closed_shadow_root', codes)
+                    continue
+                self.assertEqual(codes, [])
+                self.assertRegex(self.pdf_images(), r'(?m)^\s*1\s+\d+\s+image\s+400\s+340\b')
 
     def test_preloads_srcset_candidates_and_reports_missing_once(self):
         data_url = f'data:image/png;base64,{MARK_PNG}'
@@ -311,6 +401,26 @@ class BrowserTests(unittest.TestCase):
         messages = '\n'.join(w['detail'] for w in report['warnings'])
         self.assertIn('absent.png', messages)
         self.assertIn('/image.png', messages)
+
+    def test_preview_time_limit_grows_with_the_page_count(self):
+        trace = self.root / 'limits.log'
+        hook = self.source('''import childProcess from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          import { syncBuiltinESMExports } from 'node:module';
+          const spawnSync = childProcess.spawnSync;
+          childProcess.spawnSync = (tool, args, options) => {
+            if (tool.endsWith('pdftoppm')) appendFileSync(process.env.LIMIT_TRACE, `${options.timeout}\\n`);
+            return spawnSync(tool, args, options);
+          };
+          syncBuiltinESMExports();
+        ''', 'limits.mjs')
+        env = {**os.environ, 'NODE_OPTIONS': f'--import={hook}', 'LIMIT_TRACE': str(trace)}
+        for pages in (1, 11):
+            self.invoke(self.source('<!doctype html>' + '<p style="break-after: page">Page</p>' * (pages - 1) + 'End'),
+                        '--expect-pages', str(pages), env=env)
+        short, long = map(int, trace.read_text().split())
+        # Rendering a text page as a PNG takes about 0.4 s, and several times that on a busy machine.
+        self.assertGreaterEqual(long - short, 10 * 1500)
 
     def test_expected_count_failure_preserves_output(self):
         self.output.write_bytes(b'previous PDF bytes')
