@@ -61,7 +61,10 @@ class CodeAssetsTests(unittest.TestCase):
                 self.assertEqual(list(self.home.iterdir()), [], result.stdout)
 
     def test_complete_plugin_passes_the_check(self):
+        (self.home / '.claude').mkdir()
+        (self.home / '.claude/settings.json').write_text('{}\n')
         result = self.install('--target', 'claude', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
         for message in REQUIRED.values():
             self.assertNotIn(message, result.stderr)
 
