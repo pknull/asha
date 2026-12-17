@@ -116,7 +116,9 @@ Read the row's `last_said` for what it last said and `session read ID` for the c
 
 Terminal messages remain **queued** until the worker reads them
 (`delivery: queued-until-read`); reading is not acknowledgement.
-Never type into a pane yourself. Say when attachment is needed. Structured messages are retained for an eligible turn boundary;
+Never type into a pane yourself, except for a [delegated Codex
+approval](references/rooms-and-history.md#answer-a-delegated-codex-approval).
+Otherwise say when attachment is needed. Structured messages are retained for an eligible turn boundary;
 do not promise mid-turn steering or consumption. Reuse a message key and
 identical body when retrying a send.
 

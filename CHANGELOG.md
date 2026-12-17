@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased — code 1.12.0
+## Unreleased — session 3.12.5, code 1.12.0
 
+- The standard chair brief (not OpenCode's opt-in compact one) now says two
+  things that lived only in one harness's memory: the chair closes a worker
+  whose result is saved and read, and where chair Memory records the Keeper's
+  delegation it answers a Codex terminal worker's routine in-project prompt in
+  the pane. Installs, pushes, deletions, credentials and anything unclear stay
+  the Keeper's. It also no longer claims that a close always waits for an
+  acknowledged handoff.
 - `code-orchestrate` carries stable acceptance criterion IDs from preflight
   through implementation and final review. The same checker gates delegated
   and inline reviews on current evidence for every criterion and a passing
