@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — session 3.12.5, code 1.12.0
+## Unreleased — session 3.12.5, code 1.12.0, write 1.16.0
 
 - The standard chair brief (not OpenCode's opt-in compact one) now says two
   things that lived only in one harness's memory: the chair closes a worker
@@ -21,6 +21,8 @@
   behavior, and what to skim. It reads only and gives no verdict.
 - New opt-in checklist for reviewing adaptive UI behavior:
   `plugins/code/references/adaptive-ui-review.md`.
+- `write-pdf-export` prints local HTML or Markdown and uses the rendered PDF to
+  verify sheet dimensions and produce numbered page previews for visual review.
 
 ## Unreleased — session 3.12.4
 

@@ -62,7 +62,8 @@ check_write_helpers() {
   for helper in \
     skills/novel-state/scripts/artifact_freshness.py \
     skills/revision-pass/scripts/revision_compare.py \
-    skills/inline-review/scripts/inline_review.py; do
+    skills/inline-review/scripts/inline_review.py \
+    skills/pdf-export/scripts/export.mjs; do
     if [[ ! -f "$PLUGINS_DIR/write/$helper" || ! -r "$PLUGINS_DIR/write/$helper" ]]; then
       info "writing helper unavailable: $helper"
       missing=1

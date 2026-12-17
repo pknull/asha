@@ -1,9 +1,10 @@
 # Write Plugin
 
-**Version**: 1.15.1
+**Version**: 1.16.0
 
 Fiction-state initialization, drafting workflows, editorial review, style
-measurement, continuity verification, book export, and persuasive copy review.
+measurement, continuity verification, book and document export, and persuasive
+copy review.
 
 ## Choose the right surface
 
@@ -18,6 +19,7 @@ measurement, continuity verification, book export, and persuasive copy review.
 | Measure an exemplar or draft | `style-analyzer` skill |
 | Check grammar and mechanical style | `languagetool` skill |
 | Export a manuscript | `book-export` skill |
+| Print a local HTML or Markdown document and review its pages | `write-pdf-export` skill |
 | Request one editorial perspective | Name the relevant agent directly |
 | Run a full drafting or revision chain | Use the matching recipe as the orchestration plan |
 
@@ -33,6 +35,7 @@ remain separate charges so one pass does not quietly overwrite another.
 | OpenAI Codex | Ask for the operation or name the rendered `write-init-novel` / `write-review-section` skill |
 | GitHub Copilot CLI | Ask for the operation or name the rendered `write-init-novel` / `write-review-section` skill |
 | OpenCode | Use `/write-init-novel` and `/write-review-section`; agents and skills may also be named directly |
+| Pi | Ask for the relevant native skill by name |
 
 Examples that work as task requests on every harness:
 
@@ -162,6 +165,7 @@ project.
 | Skill | Purpose | Typical request |
 |---|---|---|
 | `book-export` | Produce PDF or ePub using manuscript, beta-reader, or publication profiles | `Export this manuscript as a beta-reader PDF.` |
+| [`write-pdf-export`](skills/pdf-export/SKILL.md) | Render a local HTML or Markdown document and produce a preview per printed page | `Export this handout to PDF and verify every page.` |
 | `languagetool` | Query the local LanguageTool service for grammar and style findings | `Run LanguageTool on this chapter.` |
 | `novel-state` | Create and explain the standard story-state layout | `Set up novel state in this repository.` |
 | `write-persuasion-integrity` | Review persuasive copy for manipulation and revise it toward truthful claims | `Check this landing page for fake urgency or inflated claims.` |
@@ -227,12 +231,14 @@ report is not a line edit. Different instruments, different cuts.
 ./install.sh --only write --target codex
 ./install.sh --only write --target copilot
 ./install.sh --only write --target opencode
+./install.sh --only write --target pi
 ```
 
 Re-run installation after changing command or agent sources because Codex and
-Copilot receive generated artifacts for those forms, as does OpenCode. All four
-harnesses mount the helper scripts with their existing skill directories. The
-installer refuses an incomplete helper bundle; doctor checks the same assets.
+Copilot receive generated artifacts for those forms, as does OpenCode. All five
+harnesses mount the helper scripts with their skill directories. The installer
+refuses an incomplete helper bundle, and doctor checks the same assets.
+Document export checks its local rendering and preview tools when invoked.
 
 ## License
 
