@@ -53,14 +53,20 @@ root so paths refer to that checkout.
   moved. Reconcile the pages with the PR's changed-file count and flag missing
   or truncated patches. Identify the GitHub comparison and both IDs even if the
   merge-base ID is unavailable.
-- **Git working copy.** Record the checkout and full `HEAD` ID. Use
-  `git -c diff.autoRefreshIndex=false diff HEAD` for the net tracked change
-  (staged and unstaged combined) without refreshing index metadata, and
-  `git ls-files --others --exclude-standard -z` for untracked paths. Read
-  untracked regular files as additions. Report symlink targets without following
-  them. For `--staged`, use `git diff --cached HEAD` and omit unstaged and
-  untracked edits. Honor narrower scope in the request. If the working copy
-  changes during collection, re-read it or report the gap.
+- **Git working copy.** Record the checkout and full `HEAD` ID. For the net
+  tracked change (staged and unstaged combined), copy the index resolved by
+  `git rev-parse --git-path index` into a private temporary directory. If the
+  real index is absent, leave the temporary index path absent too. Set
+  `GIT_INDEX_FILE` to the absolute temporary index path for both the inventory
+  and patch commands, and use
+  `git -c core.splitIndex=false -c diff.autoRefreshIndex=true diff HEAD` with
+  the options below. This lets Git discard stat-only changes while refreshing
+  only the temporary index. Remove the temporary directory on success or
+  failure. Use `git ls-files --others --exclude-standard -z` for untracked
+  paths. Read untracked regular files as additions. Report symlink targets
+  without following them. For `--staged`, use `git diff --cached HEAD` and omit
+  unstaged and untracked edits. Honor narrower scope in the request. If the
+  working copy changes during collection, re-read it or report the gap.
 - **jj workspace.** Check the workspace root before using Git. In a nested jj
   workspace, Git can resolve the enclosing checkout. Use `jj --ignore-working-copy`
   for recorded revisions, resolve a unique `heads(::BASE & ::HEAD)` for a branch
