@@ -294,6 +294,13 @@ class PiInstallTests(unittest.TestCase):
         self.assertFalse((self.chair/'.claude').exists())
         self.assertFalse((self.chair/'.pi/settings.json').exists())
 
+    def test_code_review_prompt_forwards_arguments_once(self):
+        self.run_cli('install', 'pi', '--only', 'code')
+        for name in ('code-review', 'code-verify'):
+            with self.subTest(prompt=name):
+                prompt = (self.pi/f'prompts/{name}.md').read_text()
+                self.assertEqual(prompt.count('$ARGUMENTS'), 1)
+
     def test_native_directory_override(self):
         other=self.home/'alternate'
         self.run_cli('install','pi','--only','session',env=dict(self.env,PI_CODING_AGENT_DIR=str(other)))

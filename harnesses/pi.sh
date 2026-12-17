@@ -30,7 +30,7 @@ PY
 }
 
 pi_render_command() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "$2" <<'PY'
 import json, re, sys
 text = open(sys.argv[1], encoding='utf-8').read()
 fm, body = '', text
@@ -48,6 +48,9 @@ print('Use Pi read, write, edit and bash tools for the corresponding workflow in
       'report the step as unsupported if that gate is required. '
       'Room save instructions take precedence over generic completion or Git steps: '
       'a checkpoint keeps the Room open and does not authorize commit or push.\n')
+# Pi only forwards arguments when the prompt includes a substitution.
+if sys.argv[2] == 'code-review' and '$ARGUMENTS' not in body:
+    print('## Command arguments\n\n$ARGUMENTS\n')
 print(body.lstrip(), end='')
 PY
 }
@@ -304,7 +307,7 @@ pi_install() {
       [[ -f "$cmd" ]] || continue
       name="${ns}-$(basename "$cmd" .md)"
       prepared="$(mktemp)"
-      pi_render_command "$cmd" > "$prepared" || return $?
+      pi_render_command "$cmd" "$name" > "$prepared" || return $?
       asha_artifact_install_prepared pi "$cmd" "$PI_HOME/prompts/$name.md" pi-command "$prepared" || return $?
       rm -f "$prepared"
     done
@@ -354,7 +357,7 @@ pi_drift_check() {
     for cmd in "$PLUGINS_DIR/$plugin/commands/"*.md; do
       [[ -f "$cmd" ]] || continue
       name="${ns}-$(basename "$cmd" .md)"
-      if ! cmp -s "$PI_HOME/prompts/$name.md" <(pi_render_command "$cmd"); then
+      if ! cmp -s "$PI_HOME/prompts/$name.md" <(pi_render_command "$cmd" "$name"); then
         echo "Pi prompt missing or stale: $name" >&2; result=1
       fi
     done
