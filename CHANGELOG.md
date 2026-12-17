@@ -2,6 +2,13 @@
 
 ## Unreleased — session 3.12.5, code 1.12.0, write 1.16.0
 
+- Pi commands now keep what you type after them. Pi fills an argument
+  placeholder in a prompt but never adds the arguments itself, so every command
+  whose source has no placeholder (`/code-orchestrate`, `/code-issue-loop`,
+  `/session-save`, `/rp-turn` and others) lost them. `asha install pi` now adds
+  a "Command arguments" section to each such prompt; with nothing typed it says
+  "No arguments typed." Commands that already take arguments are unchanged, and
+  so is every other harness. Reinstall Pi to pick it up.
 - The standard chair brief (not OpenCode's opt-in compact one) now says two
   things that lived only in one harness's memory: the chair closes a worker
   whose result is saved and read, and where chair Memory records the Keeper's

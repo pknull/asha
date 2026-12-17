@@ -48,9 +48,10 @@ print('Use Pi read, write, edit and bash tools for the corresponding workflow in
       'report the step as unsupported if that gate is required. '
       'Room save instructions take precedence over generic completion or Git steps: '
       'a checkpoint keeps the Room open and does not authorize commit or push.\n')
-# Pi only forwards arguments when the prompt includes a substitution.
-if sys.argv[2] == 'code-review' and '$ARGUMENTS' not in body:
-    print('## Command arguments\n\n$ARGUMENTS\n')
+# Pi only forwards arguments when the prompt includes a substitution. This is
+# the pattern Pi's substituteArgs matches; a prompt with none gets a section.
+if not re.search(r'\$\{(\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)', body):
+    print('## Command arguments\n\n${ARGUMENTS:-No arguments typed.}\n')
 print(body.lstrip(), end='')
 PY
 }

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -294,12 +295,55 @@ class PiInstallTests(unittest.TestCase):
         self.assertFalse((self.chair/'.claude').exists())
         self.assertFalse((self.chair/'.pi/settings.json').exists())
 
-    def test_code_review_prompt_forwards_arguments_once(self):
-        self.run_cli('install', 'pi', '--only', 'code')
-        for name in ('code-review', 'code-verify'):
+    def test_every_prompt_forwards_what_the_user_typed_once(self):
+        # Pi fills $ARGUMENTS, $@, $N, ${N:-d} and ${@:N} in a prompt and appends
+        # nothing, so each prompt is expanded here by Pi's own template code.
+        pi = shutil.which('pi', path=os.environ['PATH'])
+        package = Path(os.path.realpath(pi)).parents[2] if pi else None
+        loader = package/'dist/core/prompt-templates.js' if package else None
+        if not loader or not loader.is_file(): self.skipTest('the Pi package is not installed')
+        plugins = ['code', 'panel', 'rp', 'session', 'test', 'write']
+        self.run_cli('install', 'pi', '--only', ','.join(plugins))
+        spaces = json.loads((ROOT/'namespaces.json').read_text())
+        sources = {}
+        for plugin in plugins:
+            for path in sorted((ROOT/'plugins'/plugin/'commands').glob('*.md')):
+                text = path.read_text()
+                body = text.split('\n---\n', 1)[1] if text.startswith('---\n') else text
+                sources[f'{spaces[plugin]}-{path.stem}'] = body.lstrip()
+        script = (
+            "import fs from 'node:fs';\n"
+            "const pi = await import(process.argv[1]);\n"
+            "const [, , agentDir, typed] = process.argv;\n"
+            "const bodies = JSON.parse(fs.readFileSync(0, 'utf8'));\n"
+            "const {templates} = pi.loadPromptTemplates({cwd: agentDir, agentDir, promptPaths: [], includeDefaults: true});\n"
+            "const out = {};\n"
+            "for (const t of templates) out[t.name] = {\n"
+            "  typed: pi.expandPromptTemplate('/' + t.name + ' ' + typed, templates),\n"
+            "  bare: pi.expandPromptTemplate('/' + t.name, templates),\n"
+            "  hasPlaceholder: pi.substituteArgs(bodies[t.name], ['X']) !== bodies[t.name]};\n"
+            "console.log(JSON.stringify(out));\n")
+        typed = 'SENTINEL-first "two words" $1'
+        result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', script, str(loader), str(self.pi), typed], input=json.dumps(sources),
+                                env={**self.env, **{k: v for k, v in os.environ.items() if k.startswith('ASDF_')}},
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expanded = json.loads(result.stdout)
+        self.assertEqual(sorted(expanded), sorted(sources))
+        for name, body in sources.items():
             with self.subTest(prompt=name):
-                prompt = (self.pi/f'prompts/{name}.md').read_text()
-                self.assertEqual(prompt.count('$ARGUMENTS'), 1)
+                rendered = (self.pi/f'prompts/{name}.md').read_text()
+                if expanded[name]['hasPlaceholder']:
+                    # A prompt that already takes its arguments is left as it was.
+                    self.assertNotIn('## Command arguments', rendered)
+                    self.assertTrue(rendered.endswith(body))
+                else:
+                    self.assertEqual(expanded[name]['typed'].count('SENTINEL-first two words $1'), 1)
+                    self.assertIn('No arguments typed.', expanded[name]['bare'])
+                    self.assertNotIn('SENTINEL', expanded[name]['bare'])
+                    self.assertNotIn('ARGUMENTS}', expanded[name]['bare'])
+        self.assertFalse(expanded['code-orchestrate']['hasPlaceholder'])
+        self.assertTrue(expanded['code-review']['hasPlaceholder'])
 
     def test_native_directory_override(self):
         other=self.home/'alternate'
