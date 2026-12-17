@@ -118,11 +118,14 @@ class BrowserTests(unittest.TestCase):
         source = self.source('''<!doctype html><style>@page { size: letter; margin: 36pt; }</style>
           <picture><source media="(max-width:768px)" srcset="mobile.png">
           <img src="desktop.png" width="200" alt="Responsive picture"></picture>''')
-        report = self.invoke(source)
-        images = self.pdf_images()
-        self.assertRegex(images, rf'(?m)^\s*1\s+\d+\s+image\s+{width}\s+{height}\b')
-        self.assertNotRegex(images, r'(?m)^\s*1\s+\d+\s+image\s+1\s+1\b')
-        self.assertEqual(report['warnings'], [])
+        for options, warnings in (((), []), (('--paper', 'letter'), []), (('--paper', 'a4'), ['paper_override']),
+                                  (('--orientation', 'portrait'), [])):
+            with self.subTest(options=options):
+                report = self.invoke(source, *options)
+                images = self.pdf_images()
+                self.assertRegex(images, rf'(?m)^\s*1\s+\d+\s+image\s+{width}\s+{height}\b')
+                self.assertNotRegex(images, r'(?m)^\s*1\s+\d+\s+image\s+1\s+1\b')
+                self.assertEqual([w['code'] for w in report['warnings']], warnings)
 
     def test_preloads_srcset_candidates_and_reports_missing_once(self):
         data_url = f'data:image/png;base64,{MARK_PNG}'

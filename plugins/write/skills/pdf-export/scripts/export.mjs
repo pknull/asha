@@ -437,7 +437,6 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
         warn('paper_override', `Authored sheets (${authored} pt) differ from the requested ${width} × ${height} pt. Review every page for reflow or clipping.`);
       }
       await chrome.evaluate(`(${setPaper})(${width}, ${height})`);
-      await inspectLayout(width, height);
       await printWithAssets();
       pages = pageSizes(pdfinfo, pdf);
       if (pages.some(p => !matches(p))) {
@@ -448,10 +447,10 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
     for (const [url, { cancelled, delivered, warned }] of localAssets) {
       if (cancelled && !delivered && !warned) warn('asset_load', `Chromium cancelled ${url} before delivery`);
     }
-    if (!paper && !orientation) {
-      await inspectLayout(pages[0].width_pt, pages[0].height_pt);
-      await settleRequests();
-    }
+    // Inspect after the last print: its device metrics would stop a later print
+    // from switching a picture to the source for the page width.
+    await inspectLayout(pages[0].width_pt, pages[0].height_pt);
+    await settleRequests();
     return pages;
 
     async function settleRequests() {
