@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { lstat, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -96,8 +96,11 @@ class Chrome {
         const reply = this.pending.get(message.id);
         if (reply) {
           this.pending.delete(message.id);
-          if (message.error) reply.reject(new ExportError('render_failed', message.error.message));
-          else reply.resolve(message.result);
+          if (message.error) {
+            const error = new ExportError('render_failed', message.error.message);
+            error.protocolCode = message.error.code;
+            reply.reject(error);
+          } else reply.resolve(message.result);
         }
         this.handlers.get(message.method)?.(message.params);
       }
@@ -155,7 +158,7 @@ async function fulfill(chrome, event, source, documentUrl, html, warn) {
   };
   const responseHeaders = [];
   let content = html;
-  let type = 'text/html; charset=utf-8';
+  let type = 'text/html';
   if (resourceType === 'Document' && url.href === documentUrl && request.method === 'GET') {
     responseHeaders.push({ name: 'Content-Security-Policy', value: CSP });
   } else {
@@ -256,17 +259,28 @@ async function inspectPage(widthPt, heightPt) {
 
 function setPaper(width, height) {
   const size = `${width}pt ${height}pt`;
+  function visitSheet(sheet) {
+    let rules;
+    try {
+      rules = sheet.cssRules;
+    } catch (error) {
+      // Request interception already reports the blocked or missing sheet.
+      if (error.name === 'SecurityError') return;
+      throw error;
+    }
+    visit(rules);
+  }
   function visit(rules) {
     for (const rule of rules) {
       if (rule instanceof CSSPageRule) {
         rule.style.setProperty('size', size, 'important');
         rule.style.setProperty('page-orientation', 'upright', 'important');
       }
-      if (rule instanceof CSSImportRule && rule.styleSheet) visit(rule.styleSheet.cssRules);
+      if (rule instanceof CSSImportRule && rule.styleSheet) visitSheet(rule.styleSheet);
       if (rule.cssRules) visit(rule.cssRules);
     }
   }
-  for (const sheet of document.styleSheets) visit(sheet.cssRules);
+  for (const sheet of document.styleSheets) visitSheet(sheet);
   const style = document.createElement('style');
   style.textContent = `@page { size: ${size} !important; page-orientation: upright !important; }`;
   document.head.append(style);
@@ -297,8 +311,16 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
   // Chrome creates Unix sockets below TMPDIR. Keep its private profile away
   // from the potentially deep output path used for atomic PDF replacement.
   const profile = await mkdtemp(join(tmpdir(), 'asha-print-'));
-  const chrome = new Chrome(browser, profile);
+  let chrome;
   try {
+    // Let Chromium honor BOMs and HTML declarations, with UTF-8 as the fallback
+    // for documents that do not declare an encoding.
+    await mkdir(join(profile, 'profile', 'Default'), { recursive: true });
+    await writeFile(join(profile, 'profile', 'Default', 'Preferences'),
+      JSON.stringify({ intl: { charset_default: 'UTF-8' } }));
+    chrome = new Chrome(browser, profile);
+    const requests = new Set();
+    const localAssets = new Set();
     const { targetId } = await chrome.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await chrome.send('Target.attachToTarget', { targetId, flatten: true });
     chrome.session = sessionId;
@@ -314,7 +336,17 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
     ` });
     const documentUrl = `${ORIGIN}/${encodeURIComponent(basename(source))}`;
     chrome.handlers.set('Fetch.requestPaused', event => {
-      fulfill(chrome, event, source, documentUrl, html, warn).catch(error => chrome.fail(error.message));
+      if (ASSET_TYPES.has(event.resourceType) && event.request.url.startsWith(`${ORIGIN}/`)) {
+        localAssets.add(event.request.url);
+      }
+      const request = fulfill(chrome, event, source, documentUrl, html, warn).catch(error => {
+        // A responsive source can be dropped while its paused request is being
+        // resolved. Chromium removes the interception ID when that happens.
+        if (event.resourceType !== 'Document' && error.protocolCode === -32602 &&
+            error.message === 'Invalid InterceptionId.') return;
+        chrome.fail(error.message);
+      }).finally(() => requests.delete(request));
+      requests.add(request);
     });
     await chrome.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     const loaded = new Promise((resolve, reject) => {
@@ -327,7 +359,7 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
     // Wait for lazy images and layout-selected fonts before the authored print.
     const initial = await chrome.evaluate(`(${inspectPage})(Infinity, Infinity)`);
     for (const { code, detail } of initial.filter(w => w.code.endsWith('_load'))) warn(code, detail);
-    await print(chrome, pdf);
+    await printWithAssets();
     let pages = pageSizes(pdfinfo, pdf);
     if (paper || orientation) {
       const first = pages[0];
@@ -341,7 +373,7 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
       }
       await chrome.evaluate(`(${setPaper})(${width}, ${height})`);
       await inspectLayout(width, height);
-      await print(chrome, pdf);
+      await printWithAssets();
       pages = pageSizes(pdfinfo, pdf);
       if (pages.some(p => !matches(p))) {
         throw new ExportError('paper_size_mismatch', `Printed sheet dimensions differ from ${width} × ${height} pt`);
@@ -349,7 +381,26 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
     } else {
       await inspectLayout(pages[0].width_pt, pages[0].height_pt);
     }
+    await settleRequests();
     return pages;
+
+    async function settleRequests() {
+      while (requests.size) await Promise.all(requests);
+      if (chrome.failure) throw chrome.failure;
+    }
+
+    async function printWithAssets() {
+      // Actual pagination can activate media rules that the continuous print
+      // DOM never uses. Discard passes that discover new local assets.
+      let knownAssets;
+      do {
+        knownAssets = localAssets.size;
+        await print(chrome, pdf);
+        await settleRequests();
+        await chrome.evaluate('document.fonts.ready.then(() => undefined)');
+        await settleRequests();
+      } while (localAssets.size !== knownAssets);
+    }
 
     async function inspectLayout(width, height) {
       await chrome.send('Emulation.setDeviceMetricsOverride', {
@@ -358,7 +409,7 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
       for (const { code, detail } of await chrome.evaluate(`(${inspectPage})(${width}, ${height})`)) warn(code, detail);
     }
   } finally {
-    await chrome.close();
+    await chrome?.close();
     await rm(profile, { recursive: true, force: true });
   }
 }

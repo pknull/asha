@@ -48,12 +48,13 @@ class WritingAssetsTests(unittest.TestCase):
                 (self.repo / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
         self.home = self.base / 'home'
         self.home.mkdir()
+        opencode = self.base / 'opencode-version'
+        opencode.write_text('#!/bin/sh\necho 1.17.18\n')
+        opencode.chmod(0o700)
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.home),
                     'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1',
+                    'ASHA_OPENCODE_CMD': str(opencode),
                     'ASHA_PI_CMD': str(ROOT / 'tests/fixtures/fake-pi.py')}
-        for key in ('ASDF_DATA_DIR', 'ASDF_NODEJS_VERSION'):
-            if key in os.environ:
-                self.env[key] = os.environ[key]
 
     def run_command(self, *args):
         return subprocess.run(args, cwd=self.repo, env=self.env,
@@ -70,8 +71,14 @@ class WritingAssetsTests(unittest.TestCase):
                 self.assertIn('writing helper unavailable: ' + HELPERS[-1], result.stderr)
                 self.assertEqual(list(self.home.iterdir()), [], result.stdout)
 
-    @unittest.skipUnless(shutil.which('node'), 'Node.js is unavailable')
     def test_pdf_export_entry_runs_from_each_installed_skill(self):
+        # Resolve a working runtime before changing HOME, since an asdf shim
+        # can need the caller's .tool-versions to locate the actual Node binary.
+        node = shutil.which('node')
+        if node:
+            probe = subprocess.run([node, '-p', 'process.execPath'], cwd=ROOT,
+                                   text=True, capture_output=True, timeout=10)
+            node = probe.stdout.strip() if probe.returncode == 0 else None
         (self.home / '.claude').mkdir()
         (self.home / '.claude/settings.json').write_text('{}\n')
         result = self.run_command('bash', str(self.repo / 'install.sh'), '--only', 'write', '--target', 'all')
@@ -82,7 +89,9 @@ class WritingAssetsTests(unittest.TestCase):
                 self.assertTrue((skill / 'SKILL.md').is_file())
                 entry = skill / 'scripts/export.mjs'
                 self.assertEqual(entry.resolve(), self.repo / 'plugins/write' / HELPERS[-1])
-                result = self.run_command('node', str(entry), '--help')
+                if node is None:
+                    self.skipTest('No runnable Node.js in the caller environment')
+                result = self.run_command(node, str(entry), '--help')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('--expect-pages', result.stdout)
 

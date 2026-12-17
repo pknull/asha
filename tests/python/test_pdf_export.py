@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRY = ROOT / 'plugins/write/skills/pdf-export/scripts/export.mjs'
+MARK_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQri0CAAGpAQOfheIMAAAAAElFTkSuQmCC'
 
 
 @unittest.skipUnless(shutil.which('node'), 'Node.js is unavailable')
@@ -28,9 +30,9 @@ class ExportTests(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
-    def invoke(self, source, *args, code=0):
+    def invoke(self, source, *args, code=0, env=None):
         result = subprocess.run(['node', str(ENTRY), str(source), '--output', str(self.output), *args],
-                                text=True, capture_output=True, timeout=155)
+                                text=True, capture_output=True, timeout=155, env=env)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return json.loads(result.stdout if code == 0 else result.stderr)
 
@@ -53,6 +55,88 @@ class BrowserTests(unittest.TestCase):
     def pdf_text(self):
         data = subprocess.check_output(['pdftotext', '-layout', str(self.output), '-'], text=True)
         return data.strip().split('\f')
+
+    def pdf_images(self):
+        return subprocess.check_output(['pdfimages', '-list', str(self.output)], text=True)
+
+    def test_plain_export_print_media_background_and_font(self):
+        # Letter with 36pt margins has a 720 CSS pixel content width.
+        font = Path(subprocess.check_output(['fc-match', '-f', '%{file}', 'DejaVu Serif'], text=True))
+        shutil.copyfile(font, self.root / 'print-face.ttf')
+        (self.root / 'print-mark.png').write_bytes(base64.b64decode(MARK_PNG))
+        source = self.source('''<!doctype html><style>
+          @page { size: letter; margin: 36pt; }
+          @font-face { font-family: ReportFace; src: url(print-face.ttf); }
+          @media print and (max-width: 768px) {
+            h1 { font-family: ReportFace; background: url(print-mark.png) no-repeat right / 32px; }
+          }
+        </style><h1>Print media assets</h1>''')
+        report = self.invoke(source)
+        fonts = subprocess.check_output(['pdffonts', str(self.output)], text=True)
+        images = self.pdf_images()
+        self.assertEqual(report['warnings'], [])
+        self.assertEqual((bool(re.search(r'^\s*1\s+\d+\s+image\s+1\s+1\b', images, re.MULTILINE)),
+                          font.stem.replace('-', '') in fonts.replace('-', '')), (True, True), images + fonts)
+
+    def test_paper_override_with_unreadable_stylesheets(self):
+        for css, code, asset in (
+            ('<style>@import "https://example.invalid/blocked.css";</style>', 'blocked_asset', 'blocked.css'),
+            ('<link rel="stylesheet" href="missing.css">', 'missing_asset', 'missing.css'),
+        ):
+            with self.subTest(asset=asset):
+                source = self.source(f'''<!doctype html>{css}
+                  <style>@page {{ size: A4 portrait; }}</style><h1>Physical override</h1>''')
+                report = self.invoke(source, '--paper', 'letter', '--orientation', 'landscape')
+                self.assertEqual(report['pages'], [{'width_pt': 792, 'height_pt': 612}])
+                self.assertTrue(any(w['code'] == code and asset in w['detail'] for w in report['warnings']),
+                                report['warnings'])
+
+    def test_html_honors_declared_charset(self):
+        source = self.root / 'report.htm'
+        source.write_bytes('<!doctype html><meta charset="windows-1252"><h1>Résumé – €10</h1>'
+                           .encode('windows-1252'))
+        self.invoke(source)
+        self.assertIn('Résumé – €10', self.pdf_text()[0])
+        self.invoke(self.source('<!doctype html><h1>Résumé – €10</h1>'))
+        self.assertIn('Résumé – €10', self.pdf_text()[0])
+
+    def test_responsive_picture_with_retired_interception(self):
+        (self.root / 'selected.png').write_bytes(base64.b64decode(MARK_PNG))
+        source = self.source('''<!doctype html><picture>
+          <source media="print and (min-width: 600px)" srcset="selected.png">
+          <img alt="Picture fixture">
+        </picture><h1>Printed picture</h1>''')
+        hook = self.source('''import childProcess from 'node:child_process';
+          import { syncBuiltinESMExports } from 'node:module';
+          const spawn = childProcess.spawn;
+          childProcess.spawn = (...args) => {
+            const child = spawn(...args);
+            const pipe = child.stdio[3];
+            const write = pipe.write.bind(pipe);
+            pipe.write = (json) => {
+              const command = JSON.parse(json.slice(0, -1));
+              if (command.method === 'Fetch.fulfillRequest' && command.params.body === process.env.PICTURE_BODY) {
+                if (process.env.BAD_RESPONSE) command.params.responseCode = 'invalid';
+                else write(JSON.stringify({ ...command, id: 999999 }) + '\\0');
+              }
+              return write(JSON.stringify(command) + '\\0');
+            };
+            return child;
+          };
+          syncBuiltinESMExports();
+        ''', 'interception.mjs')
+        # Retire the request before the exporter's reply reaches Chromium. The
+        # duplicate exercises the real stale-ID response without a timing race.
+        env = {**os.environ, 'NODE_OPTIONS': f'--import={hook}', 'PICTURE_BODY': MARK_PNG}
+        report = self.invoke(source, env=env)
+        self.assertEqual(report['warnings'], [])
+        self.assertRegex(self.pdf_images(), r'(?m)^\s*1\s+\d+\s+image\s+1\s+1\b')
+
+        previous = self.output.read_bytes()
+        report = self.invoke(source, code=1, env={**env, 'BAD_RESPONSE': '1'})
+        self.assertEqual(report['error']['code'], 'render_failed')
+        self.assertEqual(report['error']['detail'].splitlines()[0], 'Invalid parameters')
+        self.assertEqual(self.output.read_bytes(), previous)
 
     def test_authored_breaks_assets_dimensions_and_override(self):
         # The destination may be much deeper than Chromium's Unix socket limit.
