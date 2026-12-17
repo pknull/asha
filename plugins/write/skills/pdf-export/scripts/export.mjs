@@ -192,6 +192,44 @@ async function fulfill(chrome, event, source, documentUrl, html, warn) {
   });
 }
 
+async function preloadPictureCandidates() {
+  const held = new Map();
+  for (const image of document.images) {
+    hold(image.srcset, image.crossOrigin);
+    if (!(image.parentElement instanceof HTMLPictureElement)) continue;
+    for (const sibling of image.parentElement.children) {
+      if (sibling === image) break;
+      if (sibling instanceof HTMLSourceElement) hold(sibling.srcset, image.crossOrigin);
+    }
+  }
+  // Keep the decoded resources available when Chromium switches into pagination.
+  globalThis.ashaPrintImages = [...held.values()];
+  await Promise.all(ashaPrintImages.map(image => image.decode().catch(() => {})));
+
+  function hold(srcset, crossOrigin) {
+    // URLs run to HTML whitespace and may contain commas. A trailing comma
+    // ends a descriptorless candidate. Otherwise skip to the next comma
+    // outside descriptor parentheses. Let Chromium validate each candidate.
+    const url = /[,\t\n\f\r ]*([^,\t\n\f\r ][^\t\n\f\r ]*)/gy;
+    const descriptors = /(?:[^,(]+|\([^)]*(?:\)|$))*,?/y;
+    for (let match; (match = url.exec(srcset));) {
+      const start = url.lastIndex - match[1].length;
+      if (!match[1].endsWith(',')) {
+        descriptors.lastIndex = url.lastIndex;
+        descriptors.exec(srcset);
+        url.lastIndex = descriptors.lastIndex;
+      }
+      const candidate = srcset.slice(start, url.lastIndex);
+      const key = `${crossOrigin}:${candidate}`;
+      if (held.has(key)) continue;
+      const preload = new Image();
+      if (crossOrigin !== null) preload.crossOrigin = crossOrigin;
+      preload.srcset = candidate;
+      held.set(key, preload);
+    }
+  }
+}
+
 // Runs in Chromium with print media active. Chromium exposes the continuous
 // DOM here, so these findings still need verification against the paginated PDF.
 async function inspectPage(widthPt, heightPt) {
@@ -320,7 +358,9 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
       JSON.stringify({ intl: { charset_default: 'UTF-8' } }));
     chrome = new Chrome(browser, profile);
     const requests = new Set();
-    const localAssets = new Set();
+    const localAssets = new Map();
+    const pendingAssets = new Map();
+    let deliveredAssets = 0;
     const { targetId } = await chrome.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await chrome.send('Target.attachToTarget', { targetId, flatten: true });
     chrome.session = sessionId;
@@ -335,19 +375,43 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
       });
     ` });
     const documentUrl = `${ORIGIN}/${encodeURIComponent(basename(source))}`;
-    chrome.handlers.set('Fetch.requestPaused', event => {
-      if (ASSET_TYPES.has(event.resourceType) && event.request.url.startsWith(`${ORIGIN}/`)) {
-        localAssets.add(event.request.url);
+    chrome.handlers.set('Network.loadingFinished', ({ requestId }) => {
+      const asset = pendingAssets.get(requestId);
+      pendingAssets.delete(requestId);
+      if (asset && !asset.delivered) {
+        asset.delivered = true;
+        deliveredAssets++;
       }
-      const request = fulfill(chrome, event, source, documentUrl, html, warn).catch(error => {
+    });
+    chrome.handlers.set('Network.loadingFailed', ({ requestId, canceled }) => {
+      const asset = pendingAssets.get(requestId);
+      pendingAssets.delete(requestId);
+      if (asset && canceled) asset.cancelled = true;
+    });
+    chrome.handlers.set('Fetch.requestPaused', event => {
+      let asset;
+      if (ASSET_TYPES.has(event.resourceType) && event.request.url.startsWith(`${ORIGIN}/`)) {
+        asset = localAssets.get(event.request.url) ?? {};
+        localAssets.set(event.request.url, asset);
+        if (event.networkId) pendingAssets.set(event.networkId, asset);
+      }
+      const warnAsset = (code, detail) => {
+        if (asset) asset.warned = true;
+        warn(code, detail);
+      };
+      const request = fulfill(chrome, event, source, documentUrl, html, warnAsset).catch(error => {
         // A responsive source can be dropped while its paused request is being
         // resolved. Chromium removes the interception ID when that happens.
         if (event.resourceType !== 'Document' && error.protocolCode === -32602 &&
-            error.message === 'Invalid InterceptionId.') return;
+            error.message === 'Invalid InterceptionId.') {
+          if (asset) asset.cancelled = true;
+          return;
+        }
         chrome.fail(error.message);
       }).finally(() => requests.delete(request));
       requests.add(request);
     });
+    await chrome.send('Network.enable');
     await chrome.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     const loaded = new Promise((resolve, reject) => {
       chrome.rejectLoad = reject;
@@ -359,6 +423,7 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
     // Wait for lazy images and layout-selected fonts before the authored print.
     const initial = await chrome.evaluate(`(${inspectPage})(Infinity, Infinity)`);
     for (const { code, detail } of initial.filter(w => w.code.endsWith('_load'))) warn(code, detail);
+    await chrome.evaluate(`(${preloadPictureCandidates})()`);
     await printWithAssets();
     let pages = pageSizes(pdfinfo, pdf);
     if (paper || orientation) {
@@ -378,10 +443,15 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
       if (pages.some(p => !matches(p))) {
         throw new ExportError('paper_size_mismatch', `Printed sheet dimensions differ from ${width} × ${height} pt`);
       }
-    } else {
-      await inspectLayout(pages[0].width_pt, pages[0].height_pt);
     }
     await settleRequests();
+    for (const [url, { cancelled, delivered, warned }] of localAssets) {
+      if (cancelled && !delivered && !warned) warn('asset_load', `Chromium cancelled ${url} before delivery`);
+    }
+    if (!paper && !orientation) {
+      await inspectLayout(pages[0].width_pt, pages[0].height_pt);
+      await settleRequests();
+    }
     return pages;
 
     async function settleRequests() {
@@ -391,15 +461,18 @@ async function render({ browser, source, html, pdf, pdfinfo, paper, orientation,
 
     async function printWithAssets() {
       // Actual pagination can activate media rules that the continuous print
-      // DOM never uses. Discard passes that discover new local assets.
+      // DOM never uses. Retry for new requests and for first deliveries of
+      // assets that an earlier pass requested without receiving.
       let knownAssets;
+      let readyAssets;
       do {
         knownAssets = localAssets.size;
+        readyAssets = deliveredAssets;
         await print(chrome, pdf);
         await settleRequests();
         await chrome.evaluate('document.fonts.ready.then(() => undefined)');
         await settleRequests();
-      } while (localAssets.size !== knownAssets);
+      } while (localAssets.size !== knownAssets || deliveredAssets !== readyAssets);
     }
 
     async function inspectLayout(width, height) {

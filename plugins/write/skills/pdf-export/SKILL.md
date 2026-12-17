@@ -46,6 +46,8 @@ images or fonts, and table headers separated from their rows. Check any forced
 breaks and paper overrides against the author's intent. The automated clipping
 and footer diagnostics use the browser's continuous print layout and can miss
 issues that appear at page boundaries. Review reported asset failures too.
+The exporter checks responsive image candidates before printing, so a missing
+candidate can be reported even if the printed page uses another image.
 
 Return the output path, page count, physical dimensions, preview location, and
 remaining warnings. State any visible defects. If image viewing is unavailable,

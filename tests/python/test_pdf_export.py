@@ -4,12 +4,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
 import unittest
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,6 +102,89 @@ class BrowserTests(unittest.TestCase):
         self.assertIn('Résumé – €10', self.pdf_text()[0])
         self.invoke(self.source('<!doctype html><h1>Résumé – €10</h1>'))
         self.assertIn('Résumé – €10', self.pdf_text()[0])
+
+    def test_picture_uses_print_width_source(self):
+        def chunk(kind, data):
+            return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+        # Use real pixel data so the PNG takes about 400 KB to deliver.
+        width, height = 400, 340
+        pixels = random.Random(21)
+        rows = b''.join(b'\0' + pixels.randbytes(width * 3) for _ in range(height))
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+               + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+        (self.root / 'mobile.png').write_bytes(png)
+        (self.root / 'desktop.png').write_bytes(base64.b64decode(MARK_PNG))
+        source = self.source('''<!doctype html><style>@page { size: letter; margin: 36pt; }</style>
+          <picture><source media="(max-width:768px)" srcset="mobile.png">
+          <img src="desktop.png" width="200" alt="Responsive picture"></picture>''')
+        report = self.invoke(source)
+        images = self.pdf_images()
+        self.assertRegex(images, rf'(?m)^\s*1\s+\d+\s+image\s+{width}\s+{height}\b')
+        self.assertNotRegex(images, r'(?m)^\s*1\s+\d+\s+image\s+1\s+1\b')
+        self.assertEqual(report['warnings'], [])
+
+    def test_preloads_srcset_candidates_and_reports_missing_once(self):
+        data_url = f'data:image/png;base64,{MARK_PNG}'
+        source = self.source(f'''<!doctype html><style>@page {{ size: letter; margin: 36pt; }}</style>
+          <picture><source media="(max-width:768px)"
+            srcset="{data_url} 1x,missing.png 2x,report.html 3x,http://[ 4x">
+          <img width="200" alt="Responsive picture"></picture>
+          <img srcset="{data_url}, absent.png 2x" width="200" alt="Embedded image">''')
+        report = self.invoke(source)
+        images = self.pdf_images()
+        self.assertEqual(len(re.findall(r'(?m)^\s*1\s+\d+\s+image\s+1\s+1\b', images)), 2, images)
+        self.assertCountEqual(report['warnings'], [
+            {'code': 'missing_asset', 'detail': '/missing.png'},
+            {'code': 'missing_asset', 'detail': '/absent.png'},
+        ])
+
+    def test_cancelled_asset_warns_only_without_delivery(self):
+        (self.root / 'cancelled.png').write_bytes(base64.b64decode(MARK_PNG))
+        trace = self.root / 'requests.log'
+        hook = self.source('''import childProcess from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          import { syncBuiltinESMExports } from 'node:module';
+          const spawn = childProcess.spawn;
+          let aborted = false;
+          childProcess.spawn = (...args) => {
+            const child = spawn(...args);
+            const pipe = child.stdio[3];
+            const write = pipe.write.bind(pipe);
+            pipe.write = (json) => {
+              const command = JSON.parse(json.slice(0, -1));
+              if (command.method !== 'Fetch.fulfillRequest' || command.params.body !== process.env.PICTURE_BODY) {
+                return write(json);
+              }
+              appendFileSync(process.env.REQUEST_TRACE, aborted ? 'fulfilled\\n' : 'aborted\\n');
+              if (aborted) return write(json);
+              aborted = true;
+              return write(JSON.stringify({ ...command, method: 'Fetch.failRequest', params: {
+                requestId: command.params.requestId, errorReason: 'Aborted',
+              } }) + '\\0');
+            };
+            return child;
+          };
+          syncBuiltinESMExports();
+        ''', 'cancel-image.mjs')
+        env = {**os.environ, 'NODE_OPTIONS': f'--import={hook}', 'PICTURE_BODY': MARK_PNG,
+               'REQUEST_TRACE': str(trace)}
+        picture = '''<picture><source media="(max-width:1px)" srcset="cancelled.png">
+          <img {attributes} alt="Unselected candidate"></picture>'''
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                trace.write_text('', encoding='utf-8')
+                html = '<!doctype html>' + picture.format(attributes='')
+                if retry:
+                    # The CORS request has a separate image cache entry for the same URL.
+                    html += picture.format(attributes='crossorigin')
+                report = self.invoke(self.source(html), env=env)
+                self.assertEqual(trace.read_text().splitlines(), ['aborted', 'fulfilled'] if retry else ['aborted'])
+                if retry:
+                    self.assertEqual(report['warnings'], [])
+                else:
+                    self.assertEqual([w['code'] for w in report['warnings']], ['asset_load'])
+                    self.assertIn('/cancelled.png', report['warnings'][0]['detail'])
 
     def test_responsive_picture_with_retired_interception(self):
         (self.root / 'selected.png').write_bytes(base64.b64decode(MARK_PNG))
