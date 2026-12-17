@@ -44,7 +44,6 @@
       to { opacity: 1; }
     }
 
-    /* Deliberate defect for the review fixture. */
     @media (max-width: 480px) {
       #save-note {
         display: none;
@@ -68,12 +67,22 @@
   </main>
 
   <script>
+    const note = document.querySelector('#note');
     const saveButton = document.querySelector('#save-note');
     const status = document.querySelector('#save-status');
+    let saveCount = 0;
+
+    note.addEventListener('input', () => {
+      status.textContent = '';
+      status.classList.remove('saved-status');
+    });
 
     // Simulate confirmation without storing or sending data.
     saveButton.addEventListener('click', () => {
-      status.textContent = 'Note saved.';
+      saveCount += 1;
+      status.textContent = saveCount === 1
+        ? 'Note saved.'
+        : `Note saved. Saves this session: ${saveCount}.`;
       status.classList.add('saved-status');
     });
   </script>
