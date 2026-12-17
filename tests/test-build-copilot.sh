@@ -99,6 +99,14 @@ if grep -q 'python3 "\.\./\.\./tools/verify.py"' "$OUT/plugins/asha-code/skills/
 else
   fail "code-verify tool path rewritten and target exists in plugin"
 fi
+for command in code-verify code-review; do
+  if grep -Fq '../../modules/regression-audit.md' "$OUT/plugins/asha-code/skills/$command/SKILL.md" \
+     && [[ -f "$OUT/plugins/asha-code/modules/regression-audit.md" ]]; then
+    ok "$command can load the packaged regression audit"
+  else
+    fail "$command can load the packaged regression audit"
+  fi
+done
 # Orchestration is self-contained because local harness installs do not mount
 # support modules beside generated command skills.
 if [[ ! -e "$OUT/plugins/asha-code/modules/complexity-routing.md" ]] \

@@ -596,6 +596,12 @@ else
   nope "rp plugin has incomplete bundled helpers"
 fi
 
+if check_code_audit_guide; then
+  pass "code regression audit guide is present"
+else
+  nope "code plugin is missing a readable regression audit guide"
+fi
+
 check_search_index
 
 declare_pass_tool="$ASHA/plugins/session/tools/declare-pass.sh"

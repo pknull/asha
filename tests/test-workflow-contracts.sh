@@ -25,6 +25,8 @@ assert_absent() {
 }
 
 CODE_COMMAND="$REPO_ROOT/plugins/code/commands/orchestrate.md"
+VERIFY_COMMAND="$REPO_ROOT/plugins/code/commands/verify.md"
+REVIEW_COMMAND="$REPO_ROOT/plugins/code/commands/review.md"
 PANEL_COMMAND="$REPO_ROOT/plugins/panel/commands/panel.md"
 PANEL_CODIFIER="$REPO_ROOT/plugins/panel/agents/codifier.md"
 
@@ -42,6 +44,13 @@ assert_absent "harness model labels removed (Opus)" 'Opus' "$CODE_COMMAND"
 [[ ! -e "$REPO_ROOT/plugins/code/modules/complexity-routing.md" ]] && ok "uninstalled routing dependency removed" || fail "uninstalled routing dependency removed"
 [[ ! -e "$REPO_ROOT/plugins/code/modules/code.md" ]] && ok "orphan code module removed" || fail "orphan code module removed"
 [[ ! -e "$REPO_ROOT/plugins/code/modules/parallel-agents.md" ]] && ok "orphan parallel-agents module removed" || fail "orphan parallel-agents module removed"
+
+echo "--- opt-in regression test audit ---"
+for command in "$VERIFY_COMMAND" "$REVIEW_COMMAND"; do
+  name="$(basename "$command" .md)"
+  assert_contains "$name exposes the audit option" '--audit' "$command"
+  assert_contains "$name loads the shared audit guide" '$ASHA_ROOT/plugins/code/modules/regression-audit.md' "$command"
+done
 
 echo "--- compact panel persistence ---"
 for interface in '--quick' '--think' '--interview' '--list' '--show' '--resume' '--abandon'; do

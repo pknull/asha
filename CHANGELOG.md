@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — code 1.12.0
+
+- `code:verify` and `code:review` take `--audit TARGET` to check which regressions
+  a named test, fix or bounded diff actually catches. The audit uses the
+  project's runner in isolation and reports the evidence and gaps.
+
 ## Unreleased — session 3.12.4
 
 - The Control guide tells a Pi chair how to wait for a job without blocking: run

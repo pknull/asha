@@ -1,6 +1,6 @@
 # Code Plugin
 
-**Version**: 1.11.0
+**Version**: 1.12.0
 
 Development workflows for implementation, debugging, review, refactoring,
 verification, game UX design review, PostgreSQL work, technical diagrams, and
@@ -12,6 +12,7 @@ guarded issue processing.
 |---|---|---|
 | Review a local diff | `/code:review` | Runs separate security, logic, edge-case, and maintainability lenses, then validates findings |
 | Run repository checks | `/code:verify` | Detects the project type and runs the appropriate type, lint, test, and security tools |
+| Check what a regression test catches | `/code:verify --audit TARGET` or `/code:review --audit TARGET` | Collects focused evidence with the repository's own runner |
 | Implement a non-trivial change | `/code:orchestrate` | Routes the task through bounded specialist phases and preserves handoffs |
 | Process eligible GitHub issues unattended | `/code:issue-loop` | Isolated worktrees, mechanical test gates, cold review, draft PRs only |
 | Diagnose one difficult bug | Ask for the `debugger` agent | Direct specialist use is clearer than a full feature workflow |
@@ -57,7 +58,7 @@ and run the final review phase.
 
 ## Commands
 
-### `/code:review [path|--all]`
+### `/code:review [path|--all|--audit TARGET]`
 
 - No arguments reviews staged changes.
 - A path reviews that file or subtree.
@@ -68,7 +69,7 @@ and run the final review phase.
 Use it before a commit or after a risky implementation. Split diffs larger
 than roughly 1,000 lines when possible so findings remain attributable.
 
-### `/code:verify [--quick|--full|--file PATH]`
+### `/code:verify [--quick|--full|--file PATH|--audit TARGET]`
 
 | Mode | Intended use |
 |---|---|
@@ -76,10 +77,24 @@ than roughly 1,000 lines when possible so findings remain attributable.
 | default | Types, lint, and tests before commit |
 | `--full` | Security and dependency checks before a PR or release |
 | `--file PATH` | Quick checks on one file while editing; an error with `--full` or a standard or full `--level` |
+| `--audit TARGET` | Focused regression evidence for a test, fix, or bounded diff |
 
 The verifier detects TypeScript, Python, Go, Java, and Rust projects from
 their project files. It reads no configuration file; when detection does not
 fit, the command infers narrow checks from the repository's own manifests.
+
+### Regression test audit
+
+Pass `--audit TARGET` to either workflow, or explicitly ask the rendered
+`code-verify` or `code-review` workflow for a regression test audit. Name the
+test or give the fix or diff and the behavior it should protect. For example,
+`/code:review --audit test_rejects_empty_input` checks whether that case runs,
+reaches the relevant code, and detects a break.
+
+The [audit guide](modules/regression-audit.md) calls for the smallest applicable
+comparison in isolation. The report identifies which cases ran, what they
+caught or missed, and what remains unverified. Project edits require separate
+authorization through the ordinary workflow.
 
 ### `/code:orchestrate TYPE DESCRIPTION`
 

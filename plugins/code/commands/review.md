@@ -1,7 +1,7 @@
 ---
 name: code-review
-description: "Review code changes with parallel specialized reviewers"
-argument-hint: "[path] | --all"
+description: "Review code changes with specialized reviewers or audit a regression test"
+argument-hint: "[path | --all | --audit TARGET]"
 allowed-tools: ["Task", "Bash", "Read", "Grep", "Glob"]
 ---
 
@@ -15,9 +15,19 @@ Review local code changes with parallel specialized reviewers and validation.
 /code:review              # Review staged changes (git diff --cached)
 /code:review <path>       # Review specific file(s)
 /code:review --all        # Review all uncommitted changes (git diff)
+/code:review --audit test_rejects_empty_input
 ```
 
 ## Execution
+
+When the request includes `--audit TARGET` or explicitly asks for a regression
+test audit, run the [regression audit guide]($ASHA_ROOT/plugins/code/modules/regression-audit.md)
+using the project's supported runner. Resolve the source path with the Asha
+root from the wrapper or configuration. A packaged relative path is relative
+to this workflow file. Use audit mode on its own. If the target is missing or
+ambiguous, establish it before running tests. If the guide is unavailable,
+report the audit as unverified. Stop after reporting the audit results. This
+mode can audit a test in an unchanged checkout.
 
 ### Step 1: Gather Changes
 
