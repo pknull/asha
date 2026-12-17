@@ -28,7 +28,7 @@ def _git(repo: Path, *args: str) -> None:
 def _make_repo(root: Path, name: str = "repo") -> Path:
     repo = root / name
     repo.mkdir()
-    _git(repo, "init", "-q")
+    _git(repo, "init", "-q", "-b", "master")
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "Test")
     (repo / "f.txt").write_text("one\n")

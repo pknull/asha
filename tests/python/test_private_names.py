@@ -392,7 +392,7 @@ class PrivateNamesTests(unittest.TestCase):
 
     def bare(self, name):
         path = self.base / f"{name}.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "-b", "master", "--bare", str(path)], check=True, capture_output=True)
         self.git("remote", "add", name, str(path))
         return path
 
@@ -621,7 +621,7 @@ class PrivateNamesTests(unittest.TestCase):
 
     def test_the_hook_runs_a_trusted_guard_or_skips(self):
         self.config.write_text("name: Wendeline\n", encoding="utf-8")
-        self.git("init", "-q")
+        self.git("init", "-q", "-b", "master")
         self.write("a.md", "clean\n")
         self.git("add", "a.md")
         self.git("commit", "-q", "-m", "base")
