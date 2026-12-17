@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — write 1.16.0
+
+- `write-pdf-export` prints local HTML or Markdown and uses the rendered PDF to
+  verify sheet dimensions and produce numbered page previews for visual review.
+
 ## Unreleased — session 3.12.4
 
 - The Control guide tells a Pi chair how to wait for a job without blocking: run

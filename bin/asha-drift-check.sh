@@ -585,7 +585,7 @@ done
 [[ $gone -eq 0 ]] && pass "installer scripts present"
 
 if check_write_helpers; then
-  pass "writing helpers and clean-projection dependency are present"
+  pass "bundled writing helpers are present (including the PDF export entry point)"
 else
   nope "write plugin has incomplete bundled helpers"
 fi
