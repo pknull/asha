@@ -50,6 +50,7 @@ assert_contains "guide defaults to the working copy" '/code:review --guide' "$CO
 assert_contains "guide accepts a branch candidate" '--guide --branch' "$CODE_REVIEW"
 assert_contains "guide accepts a pull request" '--guide --pr' "$CODE_REVIEW"
 assert_contains "guide resolves divergence before gathering evidence" 'git merge-base --all' "$CODE_REVIEW"
+assert_contains "guide keeps the index time so same-second edits stay visible" 'modification time preserved (`cp -p`)' "$CODE_REVIEW"
 assert_contains "guide stops before the ordinary review" 'return before Step 1' "$CODE_REVIEW"
 assert_contains "ordinary review still runs the four lenses" 'The four lenses below always run' "$CODE_REVIEW"
 
