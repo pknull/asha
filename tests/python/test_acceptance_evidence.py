@@ -29,6 +29,13 @@ def run_tool(*args):
     return json.loads(result.stdout)
 
 
+def command_block(marker):
+    """The one bash block of the command that contains marker."""
+    blocks = [part.split("```", 1)[0] for part in COMMAND.read_text().split("```bash\n")[1:]]
+    [block] = [block for block in blocks if marker in block]
+    return block
+
+
 @pytest.fixture
 def criteria_file(tmp_path):
     brief = tmp_path / "brief.json"
@@ -66,6 +73,48 @@ def test_lists_criteria_in_original_order_and_wording(criteria_file):
         {"id": f"AC-{number}", "criterion": criterion}
         for number, criterion in enumerate(CRITERIA, 1)
     ]
+
+
+def test_ledger_step_needs_a_valid_brief_and_never_replaces_a_ledger(tmp_path):
+    brief, ledger = tmp_path / "brief.json", tmp_path / "criteria.json"
+
+    def save_ledger():
+        return subprocess.run(
+            ["bash", "-c", command_block('acceptance_evidence.py" criteria')],
+            env={"PATH": os.environ["PATH"], "ASHA_ROOT": str(TOOL.parents[3]), "run_dir": str(tmp_path)},
+            capture_output=True, text=True,
+        )
+
+    brief.write_text('["No closing bracket"', encoding="utf-8")
+    assert save_ledger().returncode != 0
+    assert not ledger.exists()
+
+    brief.write_text(json.dumps(CRITERIA), encoding="utf-8")
+    assert save_ledger().returncode == 0
+    assert json.loads(ledger.read_text()) == run_tool("criteria", brief)
+
+    edited = json.dumps([{"id": "AC-3", "criterion": "Agreed later."}])
+    ledger.write_text(edited, encoding="utf-8")
+    rerun = save_ledger()
+    assert rerun.returncode != 0
+    assert f"{ledger} already exists" in rerun.stderr
+    assert ledger.read_text() == edited
+
+
+@pytest.mark.parametrize(("ledger", "reason"), [
+    ({"AC-1": CRITERIA[0]}, "nonempty JSON array"),
+    ([], "nonempty JSON array"),
+    ([CRITERIA[0]], "nonempty JSON array"),
+    ([{"criterion": CRITERIA[0]}], "nonempty JSON array"),
+    ([{"id": "AC-1", "criterion": " "}], "nonempty JSON array"),
+    ([{"id": "AC-1", "criterion": CRITERIA[0]}] * 2, "unique IDs"),
+])
+def test_check_refuses_a_ledger_it_cannot_rely_on(criteria_file, ledger, reason):
+    criteria_file.write_text(json.dumps(ledger), encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        check(criteria_file, [verified("AC-1")])
+    assert refused.value.returncode == 2
+    assert reason in refused.value.stderr
 
 
 def test_green_suite_reports_unexercised_old_save_check(criteria_file):
@@ -166,17 +215,14 @@ def test_jj_candidate_excludes_only_its_review_file(tmp_path):
         encoding="utf-8",
     )
 
-    def run(*args):
-        return subprocess.run(args, cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+    def run(*args, **changes):
+        return subprocess.run(
+            args, cwd=repo, env={**env, **changes}, capture_output=True, text=True, check=True,
+        ).stdout.strip()
 
-    candidate_block = next(
-        block.split("```", 1)[0]
-        for block in COMMAND.read_text().split("```bash\n")[1:]
-        if block.startswith("set -euo pipefail\n")
-    )
-
-    def candidate():
-        return run("bash", "-c", candidate_block + 'printf "%s\\n" "$candidate"')
+    def candidate(run_dir=run_dir):
+        # Only what the step prints can reach the shell that runs the check.
+        return run("bash", "-c", command_block("jj log -r @-"), run_dir=run_dir)
 
     run("jj", "git", "init")
     source = repo / "source.bin"
@@ -189,6 +235,7 @@ def test_jj_candidate_excludes_only_its_review_file(tmp_path):
     ledger = review.with_name("criteria.json")
     ledger.write_text(json.dumps(run_tool("criteria", brief)), encoding="utf-8")
     reviewed = candidate()
+    assert reviewed.startswith("jj:")
 
     rows = [verified(criterion_id, candidate=reviewed) for criterion_id in ("AC-1", "AC-2")]
     review.write_text(json.dumps({
@@ -201,15 +248,24 @@ def test_jj_candidate_excludes_only_its_review_file(tmp_path):
 
     review.write_text(review.read_text() + "\n", encoding="utf-8")
     assert candidate() == reviewed
-    unrelated = repo / "Work/unrelated.txt"
-    unrelated.write_text("untracked input", encoding="utf-8")
-    assert candidate() != reviewed
-    unrelated.unlink()
-    assert candidate() == reviewed
+    for spelling in (f"./{run_dir}", f"{run_dir}/", str(repo / run_dir)):
+        assert candidate(spelling) == reviewed
+    for name in ("Work/unrelated.txt", "Work/code-orchestrate/other/review.json"):
+        unrelated = repo / name
+        unrelated.parent.mkdir(exist_ok=True)
+        unrelated.write_text("untracked input", encoding="utf-8")
+        assert candidate() != reviewed
+        unrelated.unlink()
+        assert candidate() == reviewed
     source.write_bytes(b"\0changed")
     current = candidate()
     assert current != reviewed
     assert run_tool("check", ledger, review, "--candidate", current)["verdict"] == "NEEDS WORK"
+
+    # The same diff on a different base is another candidate.
+    (repo / "base.txt").write_text("landed underneath", encoding="utf-8")
+    run("jj", "squash", "base.txt")
+    assert candidate() != current
 
 
 def test_fix_requires_current_evidence_for_affected_criterion(criteria_file):

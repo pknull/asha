@@ -65,6 +65,11 @@ def setUpModule():
     unittest.addModuleCleanup(patcher.stop)
 
 
+def tearDownModule():
+    """pytest runs this hook but never the cleanups, which would leave HOME patched."""
+    unittest.doModuleCleanups()
+
+
 def assert_no_token_fragment(test, text, token=SYNTHETIC_TOKEN):
     """No 8-character piece of the token survives, in any case."""
     low = text.lower()

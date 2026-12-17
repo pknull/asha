@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — code 1.12.1
+
+- `code-orchestrate` no longer empties or replaces an acceptance ledger: a
+  malformed brief leaves none behind, and a rerun over an existing one stops.
+  The fingerprint step prints the candidate ID so a later shell can pass it to
+  the check, and accepts `run_dir` with a leading `./` or as an absolute path.
+- `code:review --guide` cleans up its temporary index without `rm -rf`, which
+  the policy guard can refuse, and says that reading a split index updates the
+  timestamp of Git's shared index file.
+
 ## Unreleased — session 3.12.5, code 1.12.0, write 1.16.0
 
 - The standard chair brief (not OpenCode's opt-in compact one) now says two
