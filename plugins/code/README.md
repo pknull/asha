@@ -11,6 +11,7 @@ guarded issue processing.
 | Need | Use | Why |
 |---|---|---|
 | Review a local diff | `/code:review` | Runs separate security, logic, edge-case, and maintainability lenses, then validates findings |
+| Find a reading order for a large or mixed diff | `/code:review --guide` | Starts with the contract, then points to key implementation, tests, and paths to skim |
 | Run repository checks | `/code:verify` | Detects the project type and runs the appropriate type, lint, test, and security tools |
 | Implement a non-trivial change | `/code:orchestrate` | Routes the task through bounded specialist phases and preserves handoffs |
 | Process eligible GitHub issues unattended | `/code:issue-loop` | Isolated worktrees, mechanical test gates, cold review, draft PRs only |
@@ -32,8 +33,10 @@ chain of agents manually.
 | Harness | Invocation |
 |---|---|
 | Claude Code | Use the slash commands shown below, such as `/code:review --all` |
+| OpenCode | Use the native command, such as `/code-review --guide` |
 | OpenAI Codex | Ask for the operation or name the rendered skill, such as `code-review` |
 | GitHub Copilot CLI | Ask for the operation or name the rendered skill, such as `code-review` |
+| Pi | Use the prompt template, such as `/code-review --guide` |
 
 Codex and Copilot receive command workflows as generated skills. They do not
 gain custom slash commands that their harnesses do not support.
@@ -67,6 +70,25 @@ and run the final review phase.
 
 Use it before a commit or after a risky implementation. Split diffs larger
 than roughly 1,000 lines when possible so findings remain attributable.
+
+#### Human diff guide
+
+```text
+/code:review --guide
+/code:review --guide --staged
+/code:review --guide --branch feature --base master
+/code:review --guide --pr https://github.com/OWNER/REPO/pull/42
+```
+
+On Codex or Copilot, ask `code-review` for a human reading guide and name the
+same scope. The default Git scope is the net working-copy diff, including
+untracked files. A branch guide starts from the merge base unless you ask for
+an exact comparison. In jj, the guide can read recorded revisions without
+snapshotting. Supply a patch to include edits outside the recorded snapshot.
+
+The guide reports the scope, risk questions with hunk references, tests tied
+to behavior, and paths to skim or check separately. It calls out any missing
+evidence and stays in the conversation. Use the ordinary review for a verdict.
 
 ### `/code:verify [--quick|--full|--file PATH]`
 

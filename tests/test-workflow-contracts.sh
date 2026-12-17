@@ -25,6 +25,7 @@ assert_absent() {
 }
 
 CODE_COMMAND="$REPO_ROOT/plugins/code/commands/orchestrate.md"
+CODE_REVIEW="$REPO_ROOT/plugins/code/commands/review.md"
 PANEL_COMMAND="$REPO_ROOT/plugins/panel/commands/panel.md"
 PANEL_CODIFIER="$REPO_ROOT/plugins/panel/agents/codifier.md"
 
@@ -42,6 +43,15 @@ assert_absent "harness model labels removed (Opus)" 'Opus' "$CODE_COMMAND"
 [[ ! -e "$REPO_ROOT/plugins/code/modules/complexity-routing.md" ]] && ok "uninstalled routing dependency removed" || fail "uninstalled routing dependency removed"
 [[ ! -e "$REPO_ROOT/plugins/code/modules/code.md" ]] && ok "orphan code module removed" || fail "orphan code module removed"
 [[ ! -e "$REPO_ROOT/plugins/code/modules/parallel-agents.md" ]] && ok "orphan parallel-agents module removed" || fail "orphan parallel-agents module removed"
+
+echo "--- read-only review guide ---"
+assert_contains "review receives the native command arguments" '$ARGUMENTS' "$CODE_REVIEW"
+assert_contains "guide defaults to the working copy" '/code:review --guide' "$CODE_REVIEW"
+assert_contains "guide accepts a branch candidate" '--guide --branch' "$CODE_REVIEW"
+assert_contains "guide accepts a pull request" '--guide --pr' "$CODE_REVIEW"
+assert_contains "guide resolves divergence before gathering evidence" 'git merge-base --all' "$CODE_REVIEW"
+assert_contains "guide stops before the ordinary review" 'return before Step 1' "$CODE_REVIEW"
+assert_contains "ordinary review still runs the four lenses" 'The four lenses below always run' "$CODE_REVIEW"
 
 echo "--- compact panel persistence ---"
 for interface in '--quick' '--think' '--interview' '--list' '--show' '--resume' '--abandon'; do
