@@ -14,7 +14,6 @@ import json
 import sqlite3
 import stat
 import threading
-import secrets
 from pathlib import Path
 from contextlib import contextmanager
 from typing import Any, Iterator
@@ -697,6 +696,7 @@ class ControlDatabase:
                     with _directory_fd(root, create=True, managed_start=_managed_start(root, ("state", "control"))) as target_dir:
                         if os.listdir(target_dir):
                             raise DatabaseError("restore requires an empty Control state directory")
+                        import secrets
                         temporary = ".restore-" + secrets.token_hex(12) + ".sqlite3"
                         target_fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC, 0o600, dir_fd=target_dir)
                         try:

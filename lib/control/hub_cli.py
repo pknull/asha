@@ -8,6 +8,7 @@ import subprocess
 import sys
 import uuid
 import time
+from types import SimpleNamespace
 
 from .config import CLOSE_WAIT_DEFAULT, load_config
 from .database import DATABASE_NAME
@@ -297,40 +298,7 @@ def _subagent_list(value):
     return [tuple(entry.partition('=')[::2]) for entry in entries]
 
 
-def dispatch(argv, *, env):
-    """None means this is an existing structured-session verb."""
-    if not argv:
-        return None
-    verb = argv[0]
-    config = load_config(env)
-    hub = Hub(config, env=env)
-    if verb == 'experience':
-        # Retired (N2); refused by name so the word never falls through to another meaning.
-        print(EXPERIENCE_RETIRED, file=sys.stderr)
-        return 2
-    def is_managed(sid):
-        from .session_store import SessionStore, SessionsUninitialized
-        try:
-            with SessionStore(config) as sessions, sessions.db.transaction() as c:
-                return c.execute('SELECT 1 FROM managed_sessions WHERE session_id=?', (sid,)).fetchone() is not None
-        except SessionsUninitialized:
-            return False
-    always = {'launch', 'attach', 'close', 'report', 'event', 'event-lost', 'messages', 'ack-message', 'list', 'read',
-              'handoff', 'wait', 'availability'}
-    def is_legacy_room(sid):
-        """A Room `list --all` shows that neither the hub nor the managed store owns."""
-        try:
-            sid = identifier(sid)
-            # The managed check is one indexed read; the listing scans every Room record.
-            return not is_managed(sid) and sid in _listed_matches(config, hub, sid, room_names=False)
-        except (ValueError, OSError):
-            return False
-    if verb not in always:
-        if verb not in {'show', 'send', 'stop', 'resume'} or len(argv) < 2:
-            return None
-        # `list --all` shows legacy Rooms, so `show` resolves them too (#127).
-        if not hub.owns(argv[1]) and not (verb == 'show' and is_legacy_room(argv[1])):
-            return None
+def _parser(verb):
     parser = argparse.ArgumentParser(prog='asha control session ' + verb)
     parser.add_argument('--json', action='store_true')
     if verb == 'launch':
@@ -440,7 +408,72 @@ def dispatch(argv, *, env):
         # Accepted and ignored for one release: workers briefed before N2 still pass them.
         for obsolete in ('--experience-file', '--experience-ref', '--supersedes', '--key'):
             parser.add_argument(obsolete, help=argparse.SUPPRESS)
-    args = parser.parse_args(argv[1:])
+    return parser
+
+
+_TOOL_EVENT_FLAGS = {'--event': ('event', str), '--emitted-at': ('emitted_at', float),
+                     '--native-id': ('native_id', str), '--cwd': ('cwd', str)}
+
+
+def _tool_event_arguments(argv):
+    """What argparse would return for the arguments a tool call's hook sends, or None to let argparse decide.
+
+    Two of these run per tool call, and building a parser costs more than
+    applying one: on Python 3.14 it loads dataclasses and inspect.
+    """
+    values = dict.fromkeys(('event', 'emitted_at', 'cwd', 'background_tasks', 'source', 'error', 'agent_id',
+                            'agent_type', 'subagents', 'native_id', 'text'))
+    for flag, value in zip(argv[::2], argv[1::2]):
+        if flag not in _TOOL_EVENT_FLAGS or value.startswith('-'):
+            return None
+        name, convert = _TOOL_EVENT_FLAGS[flag]
+        try:
+            values[name] = convert(value)
+        except ValueError:
+            return None
+    if len(argv) % 2 or values['event'] is None:
+        return None
+    return SimpleNamespace(**values, json=False, stop_hook_active=False)
+
+
+def dispatch(argv, *, env):
+    """None means this is an existing structured-session verb."""
+    if not argv:
+        return None
+    verb = argv[0]
+    config = load_config(env)
+    hub = Hub(config, env=env)
+    if verb == 'experience':
+        # Retired (N2); refused by name so the word never falls through to another meaning.
+        print(EXPERIENCE_RETIRED, file=sys.stderr)
+        return 2
+    def is_managed(sid):
+        from .session_store import SessionStore, SessionsUninitialized
+        try:
+            with SessionStore(config) as sessions, sessions.db.transaction() as c:
+                return c.execute('SELECT 1 FROM managed_sessions WHERE session_id=?', (sid,)).fetchone() is not None
+        except SessionsUninitialized:
+            return False
+    always = {'launch', 'attach', 'close', 'report', 'event', 'event-lost', 'messages', 'ack-message', 'list', 'read',
+              'handoff', 'wait', 'availability'}
+    def is_legacy_room(sid):
+        """A Room `list --all` shows that neither the hub nor the managed store owns."""
+        try:
+            sid = identifier(sid)
+            # The managed check is one indexed read; the listing scans every Room record.
+            return not is_managed(sid) and sid in _listed_matches(config, hub, sid, room_names=False)
+        except (ValueError, OSError):
+            return False
+    if verb not in always:
+        if verb not in {'show', 'send', 'stop', 'resume'} or len(argv) < 2:
+            return None
+        # `list --all` shows legacy Rooms, so `show` resolves them too (#127).
+        if not hub.owns(argv[1]) and not (verb == 'show' and is_legacy_room(argv[1])):
+            return None
+    args = _tool_event_arguments(argv[1:]) if verb == 'event' else None
+    if args is None:
+        parser = _parser(verb)
+        args = parser.parse_args(argv[1:])
     try:
         if verb in {'launch', 'resume'} and args.max_turns is not None:
             args.max_turns = _bounded_integer(args.max_turns, 1, 100,

@@ -22,9 +22,8 @@ _SESSION_TOOLS = _ROOT / "plugins" / "session" / "tools"
 if str(_SESSION_TOOLS) not in sys.path:
     sys.path.insert(0, str(_SESSION_TOOLS))
 
-from memory_v2 import read_published_snapshot  # type: ignore  # noqa: E402
-from project_root import detect_workspace  # type: ignore  # noqa: E402
-from workspace_manifest import validate_manifest  # type: ignore  # noqa: E402
+# The session tools are imported where they are used: Rooms import this module,
+# so every hook event would otherwise load them.
 
 PROJECT_LIST_CONTRACT = "asha.orchestration-project-list.v1"
 MAX_DISCOVERED_DIRECTORIES = 512
@@ -68,6 +67,7 @@ def display_name(root: Path, fallback: str) -> str:
 
 
 def _project_id(root: Path) -> str | None:
+    from memory_v2 import read_published_snapshot  # type: ignore
     try:
         return read_published_snapshot(root).project_id
     except Exception:  # noqa: BLE001 - unpublished project: fall back to its own config
@@ -167,6 +167,8 @@ def list_projects(
     start: Path, *, depth: int = DEFAULT_DEPTH, match: str | None = None,
 ) -> dict[str, Any]:
     """Build the closed project-list payload for `start`."""
+    from project_root import detect_workspace  # type: ignore
+    from workspace_manifest import validate_manifest  # type: ignore
     if not 1 <= depth <= MAX_DEPTH:
         raise ProjectIndexError(f"depth must be between 1 and {MAX_DEPTH}")
     root = Path(start).expanduser().resolve()

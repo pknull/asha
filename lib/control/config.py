@@ -8,9 +8,8 @@ import posixpath
 import re
 import stat
 import unicodedata
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Any
+from typing import Any, Mapping, NamedTuple
 
 
 HARNESSES = frozenset({"claude", "codex", "copilot", "opencode", "pi", "freehand"})
@@ -55,8 +54,8 @@ CLOSE_WAIT_DEFAULT = 180
 CLOSE_WAIT_LIMIT = 600
 
 
-@dataclass(frozen=True)
-class ControlConfig:
+# Not a dataclass: that import alone is a fifth of a tool event's start-up.
+class ControlConfig(NamedTuple):
     config_path: Path
     home: Path
     asha_home: Path

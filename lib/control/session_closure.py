@@ -45,7 +45,6 @@ _SESSION_TOOLS = _ROOT / "plugins" / "session" / "tools"
 if str(_SESSION_TOOLS) not in sys.path:
     sys.path.insert(0, str(_SESSION_TOOLS))
 
-import memory_v2  # type: ignore  # noqa: E402
 from path_safety import secure_path, secure_project_root  # type: ignore  # noqa: E402
 
 MEMORY_FILES = ("activeContext.md", "decisions.md")
@@ -70,11 +69,20 @@ POINTER_ENTER_DELAY = {"codex": 0.25}
 STALE_OBSERVATION_SECONDS = 300
 
 
+def __getattr__(name: str):
+    """``closure.memory_v2``, loaded on first use: every hook event imports this module and none publishes."""
+    if name == "memory_v2":
+        import memory_v2  # type: ignore
+        return memory_v2
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
 def _digest_or_none(path: Path):
+    import memory_v2  # type: ignore
     try:
         raw = _bounded_read(path, memory_v2.DECISIONS_LIMIT, path.name)[0]
     except FileNotFoundError:
@@ -107,6 +115,7 @@ def _bounded_read(path: Path, maximum: int, label: str) -> tuple[bytes, int]:
 
 def memory_destination(project: str) -> dict:
     """Describe where this session's handoff would land, without writing."""
+    import memory_v2  # type: ignore
     try:
         root = secure_project_root(Path(project))
         memory_v2.require_v2_config(root)
@@ -303,6 +312,7 @@ def publish_handoff(project: str, active_file: str, decisions_file: str, *, expe
     agent read before drafting; a differing live digest refuses the write so a
     newer publication is never overwritten. No Git seam exists on this path.
     """
+    import memory_v2  # type: ignore
     root = secure_project_root(Path(project))
     active_raw, _ = _bounded_read(_draft_path(active_file, "active draft"), memory_v2.ACTIVE_LIMIT, "active draft")
     decisions_raw, _ = _bounded_read(_draft_path(decisions_file, "decisions draft"), memory_v2.DECISIONS_LIMIT, "decisions draft")
@@ -351,6 +361,7 @@ def publish_component(anchor: Path, relative: str, active_file: str, decisions_f
     authority over the name, run before anything is created, under the lock and
     at the commit check. Returns the publication receipt; no Git seam exists.
     """
+    import memory_v2  # type: ignore
     active_raw, _ = _bounded_read(_draft_path(active_file, "active draft"), memory_v2.ACTIVE_LIMIT, "active draft")
     decisions_raw, _ = _bounded_read(_draft_path(decisions_file, "decisions draft"), memory_v2.DECISIONS_LIMIT, "decisions draft")
     try:

@@ -9,9 +9,8 @@ import sys
 import time
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from .config import is_canonical_absolute_path
 from .process import bounded_process, capture_bytes
@@ -77,8 +76,7 @@ class TmuxError(ValueError):
     """A tmux precondition, invocation, or identity check failed."""
 
 
-@dataclass(frozen=True)
-class PaneFacts:
+class PaneFacts(NamedTuple):
     pane_id: str
     pane_pid: int | None
     dead: bool
