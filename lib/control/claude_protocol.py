@@ -11,6 +11,22 @@ import uuid
 
 from .store import StoreError
 
+WORK_FRAMES = frozenset({"assistant", "user", "result", "stream_event", "tool_progress"})
+
+
+def carries_work(value):
+    """Whether a frame carries, starts or asks about model work.
+
+    Claude Code adds status frames between releases, so an unknown one is status.
+    A frame without a usable type or system subtype cannot be told apart and counts as work.
+    """
+    kind, subtype = value.get("type"), value.get("subtype")
+    if not isinstance(kind, str):
+        return True
+    if kind == "system":
+        return not isinstance(subtype, str) or subtype == "init" or subtype.startswith("task_")
+    return kind in WORK_FRAMES or kind.startswith("control_")
+
 
 class ClaudeProtocol:
     def __init__(self, prompt, *, native_id=None, message_id=None,
@@ -97,10 +113,9 @@ class ClaudeProtocol:
         if self.terminal:
             if kind == "rate_limit_event":
                 return list(decode_claude(value))
-            # Claude 2.1.263 emits command bookkeeping after the result. This
-            # carries no model work and cannot change the retained outcome.
-            if kind == "command_lifecycle" or (kind == "system" and value.get("subtype") in
-                    ("session_state_changed", "hook_started", "hook_progress", "hook_response")):
+            # Status after the result (command bookkeeping on 2.1.263, hooks)
+            # cannot change the retained outcome.
+            if not carries_work(value):
                 return []
             raise StoreError("provider emitted work after its terminal result")
         if kind == "control_response":
@@ -119,6 +134,8 @@ class ClaudeProtocol:
                 return list(decode_claude(value))
             if kind == "rate_limit_event":
                 return list(decode_claude(value))
+            if not carries_work(value):
+                return []
             raise StoreError("native provider emitted work before initialization acknowledgment")
         if kind == "control_request":
             request_id, payload = value.get("request_id"), value.get("request")

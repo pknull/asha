@@ -51,6 +51,53 @@ class ClaudeProtocolTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             ClaudeProtocol("Assignment").feed({"type": "system", "subtype": "init"})
 
+    # Invented names: the next Claude Code release may send any of these shapes.
+    UNKNOWN_STATUS = ({"type": "system", "subtype": "invented_status", "detail": {"n": 1}},
+                      {"type": "invented_notice", "text": "x"})
+    # Each of these carries, starts or asks about model work.
+    WORK = ({"type": "assistant", "message": {"content": []}},
+            {"type": "user", "uuid": "message-1"},
+            {"type": "result", "subtype": "success"},
+            {"type": "stream_event", "event": {}},
+            {"type": "tool_progress", "tool_use_id": "t"},
+            {"type": "control_request", "request_id": "n", "request": {"subtype": "can_use_tool"}},
+            {"type": "control_cancel_request", "request_id": "n"},
+            {"type": "control_invented", "request_id": "n"},
+            {"type": "system", "subtype": "init", "session_id": "s"},
+            {"type": "system", "subtype": "task_started", "task_type": "local_agent", "task_id": "c"},
+            {"type": "system", "subtype": "task_invented", "task_id": "c"},
+            {"type": "system"}, {"type": "system", "subtype": []}, {"type": None}, {"type": []}, {})
+
+    def test_unknown_status_before_the_handshake_is_ignored_and_releases_nothing(self):
+        protocol = ClaudeProtocol("Assignment", message_id="message-1")
+        for frame in self.UNKNOWN_STATUS:
+            with self.subTest(frame=frame):
+                self.assertEqual(protocol.feed(frame), [])
+        self.assertFalse(protocol.initialized)
+        self.assertEqual(len(protocol.outbound), 1)
+        self.assertEqual(json.loads(protocol.outbound[0]["raw"])["type"], "control_request")
+        protocol.feed({"type": "control_response",
+                       "response": {"request_id": protocol.initialize_id, "subtype": "success"}})
+        self.assertTrue(protocol.initialized)
+        self.assertEqual(json.loads(protocol.outbound[-1]["raw"])["message"]["content"], "Assignment")
+
+    def test_unknown_status_after_the_result_is_ignored_and_keeps_the_outcome(self):
+        protocol = self.protocol()
+        self.assertEqual(protocol.feed({"type": "result", "subtype": "success"})[-1][0], "completed")
+        for frame in self.UNKNOWN_STATUS:
+            with self.subTest(frame=frame):
+                self.assertEqual(protocol.feed(frame), [])
+        self.assertTrue(protocol.terminal)
+
+    def test_work_outside_the_turn_still_fails_it(self):
+        for frame in self.WORK:
+            with self.subTest(phase="before", frame=frame), self.assertRaisesRegex(StoreError, "before initialization"):
+                ClaudeProtocol("Assignment", open_request=lambda *_: None).feed(frame)
+            protocol = self.protocol(open_request=lambda *_: None)
+            protocol.feed({"type": "result", "subtype": "success"})
+            with self.subTest(phase="after", frame=frame), self.assertRaisesRegex(StoreError, "after its terminal"):
+                protocol.feed(frame)
+
     def test_duplicate_permission_does_not_create_two_requests(self):
         calls = []
         protocol = self.protocol(open_request=lambda *args: calls.append(args))

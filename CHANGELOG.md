@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Control
+
+- A status message that a new Claude Code release adds no longer fails
+  structured Claude workers. Before the handshake and after the result, Control
+  ignores any message it does not know, as the Codex adapter does. Model work,
+  background tasks and control requests at those points still fail the turn.
+
 ## Unreleased — code 1.12.1, write 1.16.1
 
 - Pi commands now keep what you type after them. Pi fills an argument
