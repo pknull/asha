@@ -7,21 +7,16 @@ set -euo pipefail
 # Exit codes: 0=allow, 2=block (stderr fed to Claude)
 #
 # Triggered by: Read, Edit, Write, MultiEdit operations
+#
+# With --paths, tool_input.file_paths is a list and every entry is checked in
+# order: the Freehand bridge passes a command's words this way, in one process.
+# A harness payload never selects this form; only the argument does.
 
 # Override check - explicit opt-in allows access
 [[ "${CLAUDE_ALLOW_SECRETS:-}" == "1" ]] && exit 0
 
 # Read stdin JSON from Claude Code (PreToolUse provides tool_input)
 INPUT=$(cat 2>/dev/null || true)
-
-# Extract file path: prefer env var, fall back to stdin JSON
-FILE_PATH="${CLAUDE_FILE_PATH:-}"
-if [[ -z "$FILE_PATH" ]] && [[ -n "$INPUT" ]]; then
-    FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null || true)
-fi
-
-# Skip if no file path provided
-[[ -z "$FILE_PATH" ]] && exit 0
 
 # Patterns to block (regex)
 BLOCKED_PATTERNS=(
@@ -46,15 +41,35 @@ BLOCKED_PATTERNS=(
   '\.git-credentials$' # Git credential store
 )
 
-for pattern in "${BLOCKED_PATTERNS[@]}"; do
-  if [[ "$FILE_PATH" =~ $pattern ]]; then
-    echo "BLOCKED: Secrets file access denied: $FILE_PATH" >&2
-    echo "Pattern matched: $pattern" >&2
-    echo "" >&2
-    echo "To override for this session:" >&2
-    echo "  CLAUDE_ALLOW_SECRETS=1 claude ..." >&2
-    exit 2
-  fi
-done
+# Block, and leave, when PATH matches a pattern. An empty path is none.
+check_path() {
+  local file_path="$1" pattern
+  [[ -n "$file_path" ]] || return 0
+  for pattern in "${BLOCKED_PATTERNS[@]}"; do
+    if [[ "$file_path" =~ $pattern ]]; then
+      echo "BLOCKED: Secrets file access denied: $file_path" >&2
+      echo "Pattern matched: $pattern" >&2
+      echo "" >&2
+      echo "To override for this session:" >&2
+      echo "  CLAUDE_ALLOW_SECRETS=1 claude ..." >&2
+      exit 2
+    fi
+  done
+}
+
+# Extract file path: prefer env var, fall back to stdin JSON
+if [[ -n "${CLAUDE_FILE_PATH:-}" ]]; then
+  check_path "$CLAUDE_FILE_PATH"
+elif [[ -n "$INPUT" && "${1:-}" == "--paths" ]]; then
+  # Judge each path as it arrives: the bridge allows on a timeout, so a costly
+  # path must not delay the verdict on another.
+  while IFS= read -r -d '' FILE_PATH; do
+    # $(...) drops trailing newlines, as it does for a single path below.
+    [[ "$FILE_PATH" != *$'\n' ]] || FILE_PATH="$(printf '%s' "$FILE_PATH")"
+    check_path "$FILE_PATH"
+  done < <(echo "$INPUT" | jq -j '.tool_input.file_paths[] | split("\u0000") | join(""), "\u0000"' 2>/dev/null)
+elif [[ -n "$INPUT" ]]; then
+  check_path "$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null || true)"
+fi
 
 exit 0

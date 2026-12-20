@@ -219,15 +219,16 @@ def hook(payload):
                     words.append(word)
         except ValueError:
             words = []
-        checks = [("policy-guard.sh", native)]
-        checks += [("block-secrets.sh", dict(native, tool_input={"file_path": word})) for word in words]
+        checks = [("policy-guard.sh", native, ())]
+        if words:
+            checks.append(("block-secrets.sh", dict(native, tool_input={"file_paths": words}), ("--paths",)))
         deadline = time.monotonic() + 5
-        for handler, tool_payload in checks:
+        for handler, tool_payload, handler_args in checks:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             try:
-                result = run_handler(handler, tool_payload, timeout=remaining)
+                result = run_handler(handler, tool_payload, args=handler_args, timeout=remaining)
                 if result.returncode == 2:
                     print(result.stderr.strip() or "Blocked by Asha policy", file=sys.stderr)
                     return 2
