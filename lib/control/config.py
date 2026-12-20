@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Mapping, Any
 
 
-HARNESSES = frozenset({"claude", "codex", "copilot", "opencode", "pi"})
+HARNESSES = frozenset({"claude", "codex", "copilot", "opencode", "pi", "freehand"})
 MAX_CONFIG_BYTES = 64 * 1024
 MAX_CONFIG_NESTING = 64
 _PERCENT = re.compile(r"(?:[1-9][0-9]?|100)%")

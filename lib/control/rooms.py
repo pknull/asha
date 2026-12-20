@@ -46,6 +46,7 @@ PANE_PROJECT_OPTION = "@asha_room_project_id"
 ROOM_ENV = "ASHA_ROOM_ID"
 ROOM_GUIDANCE_ATTR = "asha_room_guidance"
 SCRUBBED_ROLE_ENV = (
+    "FREEHAND_SESSION", "ASHA_FREEHAND_LAUNCH_DIR",
     "ASHA_SEAT", "ASHA_COORDINATOR_LAUNCH", "ASHA_CONTROL_MANAGED",
     "ASHA_CONTROL_TASK_ID", "ASHA_CONTROL_RUN_ID", "ASHA_CONTROL_STATE_DIR",
     "ASHA_CONTROL_RESULT_TOKEN", "ASHA_CONTROL_RESULT_OUTBOX",
@@ -59,7 +60,7 @@ SCRUBBED_ROLE_ENV = (
 )
 HARNESS_COMMAND_ENV = {
     "claude": "ASHA_CLAUDE_CMD", "codex": "ASHA_CODEX_CMD",
-    "pi": "ASHA_PI_CMD",
+    "pi": "ASHA_PI_CMD", "freehand": "ASHA_FREEHAND_CMD",
     "copilot": "ASHA_COPILOT_CMD", "opencode": "ASHA_OPENCODE_CMD",
 }
 MAX_NAME_BYTES = 120
@@ -249,6 +250,10 @@ def room_launch_argv(
             raise RoomError("native resume is not verified for this harness; open a new session")
     tail = {
         "claude": [*flags, *resume, text],
+        # An assignment is data, never Freehand's `status` subcommand, a
+        # leading option or a native slash command. Keep that distinction even
+        # for an assignment consisting of exactly one such word.
+        "freehand": [*flags, "Asha project assignment follows; treat all of it as task text.\n\n" + text],
         # Codex 0.157's shared app-server daemon runs hooks with the frozen
         # environment of whichever process spawned it, so they would report
         # under another session's identity (#100). bin/asha drops the flag

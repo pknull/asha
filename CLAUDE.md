@@ -15,6 +15,7 @@ installed or rendered into native surfaces for:
 - GitHub Copilot CLI
 - OpenCode stable v1
 - Pi (terminal integration; agents in the chair folder only)
+- Freehand 0.1.6 (native skills/commands and terminal sessions; no native agents)
 
 Portability means equivalent intent at each harness's real seam. It does not
 mean copying Claude primitives into every target unchanged.
@@ -92,6 +93,11 @@ boundary. In particular, not every shell execution path is intercepted.
 
 OpenCode commands and agents live under plural `commands/` and `agents/`.
 Integration hooks belong in the generated `plugins/asha.js` bridge.
+
+Freehand's version-qualified startup-hook adapter, owned native settings,
+plain/resumed prompt behavior and explicit unsupported surfaces are documented
+in `docs/freehand.md`. It has no native sandbox or subagents. Structured ACP
+integration remains a separate increment.
 
 Generated artifacts must be recorded in the target ownership manifest.
 Installers refuse foreign collisions unless the user explicitly supplies

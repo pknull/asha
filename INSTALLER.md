@@ -5,8 +5,8 @@ does not currently package its local install path as a Codex plugin; it uses
 symlinks plus generated harness-native artifacts. Codex itself supports native
 plugins and marketplaces, which remain a separate future distribution path.
 
-The installer supports four first-class harnesses: Claude Code, OpenAI Codex
-CLI, GitHub Copilot CLI, and OpenCode stable v1. All launch through one `asha` dispatcher.
+The installer supports six harness targets: Claude Code, OpenAI Codex
+CLI, GitHub Copilot CLI, OpenCode stable v1, Pi and Freehand 0.1.6. All launch through one `asha` dispatcher.
 Source skills, agents, and commands remain shared Markdown; adapters render each
 harness's native form.
 
@@ -39,7 +39,7 @@ form always starts a terminal session. Control needs neither `jj` nor `gh`.
 ├── bin/                  # installed via --bin
 │   └── asha              # unified dispatcher + launcher
 │                         #   grammar: asha [install|uninstall] [harness] [args…]
-│                         #   shims ~/.local/bin/asha-{claude,codex,copilot,opencode,pi} → asha
+│                         #   shims ~/.local/bin/asha-{claude,codex,copilot,opencode,pi,freehand} → asha
 ├── identity/             # repo-owned identity assertion + merge scripts
 │   ├── asha-identity-system-prompt.md
 │   ├── identity-merge.sh # assertion + three hot user files → cached instructions
@@ -55,15 +55,15 @@ form always starts a terminal session. Control needs neither `jj` nor `gh`.
 
 ```bash
 # Primitives (skills/agents/commands/hooks)
-./install.sh   --target {claude,codex,copilot,opencode,pi,both,all} [--only ns1,ns2] [--with-canary] [--dry-run] [--force] [--verbose]
-./uninstall.sh --target {claude,codex,copilot,opencode,pi,both,all}                   [--dry-run] [--verbose]
+./install.sh   --target {claude,codex,copilot,opencode,pi,freehand,both,all} [--only ns1,ns2] [--with-canary] [--dry-run] [--force] [--verbose]
+./uninstall.sh --target {claude,codex,copilot,opencode,pi,freehand,both,all}                   [--dry-run] [--verbose]
 
 # Dispatcher + per-harness shims (the `asha` shell command)
-./install.sh --bin {claude,codex,copilot,opencode,pi,all} [--default {claude,codex,copilot,opencode,pi}]
+./install.sh --bin {claude,codex,copilot,opencode,pi,freehand,all} [--default {claude,codex,copilot,opencode,pi,freehand}]
 
 # Equivalent through the dispatcher itself (positional grammar):
-asha install   {claude,codex,copilot,opencode,pi,both,all} [flags]
-asha uninstall {claude,codex,copilot,opencode,pi,both,all} [flags]
+asha install   {claude,codex,copilot,opencode,pi,freehand,both,all} [flags]
+asha uninstall {claude,codex,copilot,opencode,pi,freehand,both,all} [flags]
 ```
 
 `--target` defaults to `claude` (single-harness back-compat). `--bin all`
@@ -105,6 +105,18 @@ The renderer then records deterministic hashes under
 `~/.asha/install-manifests/`. A direct uninstall that detects legacy generated
 files without a manifest stops with this instruction instead of claiming a
 successful removal whilst leaving live workflows behind.
+
+## Freehand 0.1.6
+
+`--target freehand` mounts native skills, renders native hyphenated commands,
+and installs one owned hook executable plus four tagged native config entries.
+It does not render fake agent files or modify the upstream package. Identity
+is delivered only on wrapped launches through the verified hook-before-prompt
+lifecycle; workers retain native settings without automatic Asha context.
+See [Freehand support](docs/freehand.md) for ownership, startup failure,
+resume/fork, plain-launch behavior, MCP registration and verification.
+Delegation, blocking Stop nudges and structured execution remain unsupported.
+Freehand is unsandboxed; policy hooks are soft guardrails only.
 
 ## Per-harness install layout
 
@@ -160,7 +172,7 @@ The operational layer has one budget for every harness,
 `plugins/session/hooks/handlers/operational-budget.sh`: `operation.md` is capped
 at 4000 UTF-8 bytes and active learnings at 3000, cut on a character boundary
 with a `[Truncated: …]` notice. Claude's SessionStart hook and
-`operational-merge.sh` both source it, so all five harnesses receive the same
+`operational-merge.sh` both source it, so all six harnesses receive the same
 text. `asha doctor` fails when `operation.md` exceeds its budget.
 
 Plain `codex` and `asha codex` share `~/.codex/`. The only behavioral
@@ -337,8 +349,8 @@ the `asha-reference` skill and remain private task context.
 path for cron/systemd users. Exits 0 if clean, 1 on drift, 2 on usage error.
 
 ```bash
-asha doctor [claude|codex|copilot|opencode|pi|all] [--with-canary] [--fix] # default: all
-asha-drift-check.sh --target {claude,codex,copilot,opencode,pi,all} [--with-canary] # same engine
+asha doctor [claude|codex|copilot|opencode|pi|freehand|all] [--with-canary] [--fix] # default: all
+asha-drift-check.sh --target {claude,codex,copilot,opencode,pi,freehand,all} [--with-canary] # same engine
 ```
 
 Default audits exclude plugins listed in `namespaces.json` under `_optional`,

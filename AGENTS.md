@@ -7,7 +7,7 @@ documentation, not as the active instruction surface.
 
 Asha is a multi-harness agent toolkit. The same source corpus under `plugins/`
 is rendered into native surfaces for Claude Code, OpenAI Codex, GitHub
-Copilot CLI, OpenCode stable v1, and Pi. Do not assume Claude primitives are portable.
+Copilot CLI, OpenCode stable v1, Pi, and Freehand 0.1.6. Do not assume Claude primitives are portable.
 
 ## Harness rule
 
@@ -23,6 +23,10 @@ Implement harness support at the real seam for that harness:
   `extensions/asha.ts` bridge does not provide a sandbox. Agents, context hooks
   and their two pinned packages install into the chair folder only, so an
   unattended worker on a local model cannot start an agent on a paid one.
+- Freehand commands render as native hyphenated Markdown; skills remain native.
+  The version-qualified startup hook appends launch-scoped context to the native
+  session prompt before load. There is no native subagent or sandbox claim;
+  structured support is deferred. See `docs/freehand.md`.
 - Codex has native hooks and execution rules. `PreToolUse` can deny supported
   simple Bash, `apply_patch`, and MCP calls, but it does not cover every shell
   path (`unified_exec` interception remains incomplete) or every tool. Do not
@@ -80,7 +84,7 @@ Run suites in a scrubbed environment. Each item below has cost a full run:
   ancestor (Control refuses them) and its own `.gitconfig` user.
 - Keep `TMUX_TMPDIR` short, such as `/tmp/t1` mode 0700: a long path exceeds the
   Unix socket limit (`File name too long`).
-- Never let `ASHA_HOME`, `ASHA_CONFIG`, `XDG_CONFIG_HOME` or `CODEX_HOME` reach
+- Never let `ASHA_HOME`, `ASHA_CONFIG`, `XDG_CONFIG_HOME` or `CODEX_HOME` or `FREEHAND_HOME` reach
   `install.sh`, `uninstall.sh` or a harness adapter. Hub sessions export them,
   and the installer honours them independently of `HOME`, so an install meant for
   a sandbox rewrites the live install.

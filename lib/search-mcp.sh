@@ -8,6 +8,7 @@ asha_search_mcp() {
     claude) config="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" ;;
     codex) config="$home/config.toml" ;;
     pi) config="$home/mcp.json" ;;
+    freehand) config="$home/config.json" ;;
     *) return 0 ;;
   esac
   executable="$(asha_harness_executable "$target")" || return $?

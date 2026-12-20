@@ -70,11 +70,11 @@ def codex_entry(command, args):
     }
 
 
-def json_entry(config):
+def json_entry(config, key="mcpServers"):
     # Claude's get prints argv joined with spaces and Pi has no get. Compare
     # the user-scope config entry for exact argument boundaries.
     raw = read(config)
-    entries = json_data(raw).get("mcpServers", {}) if raw is not None else {}
+    entries = json_data(raw).get(key, {}) if raw is not None else {}
     if not isinstance(entries, dict):
         raise ValueError("native MCP registry is not a mapping")
     entry = entries.get(NAME)
@@ -99,8 +99,8 @@ def cli_success(result, action):
 
 
 def native_entry(harness, executable, cwd, config):
-    if harness in ("claude", "pi"):
-        return json_entry(config)
+    if harness in ("claude", "pi", "freehand"):
+        return json_entry(config, "mcp_servers" if harness == "freehand" else "mcpServers")
     result = cli_call(executable, cwd, "get", NAME, "--json")
     if result.returncode == 1 and f"Error: No MCP server named '{NAME}' found." in result.stderr.splitlines():
         return None
@@ -123,6 +123,9 @@ def registration_fields(harness, entry):
         return None
     if harness == "claude":
         return entry.get("type"), entry.get("command"), entry.get("args")
+    if harness == "freehand":
+        return (entry.get("command"), entry.get("args"), entry.get("env", {}), entry.get("enabled", True),
+                entry.get("url"), entry.get("headers"), entry.get("persistent", False))
     if harness == "pi":
         # A disabled or hidden server is the owner's change, so it differs here.
         return entry.get("command"), entry.get("args"), entry.get("exposure"), entry.get("enabled", True)
@@ -149,6 +152,7 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
     args = ["-B", str(server), "--config", str(search_config), "--index", str(index)]
     entry = {"claude": {"type": "stdio", "command": command, "args": args, "env": {}},
              "pi": {"command": command, "args": args, "exposure": "direct"},
+             "freehand": {"command": command, "args": args},
              "codex": codex_entry(command, args)}[harness]
     same_file = receipt.get("config") == str(config.resolve())
     scope = ["--scope", "user"] if harness == "claude" else []
@@ -212,7 +216,7 @@ def manage(action, harness, config, custody, server, search_config, index, dry_r
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "uninstall", "check"))
-    parser.add_argument("harness", choices=("claude", "codex", "pi"))
+    parser.add_argument("harness", choices=("claude", "codex", "pi", "freehand"))
     for name in ("config", "custody", "server", "search_config", "index"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--executable")

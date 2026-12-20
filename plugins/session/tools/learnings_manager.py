@@ -560,7 +560,7 @@ def _source(source, publisher_session, publisher_project):
             or identity['session_id'] != publisher_session or identity['project_id'] != publisher_project
             or not isinstance(identity['publication_id'], str) or not identity['publication_id']):
         raise ValueError("source must retain the explicit adopting save identity")
-    if source['harness'] not in ('claude', 'codex', 'copilot', 'opencode', None):
+    if source['harness'] not in ('claude', 'codex', 'copilot', 'opencode', 'freehand', None):
         raise ValueError("invalid source harness")
     if source['harness_version'] is not None and not isinstance(source['harness_version'], str):
         raise ValueError("invalid source version")

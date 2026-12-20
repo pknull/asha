@@ -215,6 +215,13 @@ else
     TOTAL_FAILED=$((TOTAL_FAILED + 1))
 fi
 
+# Freehand native integration contracts (offline; no provider calls).
+if "$SCRIPT_DIR/test-freehand.sh"; then
+    TOTAL_PASSED=$((TOTAL_PASSED + 1))
+else
+    TOTAL_FAILED=$((TOTAL_FAILED + 1))
+fi
+
 # Test Suite 13: JavaScript Engine Tests (if node available)
 echo -e "${BLUE}--- Test Suite 13: JavaScript Engine Tests ---${NC}"
 if command -v node &>/dev/null; then

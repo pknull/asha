@@ -7,7 +7,7 @@ status: stable
 
 # Harness Enforcement and Memory Delivery
 
-Asha installs one source corpus into five harness-native surfaces. The shared
+Asha installs one source corpus into six harness-native surfaces. The shared
 contract is portability of behavior, not identical primitives.
 
 ## Capability matrix
@@ -21,6 +21,19 @@ contract is portability of behavior, not identical primitives.
 | Recovery state | Native prompt/tool/session hooks | Native prompt/tool/session hooks | `asha-recovery.json` hooks | Direct plugin callbacks |
 | Semantic Memory publication | Explicit `/session:save` | Explicit session save skill | Explicit session save skill | Explicit session save command |
 | Workspace context | SessionStart delivery | SessionStart delivery | SessionStart delivery | Plugin SessionStart delivery |
+
+## Freehand 0.1.6 (limited native target)
+
+Native skills, rendered native commands, launch-scoped context and terminal
+chair/Room/worker sessions are supported. Native named agents/subagents,
+structured execution and blocking completion nudges are unsupported. The
+startup hook runs before the session prompt is loaded; wrapped injection
+failures terminate that native launch, while plain/worker starts remove the
+owned prompt block without rewriting history. Pre-Bash uses shared policy
+(`ask` becomes deny); post-Bash recovery and startup/tool/turn telemetry are
+best-effort. No prompt-submitted, session-exit or Room native-switch rebinding
+claim is made. Bash is unsandboxed. See [Freehand support](freehand.md) for
+ownership, exact lifecycle qualification and offline verification.
 
 ## Fail-open completion nudge
 

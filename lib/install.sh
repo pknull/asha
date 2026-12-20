@@ -119,6 +119,7 @@ _asha_managed_artifact_under() {
     copilot-*) harness=copilot ;;
     opencode-*) harness=opencode ;;
     pi-*) harness=pi ;;
+    freehand-*) harness=freehand ;;
     *) return 1 ;;
   esac
   manifest="$(asha_artifact_manifest_path "$harness")"
@@ -347,14 +348,14 @@ install.sh / `asha install` — symlink-mount installer (multi-harness).
 
 Usage:
   ./install.sh [--target T] [--bin B] [--default D] [--only ns,...] [--with-canary] [--dry-run] [--force] [--verbose]
-  asha install <claude|codex|copilot|opencode|pi|both|all> [--bin B] [--default D] [--only ...] [--with-canary] [--dry-run] [--force]
+  asha install <claude|codex|copilot|opencode|pi|freehand|both|all> [--bin B] [--default D] [--only ...] [--with-canary] [--dry-run] [--force]
 
 Targets (--target or positional after `asha install`):
-  claude | codex | copilot | opencode | pi | both (claude+codex) | all (all five)
+  claude | codex | copilot | opencode | pi | freehand | both (claude+codex) | all (all six)
 
 Bin:
-  --bin <claude|codex|copilot|opencode|pi|all> install ~/.local/bin/asha dispatcher + harness shims
-  --default <claude|codex|copilot|opencode|pi> default harness for bare `asha` (persisted to ~/.asha/config.json)
+  --bin <claude|codex|copilot|opencode|pi|freehand|all> install ~/.local/bin/asha dispatcher + harness shims
+  --default <claude|codex|copilot|opencode|pi|freehand> default harness for bare `asha` (persisted to ~/.asha/config.json)
 
 Other:
   --only ns1,ns2   limit to named plugins or user skill sources (imported, local)
@@ -695,7 +696,7 @@ asha_install_main() {
         [[ $hook_rc -eq 0 ]] || exit "$hook_rc"
       fi
       case "$t" in
-        claude|codex|pi)
+        claude|codex|pi|freehand)
           case ",${ONLY:-}," in
             ,,|*,rp,*|*,search,*) asha_search_mcp install "$t" || exit $? ;;
           esac

@@ -48,6 +48,14 @@ class SaveIdentityTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual("copilot-native", save_identity.resolve(self.root, "copilot"))
 
+    def test_freehand_uses_its_native_path_not_an_inherited_claude_id(self):
+        with mock.patch.dict(os.environ, {"FREEHAND_SESSION": "/home/example/.freehand/sessions/native-one",
+                                          "CLAUDE_CODE_SESSION_ID": "foreign"}, clear=True):
+            self.assertEqual("native-one", save_identity.resolve(self.root, "freehand"))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "foreign"}, clear=True):
+            with self.assertRaises(ValueError):
+                save_identity.resolve(self.root, "freehand")
+
     def test_missing_or_redacted_identity_fails_closed(self):
         with mock.patch.dict(os.environ, {"ASHA_SESSION_ID": "   "}, clear=True):
             with self.assertRaisesRegex(ValueError, "identity"):

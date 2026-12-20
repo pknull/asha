@@ -26,6 +26,7 @@ from .store import StoreError
 
 FIELDS = ("model", "effort")
 HARNESS_EFFORTS = {
+    "freehand": ("none", "low", "medium", "high", "xhigh", "max"),
     "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
     "claude": ("low", "medium", "high", "xhigh", "max"),
     "copilot": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),

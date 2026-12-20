@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — Freehand, session 3.12.6
+
+- Add Freehand 0.1.6 as a sixth native target: skills, hyphenated commands,
+  launch-scoped identity/Memory, terminal chair/Rooms/workers, native Bash and
+  turn hooks, owned settings and search MCP registration, doctor and uninstall.
+- Startup refreshes one owned prompt block on native resume/fork. Plain and
+  worker starts remove that block, not historical conversation text. Wrapped
+  injection failure ends the native startup instead of silently losing identity.
+- Native subagents, structured ACP workers, blocking Stop nudges and managed
+  native-conversation switching are explicitly unsupported. Freehand Bash is
+  unsandboxed; the shared guards remain soft deterrents.
+- Add offline lifecycle and installer coverage; no live install is changed or
+  provider call authorized by this feature.
+
 ## Unreleased — Control
 
 - A status message that a new Claude Code release adds no longer fails

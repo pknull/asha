@@ -155,10 +155,10 @@ uninstall.sh / `asha uninstall` — reverse the symlink-mount install.
 
 Usage:
   ./uninstall.sh [--target T] [--dry-run] [--verbose]
-  asha uninstall <claude|codex|copilot|opencode|pi|both|all> [--dry-run] [--verbose]
+  asha uninstall <claude|codex|copilot|opencode|pi|freehand|both|all> [--dry-run] [--verbose]
 
 Targets:
-  claude | codex | copilot | opencode | pi | both (claude+codex) | all (all five)
+  claude | codex | copilot | opencode | pi | freehand | both (claude+codex) | all (all six)
 EOF
   exit 0
 }
@@ -190,6 +190,7 @@ uninstall_total_var() {
     copilot) printf '%s\n' 'COPILOT_UNINSTALL_TOTAL' ;;
     opencode) printf '%s\n' 'OPENCODE_UNINSTALL_TOTAL' ;;
     pi) printf '%s\n' 'PI_UNINSTALL_TOTAL' ;;
+    freehand) printf '%s\n' 'FREEHAND_UNINSTALL_TOTAL' ;;
     *) return 1 ;;
   esac
 }
@@ -244,7 +245,7 @@ asha_uninstall_main() {
       local adapter_rc=$?
       [[ $adapter_rc -eq 0 ]] || exit "$adapter_rc"
       case "$t" in
-        claude|codex|pi) asha_search_mcp uninstall "$t" || exit $? ;;
+        claude|codex|pi|freehand) asha_search_mcp uninstall "$t" || exit $? ;;
       esac
       echo "${!var:-0}" > "$total_file" 2>/dev/null || true
     )

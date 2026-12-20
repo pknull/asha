@@ -22,7 +22,7 @@ import re
 import threading
 import time
 
-HARNESSES = ('claude', 'codex', 'copilot', 'opencode', 'pi')
+HARNESSES = ('claude', 'codex', 'copilot', 'opencode', 'pi', 'freehand')
 # A help or version request is never a run.
 HELP = frozenset({'-h', '--help', '--version', '-V', '-v', 'help'})
 # Options that take a value before the subcommand, so the value is not read as one.
@@ -33,7 +33,7 @@ _VALUE_OPTIONS = {
     'opencode': {'--log-level', '-m', '--model', '--port', '--hostname'},
 }
 _SHELLS = frozenset({'bash', 'sh', 'zsh', 'dash', 'ksh'})
-_INTERPRETERS = frozenset({'node', 'nodejs', 'bun', 'deno'})
+_INTERPRETERS = frozenset({'node', 'nodejs', 'bun', 'deno', 'python', 'python3'})
 
 
 def _name(token):
@@ -77,7 +77,7 @@ def classify(harness, args):
         run = _subcommand('codex', args) in {'exec', 'e'}
     elif harness == 'opencode':
         run = _subcommand('opencode', args) == 'run'
-    elif harness in {'claude', 'pi'}:
+    elif harness in {'claude', 'pi', 'freehand'}:
         run = any(arg in {'-p', '--print'} for arg in args)
     else:  # copilot
         run = any(arg in {'-p', '--prompt'} or arg.startswith('--prompt=') for arg in args)
@@ -94,7 +94,7 @@ def _program(argv):
     if not argv or not isinstance(argv[0], str):
         return None, []
     head = argv[0].rsplit('/', 1)[-1]
-    if head in _INTERPRETERS or head in _SHELLS:
+    if head in _INTERPRETERS or head in _SHELLS or re.fullmatch(r"python[23](?:\.\d+)?", head):
         # A script run by its interpreter: node /x/bin/codex, or an asdf shim run by bash.
         for i, arg in enumerate(argv[1:], start=1):
             if arg.startswith('-'):

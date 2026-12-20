@@ -34,6 +34,11 @@ def _valid(value: object) -> str | None:
 
 def resolve(project_dir: Path, harness: str = "") -> str:
     root = secure_project_root(project_dir, reject_home=True)
+    if harness.strip().lower() == "freehand":
+        value = _valid(os.environ.get("FREEHAND_SESSION"))
+        if value and Path(value).is_absolute():
+            return Path(value).name
+        raise ValueError("native explicit-save session identity unavailable")
     for name in ENV_SEAMS:
         value = _valid(os.environ.get(name))
         if value:

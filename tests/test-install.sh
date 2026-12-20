@@ -206,7 +206,7 @@ EOF
   pythonpath="${ASHA_TEST_PYTHONPATH:-$PYTHON_USER_SITE${PYTHONPATH:+:$PYTHONPATH}}"
   env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u ASHA_HOME HOME="$SANDBOX" \
     ASHA_OPENCODE_CMD="$fake_opencode" \
-    ASHA_PI_CMD="$REPO_ROOT/tests/fixtures/fake-pi.py" \
+    ASHA_FREEHAND_CMD="$REPO_ROOT/tests/fixtures/fake-freehand.py" ASHA_PI_CMD="$REPO_ROOT/tests/fixtures/fake-pi.py" \
     PYTHONPATH="$pythonpath" \
     bash "$REPO_ROOT/install.sh" "$@"
 }
@@ -976,7 +976,7 @@ mv "$SANDBOX/.asha/skills/imported.lock.json.tmp" \
    "$SANDBOX/.asha/skills/imported.lock.json"
 run_install --target all >/dev/null 2>&1 || true
 if env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u ASHA_HOME \
-     HOME="$SANDBOX" ASHA_PI_CMD="$REPO_ROOT/tests/fixtures/fake-pi.py" PYTHONPATH="$PYTHON_USER_SITE${PYTHONPATH:+:$PYTHONPATH}" \
+     HOME="$SANDBOX" ASHA_FREEHAND_CMD="$REPO_ROOT/tests/fixtures/fake-freehand.py" ASHA_PI_CMD="$REPO_ROOT/tests/fixtures/fake-pi.py" PYTHONPATH="$PYTHON_USER_SITE${PYTHONPATH:+:$PYTHONPATH}" \
      bash "$REPO_ROOT/uninstall.sh" --target all >/dev/null 2>&1; then
   imported_left=0
   for imported_path in \
@@ -1566,7 +1566,7 @@ fi
 if python3 - "$REPO_ROOT" "$SANDBOX" <<'PY_U8_INSTALL'
 import json, os, pathlib, site, subprocess, sys, tempfile, unittest
 ROOT, WORK = map(pathlib.Path, sys.argv[1:])
-HARNESSES = ('claude', 'codex', 'copilot', 'opencode', 'pi')
+HARNESSES = ('claude', 'codex', 'copilot', 'opencode', 'pi', 'freehand')
 ENV = {'PATH': os.environ['PATH'], 'USER': os.environ.get('USER', 'test'),
        'PYTHONPATH': site.getusersitepackages()}
 
@@ -1583,7 +1583,9 @@ class LauncherTests(unittest.TestCase):
         self.opencode = self.home/'fixture-opencode'
         self.opencode.write_text('#!/bin/sh\nprintf "1.17.18\\n"\n')
         self.opencode.chmod(0o700)
-        self.env = dict(ENV, HOME=str(self.home), ASHA_OPENCODE_CMD=str(self.opencode))
+        self.env = dict(ENV, HOME=str(self.home), ASHA_OPENCODE_CMD=str(self.opencode),
+                        ASHA_PI_CMD=str(ROOT/'tests/fixtures/fake-pi.py'),
+                        ASHA_FREEHAND_CMD=str(ROOT/'tests/fixtures/fake-freehand.py'))
         self.bin = self.home/'.local/bin'
         self.bin.mkdir(parents=True)
         (self.home/'.codex').mkdir()
@@ -1643,7 +1645,7 @@ class LauncherTests(unittest.TestCase):
         p = self.run_install('--target', 'all', '--bin', 'all', '--only', 'test', '--force')
         self.assertEqual(p.returncode, 1, p.stderr.decode())
         self.assertIn(b'codex: FAILED', p.stdout)
-        for h in ('claude', 'copilot', 'opencode'):
+        for h in ('claude', 'copilot', 'opencode', 'pi', 'freehand'):
             self.assertIn((h+': ok').encode(), p.stdout, p.stderr.decode())
         self.assertEqual(snapshot(self.home/'.codex'), before)
         self.assertEqual((snapshot(self.bin), self.cfg.read_bytes(), self.cfg.stat().st_mode), routing)
@@ -1715,7 +1717,7 @@ class LauncherTests(unittest.TestCase):
     def test_every_attempted_adapter_fails_without_launcher_mutation(self):
         self.route()
         self.codex.write_bytes(b'bad = [')
-        for native in ('.claude', '.copilot', '.config/opencode'):
+        for native in ('.claude', '.copilot', '.config/opencode', '.pi/agent', '.freehand'):
             conflict = self.home/native/'skills/test-ping'
             conflict.mkdir(parents=True)
             (conflict/'foreign').write_bytes(b'must survive\n')
@@ -1786,7 +1788,7 @@ surface_check() {
 import hashlib, json, re, sys
 from pathlib import Path
 registry, home, record, phase = json.load(open(sys.argv[1])), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
-homes = {'claude': '.claude', 'codex': '.codex', 'copilot': '.copilot', 'opencode': '.config/opencode', 'pi': '.pi/agent'}
+homes = {'claude': '.claude', 'codex': '.codex', 'copilot': '.copilot', 'opencode': '.config/opencode', 'pi': '.pi/agent', 'freehand': '.freehand'}
 def declared():
     for harness, entry in registry['harnesses'].items():
         for feature in ('hooks', 'guardrails'):

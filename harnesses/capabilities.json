@@ -24,7 +24,8 @@
       "codex": false,
       "copilot": false,
       "opencode": false,
-      "pi": false
+      "pi": false,
+      "freehand": false
     }
   },
   "harnesses": {
@@ -679,6 +680,118 @@
           "verifier": "python test_experience_automatic_guidance/test_experience_retired",
           "limitations": [
             "Guidance delivery is not proof of model use; structured Pi delivers it in the managed prompt"
+          ]
+        }
+      }
+    },
+    "freehand": {
+      "executable": "freehand",
+      "home_env": "FREEHAND_HOME",
+      "capabilities": {
+        "skills": {
+          "support": "native",
+          "surface": "skills/<declared-name>/SKILL.md",
+          "verifier": "doctor:symlinks + tests:test-freehand",
+          "limitations": []
+        },
+        "commands": {
+          "support": "rendered",
+          "surface": "commands/<namespace>-<command>.md",
+          "verifier": "doctor:content + tests:test-freehand",
+          "limitations": [
+            "Native command names cannot contain colons; source Claude-only tool names are translated to Bash intent"
+          ]
+        },
+        "agents": {
+          "support": "unsupported",
+          "surface": "none",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "No native named-agent or subagent surface in Freehand 0.1.6; independent-review gates must report unsupported"
+          ]
+        },
+        "subagents": {
+          "support": "unsupported",
+          "surface": "none",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "Do not simulate independent review inline or silently spawn paid model processes"
+          ]
+        },
+        "persona": {
+          "support": "rendered",
+          "surface": "on_session_start appends a launch-scoped block to the native per-session prompt.md before load",
+          "verifier": "tests:test-freehand + optional offline native lifecycle probe",
+          "limitations": [
+            "Verified lifecycle version: 0.1.6 only; no upstream package modification",
+            "Plain starts remove the owned block; historical conversation text is never erased or rewritten"
+          ]
+        },
+        "hooks": {
+          "support": "partial",
+          "surface": "config.json hooks: on_session_start, pre_bash, post_bash, post_turn",
+          "verifier": "doctor:freehand + tests:test-freehand",
+          "limitations": [
+            "No native prompt-submitted or session-exit event; post_turn is observational and cannot block completion"
+          ]
+        },
+        "guardrails": {
+          "support": "partial",
+          "surface": "hooks/asha.sh pre_bash -> shared policy and secret guards",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "ask degrades to deny; guards fail open on internal errors",
+            "Freehand does not sandbox Bash; regex policy is not containment"
+          ]
+        },
+        "workspace": {
+          "support": "partial",
+          "surface": "shared SessionStart context reader plus explicit session-save command",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "No automatic semantic publication; published Memory is read through its shared lock"
+          ]
+        },
+        "session-profile": {
+          "support": "rendered",
+          "surface": "chair/room carry launch context; worker carries none",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "Workers retain native project trust, skills and permissions; unmanaged nested Freehand processes do not inherit launch identity"
+          ]
+        },
+        "control-status": {
+          "support": "partial",
+          "surface": "startup, pre/post Bash, post_turn -> Control bridge",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "No prompt-submitted or process-exit hook; activity remains best-effort",
+            "In-session native conversation switches are not qualified for managed Room rebinding"
+          ]
+        },
+        "structured": {
+          "support": "unsupported",
+          "surface": "none",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "Freehand exposes ACP but this increment intentionally has no qualified managed adapter"
+          ]
+        },
+        "verify-pass-complete": {
+          "support": "unsupported",
+          "surface": "none",
+          "verifier": "tests:test-freehand",
+          "limitations": [
+            "post_turn cannot deliver a blocking completion retry"
+          ]
+        },
+        "session-guidance": {
+          "support": "partial",
+          "surface": "Shared Control launch assignments carry bounded active worker guidance; explicit learning selection remains available",
+          "verifier": "python test_experience_retired + test_experience_automatic_guidance + tests:test-freehand",
+          "limitations": [
+            "Supply is not proof of model use; unknown native version and outcomes remain unknown",
+            "Native guidance-consumption qualification is outstanding; no retired experience-capture loop is restored"
           ]
         }
       }

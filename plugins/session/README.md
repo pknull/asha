@@ -1,6 +1,6 @@
 # Session
 
-**Version**: 3.12.5
+**Version**: 3.12.6
 
 Compact explicit memory publication, bounded crash recovery, reviewed learning
 lifecycle, policy guardrails, guarded loops, and workspace management.
@@ -19,6 +19,11 @@ commands. Codex, Copilot, and OpenCode render those commands as skills named
 `session-init`, `session-save`, and so forth. `asha workspace …`, `asha process
 route …`, `asha capabilities match …` and `asha capabilities plan …` are
 harness-independent CLI verbs.
+
+Freehand 0.1.6 receives native hyphenated commands and skills, with shared
+published-Memory startup reading and bounded post-Bash recovery. It has no
+native independent agents or blocking completion hook; see
+[Freehand support](../../docs/freehand.md) before using a delegation workflow.
 
 ## Memory v2
 

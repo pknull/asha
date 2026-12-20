@@ -19,6 +19,11 @@ if harness == "codex":
     config = home / "config.toml"
     doc = tomllib.loads(config.read_text()) if config.exists() else {}
     entries = doc.setdefault("mcp_servers", {})
+elif harness == "freehand":
+    home = Path(os.environ.get("FREEHAND_HOME") or Path.home() / ".freehand")
+    config = home / "config.json"
+    doc = json.loads(config.read_text()) if config.exists() else {}
+    entries = doc.setdefault("mcp_servers", {})
 else:
     home = Path(os.environ["CLAUDE_CONFIG_DIR"])
     config = home / ".claude.json"
@@ -86,7 +91,7 @@ if harness == "codex":
     config.write_text("\n".join(lines) + "\n")
 else:
     if not entries:
-        del doc["mcpServers"]
+        del doc["mcp_servers" if harness == "freehand" else "mcpServers"]
     config.write_text(json.dumps(doc, ensure_ascii=False) + "\n")
 
 if area == "mcp" and action == "add" and name == "asha-search":

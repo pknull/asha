@@ -5,7 +5,7 @@
 # `asha doctor` is the front door for this script (lib/doctor.sh).
 #
 # Usage:
-#   asha-drift-check.sh [--target {claude,codex,copilot,opencode,pi,all}] [--with-canary] [--fix]
+#   asha-drift-check.sh [--target {claude,codex,copilot,opencode,pi,freehand,all}] [--with-canary] [--fix]
 #
 # Default target is 'all'. Per-target flags scope the checks.
 # Optional plugins are checked only when --with-canary is present, matching the
@@ -987,6 +987,21 @@ if [[ "$TARGET" == pi || "$TARGET" == all ]]; then
     check_search_mcp pi
   else
     pass "pi not configured by Asha (skipping Pi checks)"
+  fi
+fi
+
+# Freehand native surfaces (no provider calls).
+if [[ "$TARGET" == freehand || "$TARGET" == all ]]; then
+  section "freehand harness"
+  source "$ASHA/harnesses/freehand.sh"
+  if [[ -f "$(asha_artifact_manifest_path freehand)" || -f "$FREEHAND_HOOK_RECEIPT"         || -e "$FREEHAND_HOME/hooks/asha.sh"         || -n "$(find "$FREEHAND_HOME/skills" -maxdepth 1 -type l -lname "$ASHA/plugins/*" -print -quit 2>/dev/null)" ]]; then
+    check_dangling "$FREEHAND_HOME" freehand skills:1
+    check_skill_links "$FREEHAND_HOME" freehand
+    if freehand_drift_check; then pass "Freehand artifacts and hooks match source"; else nope "Freehand drift (reinstall freehand)"; fi
+    check_search_mcp freehand
+    info_line "Freehand 0.1.6: Bash is unsandboxed; delegation and structured execution are unsupported"
+  else
+    pass "freehand not configured by Asha (skipping Freehand checks)"
   fi
 fi
 

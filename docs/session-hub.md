@@ -64,6 +64,15 @@ in that checkout, without a jj workspace requirement. The project's own
 instructions and the user's native permission settings apply. A worker can
 create its own worktree when its assignment calls for one.
 
+### Freehand terminal sessions
+
+`--harness freehand` selects Freehand 0.1.6 for a terminal worker or Room.
+Model and effort use its native flags. There is no qualified structured
+adapter or Control-native resume/rebinding path in this increment; launch a
+new conversation rather than switching a managed Room's native conversation.
+The observational post-turn hook does not deliver a blocking close request.
+See [Freehand support](freehand.md).
+
 ### Transport and turn timeout
 
 With no `--transport`, `session launch` runs a worker on Claude or Codex as a

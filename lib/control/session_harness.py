@@ -42,6 +42,7 @@ CAPABILITIES = {
               "transport": "app-server-stdio", "actor_tools": True},
     "copilot": {"managed": False, "reason": "no verified managed adapter"},
     "opencode": {"managed": False, "reason": "no verified managed adapter"},
+    "freehand": {"managed": False, "reason": "ACP adapter deferred; terminal sessions only"},
     # Opt-in structured Pi through pi-acp (ACP v1) on the local model; terminal by default.
     "pi": {"managed": True, "events": True, "resume": True, "tested_version": "pi-acp 0.0.35, pi 1.7.0",
            "steer": False, "native_approval_response": True, "consumption_receipt": False,

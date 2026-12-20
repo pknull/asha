@@ -79,7 +79,7 @@ STALE_REPORT_SECONDS = 30
 HOOK_SILENCE_SECONDS = 90
 # Only these harnesses have a native hook bridge into the hub; Copilot and
 # OpenCode sessions report explicitly and are never "hooks not reporting".
-HOOK_REPORTING_HARNESSES = frozenset({'claude', 'codex', 'pi'})
+HOOK_REPORTING_HARNESSES = frozenset({'claude', 'codex', 'pi', 'freehand'})
 # An unattended Copilot worker types nothing and is typed nothing: one
 # prompt-mode run that exits when done, and is never resumed.
 ONE_SHOT_BRIEF = (
@@ -302,6 +302,8 @@ def same_conversation(row, caller):
     """
     binding = row.get('native_binding') or {}
     bound = binding.get('native_id') if binding.get('generation') == row['generation'] else None
+    if row['harness'] == 'freehand' and caller and bound and Path(caller).name != bound:
+        raise StoreError('this Freehand conversation differs from the bound native conversation')
     if row['harness'] == 'pi' and caller and bound and caller != bound:
         raise StoreError('this Pi conversation (PI_SESSION_ID) differs from the bound native conversation')
     if row['harness'] == 'claude' and caller and bound and caller != bound:
@@ -1715,7 +1717,7 @@ class Hub:
         ``native_binding`` judges it, so /clear can still rebind.
         """
         row = self.actor()
-        same_conversation(row, self.env.get('PI_SESSION_ID' if row['harness'] == 'pi' else 'CLAUDE_CODE_SESSION_ID'))
+        same_conversation(row, self.env.get('FREEHAND_SESSION' if row['harness'] == 'freehand' else 'PI_SESSION_ID' if row['harness'] == 'pi' else 'CLAUDE_CODE_SESSION_ID'))
         return row
 
     def observe(self, event, *, native_id=None, state=None, body=None, cwd=None, background_tasks=None,
