@@ -208,19 +208,9 @@ else
 fi
 echo ""
 
-# Pi integration contracts
-if "$SCRIPT_DIR/test-pi.sh"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
-
-# Freehand native integration contracts (offline; no provider calls).
-if "$SCRIPT_DIR/test-freehand.sh"; then
-    TOTAL_PASSED=$((TOTAL_PASSED + 1))
-else
-    TOTAL_FAILED=$((TOTAL_FAILED + 1))
-fi
+# Pi and Freehand Python contracts are already covered by Suite 3 discovery;
+# Pi extension contracts are covered by the JavaScript loop below. Keep
+# test-pi.sh and test-freehand.sh as standalone focused entry points only.
 
 # Test Suite 13: JavaScript Engine Tests (if node available)
 echo -e "${BLUE}--- Test Suite 13: JavaScript Engine Tests ---${NC}"
