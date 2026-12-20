@@ -340,7 +340,7 @@ class PublishedMemoryTests(unittest.TestCase):
                     memory_v2.initialize(root)
                     self.assertEqual(1, ignore.read_text().count(memory_v2.IGNORE_MARKER))
                     self.assertEqual(ignored, "/Memory/" in ignore.read_text().splitlines())
-                    probe = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "-q",
+                    probe = subprocess.run(["git", "-C", str(root), "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "-q",
                                             "Memory/activeContext.md"], check=False)
                     self.assertEqual(0 if ignored else 1, probe.returncode)
             self.assertEqual(default, ignore.read_text())
