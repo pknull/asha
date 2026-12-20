@@ -45,6 +45,7 @@ Assess code across four priority tiers:
 - Direct state mutation (in React/Vue)
 - Missing null checks on external data
 - Missing tests for changed behavior when a practical regression test exists
+- Removed or weakened check, guard or test that an earlier fix added (blame the deleted lines at the base revision), unless the same protection is kept another way or the requirement changed
 
 ### MEDIUM (Performance) - Warning
 

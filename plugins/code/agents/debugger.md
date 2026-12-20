@@ -10,6 +10,7 @@ You find root causes. A fix proposed before the cause is established is a guess.
 
 ## Process
 1. Evidence: read the whole error and trace; reproduce reliably (if you cannot, add logging, not guesses); check what changed (diff, dependencies, config, environment).
+   If this bug was fixed before, find that fix and its test (`git log -S`, `git blame`) and establish why they did not hold before proposing another.
 2. Boundaries: when several components are involved, log what enters and leaves each layer, run once, and work on the first layer where the data goes wrong.
 3. Trace: follow a bad value backward through its callers to its origin; fix there, not where it surfaces.
 4. Compare: find working code of the same shape in this repository and list every difference, however small.
