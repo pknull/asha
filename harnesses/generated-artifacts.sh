@@ -17,8 +17,27 @@ asha_artifact_begin() {
   ASHA_ARTIFACT_STAGE="$(mktemp "${TMPDIR:-/tmp}/asha-artifacts-$1-XXXXXX")"
 }
 
+# True for an absolute path that is already normal and needs no JSON escaping,
+# so both its abspath and its JSON spelling are the path itself.
+# The characters are listed, not ranged, so the locale cannot widen them.
+_asha_artifact_plain_path() {
+  case "$1" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/@+=:,~\ -]*) return 1 ;;
+    *//*|*/./*|*/../*|*/.|*/..|*/) return 1 ;;
+    /*) return 0 ;;
+  esac
+  return 1
+}
+
+# Both branches write the same bytes; only an unusual path costs an interpreter.
 asha_artifact_record() {
   local source="$1" destination="$2" type="$3" hash="$4"
+  if _asha_artifact_plain_path "$source" && _asha_artifact_plain_path "$destination" \
+     && [[ "$type$hash" != *[!abcdefghijklmnopqrstuvwxyz0123456789-]* ]]; then
+    printf '{"destination": "%s", "orphan": false, "sha256": "%s", "source": "%s", "type": "%s"}\n' \
+      "$destination" "$hash" "$source" "$type" >> "$ASHA_ARTIFACT_STAGE"
+    return $?
+  fi
   python3 - "$source" "$destination" "$type" "$hash" >> "$ASHA_ARTIFACT_STAGE" <<'PY'
 import hashlib, json, os, sys
 source, destination, kind, digest = sys.argv[1:]
@@ -33,6 +52,13 @@ PY
 }
 
 asha_artifact_hash() {
+  local digest
+  # Stock macOS has no sha256sum.
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(sha256sum < "$1")" || return $?
+    printf '%s\n' "${digest%% *}"
+    return $?
+  fi
   python3 - "$1" <<'PY'
 import hashlib, sys
 h = hashlib.sha256()
@@ -66,9 +92,8 @@ PY
 # unless their bytes already equal the deterministic output or --force is set.
 asha_artifact_install_prepared() {
   local harness="$1" source="$2" destination="$3" type="$4" prepared="$5"
-  local expected current recorded=""
+  local expected current recorded="" unchanged=0
   expected="$(asha_artifact_hash "$prepared")"
-  recorded="$(asha_artifact_manifest_hash_for "$harness" "$destination" 2>/dev/null || true)"
 
   if [[ -e "$destination" || -L "$destination" ]]; then
     if [[ -d "$destination" && ! -L "$destination" ]]; then
@@ -81,8 +106,12 @@ asha_artifact_install_prepared() {
     elif [[ ! -f "$destination" ]]; then
       die "refusing to overwrite foreign non-file artifact: $destination" 2
     fi
-    if [[ -f "$destination" && ! -L "$destination" ]]; then
+    if [[ -f "$destination" && ! -L "$destination" ]] && cmp -s "$prepared" "$destination"; then
+      # Equal bytes are acceptable whoever wrote them, so no ownership lookup.
+      unchanged=1
+    elif [[ -f "$destination" && ! -L "$destination" ]]; then
       current="$(asha_artifact_hash "$destination")"
+      recorded="$(asha_artifact_manifest_hash_for "$harness" "$destination" 2>/dev/null || true)"
       if [[ -n "$recorded" && "$current" != "$recorded" && "$current" != "$expected" && ${FORCE:-0} -eq 0 ]]; then
         die "refusing to overwrite modified managed artifact: $destination (use --force)" 2
       fi
@@ -97,9 +126,9 @@ asha_artifact_install_prepared() {
     return 0
   fi
   # Explicit returns: callers may run this in an if/OR-list, where errexit is off.
-  ensure_dir "$(dirname "$destination")" || return $?
-  if [[ ! -f "$destination" ]] || ! cmp -s "$prepared" "$destination"; then
+  if [[ $unchanged -eq 0 ]]; then
     local tmp="$destination.tmp.$$"
+    ensure_dir "$(dirname "$destination")" || return $?
     cat "$prepared" > "$tmp" || return $?
     mv "$tmp" "$destination" || return $?
   fi
